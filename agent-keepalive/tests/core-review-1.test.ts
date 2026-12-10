@@ -213,15 +213,21 @@ describe('review round 1 remaining cases', () => {
     const usage = {...REUSED, model: undefined} as unknown as typeof REUSED
     expect(measure(launchOne(fresh(), L0, A, 'p').state, 'p', R0, usage).state.helpers['helper-a']!.spent).toBe(10950)
   })
-  test('C1-core maps lost spawn answer, sums row usage and measures only once', () => {
+  test('C1-core maps lost spawn answer, does not read the row usage, and the held result measures only once', () => {
     const t = tickAt(fresh(), L0, A)
-    const row = {...pingRow('recovered', 'helper-a', R0), usage: [REUSED, REUSED]}
+    // the row started after the launch; its cumulative usage is not read (design: a ping's result is
+    // read only from its own step records)
+    const row = {...pingRow('recovered', 'helper-a', R0), startTime: L0 + 500, usage: [REUSED, REUSED]}
     const r = tickAt(JSON.parse(JSON.stringify(t.state)), R0 + 1000, [...A, row])
     expect(r.state.pings[one(t.launches).key]!.pingId).toBe('recovered')
-    expect(r.state.helpers['helper-a']!.spent).toBe(12000)
-    expect(one(lines(r.logs, 'ping')).read).toBe(198000)
+    expect(r.state.helpers['helper-a']!.spent).toBe(0)
+    expect(lines(r.logs, 'ping')).toEqual([])
     expect(launched(r.state, {key:one(t.launches).key,pingId:'wrong',at:R0,config:config()}).state.pings[one(t.launches).key]!.pingId).toBe('recovered')
-    expect(stepFinished(r.state, {pingId:'recovered',index:0,at:R0+2000,usage:REUSED,serverToolUses:0,config:config()}).logs).toEqual([])
+    // the held step result, delivered after the mapping, measures the ping
+    const held = measure(r.state, 'recovered', R0, REUSED)
+    expect(held.state.helpers['helper-a']!.spent).toBe(6000)
+    expect(one(lines(held.logs, 'ping')).read).toBe(99000)
+    expect(stepFinished(held.state, {pingId:'recovered',index:0,at:R0+2000,usage:REUSED,serverToolUses:0,config:config()}).logs).toEqual([])
   })
   test('C4-core admits index zero once even before result and after reload', () => {
     const a = launchOne(fresh(), L0, A, 'p')
