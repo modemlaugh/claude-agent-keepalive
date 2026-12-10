@@ -448,13 +448,20 @@ Only the first that applies is logged on that tick.
 - The copy that holds the state reads the held events at each tick and
   delivers them in order: those of an agent id its core knows, or of a launch
   that a held spawn's answer names, at once; the rest when the id is mapped.
-- When the report of a ping that has no first-step result reaches the copy
-  that holds the state, the copy consumes the report at once (step 5) and
-  adds it to the held events; it delivers it at its next tick, after it has
-  read the held events again, in the order of the events' times, and before
-  it checks the deadlines. A result that an old copy hands over in that time
-  is then delivered before the report. The report of a ping that has a
-  first-step result ends the ping at once.
+- An end of a ping that has no first-step result reaches the core only at a
+  tick of the copy that holds the state, after it has read the held events
+  again, in the order of the events' times, and before it checks the
+  deadlines. This holds for the end of a report that reaches the copy (the
+  copy consumes the report at once, step 5, and adds its end to the held
+  events) and for an end that another copy handed over: no other delivery
+  (a hook, a spawn's answer, a session start) passes it to the core. A
+  result that an old copy hands over in that time is then delivered before
+  the end. The report of a ping that has a first-step result ends the ping
+  at once.
+- An event of a ping whose earlier events are still in the held events is
+  added to them in the order of the events' times, and is delivered with
+  them, never ahead of them. The step bound, the tool refusal and the
+  report's consumption still act at once.
 - The stored calibration never moves later. Before each write of the
   calibration, the wiring reads the stored one and writes the session's
   calibration with the earlier of the two ping times. Only the ping time is
