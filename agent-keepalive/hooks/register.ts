@@ -390,6 +390,7 @@ async function runTick($: EngineInterface) {
 function viewOf(info: AgentInfo): AgentView {
   const view: AgentView = {
     id: info.id,
+    type: info.type,
     status: info.status,
     kind: info.kind,
     own: info.spawnedBy === pluginName || knownPings.has(info.id),
@@ -971,7 +972,8 @@ const versionAfter = (result: unknown, before: number): number => {
 
 // the calibration, when it changed: written with the earlier of the stored
 // ping time and the session's, so the stored one never moves later; the
-// samples are the session's own. when the stored one cannot be read, nothing
+// samples are the session's own. Counts and marks merge by type, with expired
+// stored marks omitted so a tick's forgetting is not undone. When the stored one cannot be read, nothing
 // is written: the next save tries again.
 async function writeCalibration($: EngineInterface) {
   const state = core
@@ -985,7 +987,22 @@ async function writeCalibration($: EngineInterface) {
   } catch {
     return
   }
-  const value = isCalibration(stored) && stored.pingAfterMs < own.pingAfterMs ? { ...own, pingAfterMs: stored.pingAfterMs } : own
+  const value = { ...own }
+  if (isCalibration(stored)) {
+    value.pingAfterMs = Math.min(own.pingAfterMs, stored.pingAfterMs)
+    const entries = new Map((own.unshared ?? []).map(entry => [entry.type, { ...entry }]))
+    const now = await $.clock.now()
+    for (const entry of stored.unshared ?? []) {
+      if (entry.markedAt !== undefined && now - entry.markedAt > CONFIG.unsharedForgetMs) continue
+      const held = entries.get(entry.type)
+      if (held === undefined) entries.set(entry.type, { ...entry })
+      else {
+        held.misses = Math.max(held.misses, entry.misses)
+        if (entry.markedAt !== undefined) held.markedAt = Math.max(held.markedAt ?? entry.markedAt, entry.markedAt)
+      }
+    }
+    if (own.unshared !== undefined || stored.unshared !== undefined) value.unshared = [...entries.values()]
+  }
   await $.store.set(CALIBRATION_KEY, value)
   savedCalibration = text
 }

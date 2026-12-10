@@ -18,6 +18,7 @@ export type PendingTool = {
 /** What the core reads of one row of `$.agent.list()`, plus what the wiring knows of it. */
 export type AgentView = {
   id: string
+  type?: string
   status: AgentStatus
   parentId?: string
   kind: 'local_agent' | 'in_process_teammate'
@@ -49,9 +50,9 @@ export type Usage = {
 
 export type Outcome = 'reused' | 'partly' | 'rewritten' | 'uncached' | 'unknown' | 'failed'
 
-export type StopReason = 'cold' | 'exhausted' | 'suspended' | 'server-tools' | 'unforkable' | 'depth'
+export type StopReason = 'cold' | 'exhausted' | 'suspended' | 'server-tools' | 'unforkable' | 'depth' | 'unshared'
 export type SkipReason = 'no-slot' | 'backoff'
-export type CalibrateReason = 'miss' | 'delay'
+export type CalibrateReason = 'miss' | 'delay' | 'unshared'
 export type FailReason = 'launch-denied' | 'launch-error' | 'deadline' | 'ended-early'
 
 export type Config = {
@@ -69,11 +70,14 @@ export type Config = {
   deadlineMs: number
   backoffBaseMs: number
   backoffMaxMs: number
+  maxUnsharedPings: number
+  unsharedForgetMs: number
   maxLaunchFailures: number
 }
 
 /** What calibration keeps, in the session's state and across sessions. */
 export type Calibration = {
+  unshared?: { type: string; misses: number; markedAt?: number }[]
   pingAfterMs: number
   /** recent launch delays in ms, oldest first, at most `samples` */
   delays: number[]
@@ -84,6 +88,7 @@ export type Calibration = {
 /** One helper's state. */
 export type HelperState = {
   id: string
+  type?: string
   /** the current generation: the helper's real `lastRequest.at` */
   gen: number
   /** the moment the cache lifetime counts from */
@@ -188,6 +193,7 @@ export type LogRecord = {
   pendingTimeoutMs?: number
   pendingBackground?: boolean
   pingAfterMs?: number
+  agentType?: string
   fromMs?: number
 }
 

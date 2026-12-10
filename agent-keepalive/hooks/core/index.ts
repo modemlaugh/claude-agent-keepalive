@@ -65,6 +65,8 @@ export const DEFAULT_CONFIG: Config = {
   backoffBaseMs: 30000,
   backoffMaxMs: 600000,
   maxLaunchFailures: 2,
+  maxUnsharedPings: 2,
+  unsharedForgetMs: 2592000000,
 }
 
 /** The prompt each ping sends. */
@@ -311,6 +313,7 @@ export function initialState(session: string, calibration?: Calibration, config:
 function startGeneration(row: AgentView, request: NonNullable<AgentView['lastRequest']>, before?: HelperState): HelperState {
   return strip<HelperState>({
     id: row.id,
+    type: row.type,
     gen: request.at,
     base: request.at,
     model: request.model,
@@ -362,6 +365,11 @@ export function tick(state: CoreState, input: TickInput): TickOutput {
     }
   }
   s.lastTickAt = now
+  if (s.calibration.unshared !== undefined) {
+    s.calibration.unshared = s.calibration.unshared.filter(
+      entry => entry.markedAt === undefined || now - entry.markedAt <= config.unsharedForgetMs,
+    )
+  }
 
   // a ping with no id yet takes the id of an own row of its helper that no ping holds and that
   // started at or after its launch: the row of an earlier ping started before it. the lowest id first
@@ -417,6 +425,7 @@ export function tick(state: CoreState, input: TickInput): TickOutput {
       }
     }
     if (h === undefined) continue
+    h.type = row.type
     for (const at of listed) remember(h, at)
 
     // rules 1 to 3 are silent; rules 4 and 5 log a stop line
@@ -427,6 +436,11 @@ export function tick(state: CoreState, input: TickInput): TickOutput {
     }
     if (h.permanent !== undefined) {
       onceLine(s, h, now, 'stop', h.permanent, row.pendingTool, helperLogs)
+      continue
+    }
+
+    if (row.type !== undefined && s.calibration.unshared?.some(entry => entry.type === row.type && entry.markedAt !== undefined)) {
+      onceLine(s, h, now, 'stop', 'unshared', row.pendingTool, helperLogs)
       continue
     }
 
@@ -569,6 +583,22 @@ export function stepFinished(
 
   const stopLogs: LogRecord[] = []
   if (helper !== undefined && current) {
+    if (helper.type !== undefined && (outcome === 'reused' || (outcome === 'rewritten' && !miss && usage?.cache_read_input_tokens === 0))) {
+      const entries = s.calibration.unshared ??= []
+      let entry = entries.find(one => one.type === helper.type)
+      if (entry === undefined) {
+        entry = { type: helper.type, misses: 0 }
+        entries.push(entry)
+      }
+      if (outcome === 'reused') entry.misses = 0
+      else {
+        entry.misses++
+        if (entry.misses >= config.maxUnsharedPings && entry.markedAt === undefined) {
+          entry.markedAt = at
+          calibrateLogs.push({ v: 1, at, event: 'calibrate', session: s.session, reason: 'unshared', agentType: helper.type })
+        }
+      }
+    }
     remember(helper, requestAt)
     helper.spent += cost
     if (prefix !== undefined) helper.prefix = prefix
@@ -635,6 +665,7 @@ export function warmCount(state: CoreState, input: { now: number; agents: readon
   for (const row of rowsById(agents).values()) {
     if (row.own || !isActive(row.status) || requestOf(row) === undefined) continue
     const h = own(state.helpers, row.id)
+    if (row.type !== undefined && state.calibration.unshared?.some(entry => entry.type === row.type && entry.markedAt !== undefined)) continue
     if (h === undefined || !h.warm || !(now < h.base + config.ttlMs)) continue
     const at = requestOf(row)!.at
     // the row shows the current generation, or a request of one of the helper's own pings:
