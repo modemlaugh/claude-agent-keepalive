@@ -1,0 +1,302 @@
+# agent-keepalive: design of the first build
+
+This is the specification that the code and its tests are built from. Issue #1
+says what the first build does; this file says exactly how. When the code and
+this file disagree, one of them is wrong: fix it, in the same pull request.
+
+## Layout
+
+- `agent-keepalive/`: the plugin.
+  - `.claude-plugin/plugin.json`: the manifest (`agent-keepalive`).
+  - `hooks/hooks.json`: names the hooks module, `./register.ts`.
+  - `hooks/register.ts`: the wiring. Every call to the engine (`$`) is here.
+  - `hooks/core/`: the core. Pure functions over plain JSON data: no `$`, no
+    clock, no I/O. Its entry is `hooks/core/index.ts`, whose exported types
+    and function signatures are the frozen interface below.
+  - `types/index.d.ts`: the plugin's `$.state` contract.
+  - `tests/`: the tests, run by `claude plugin test agent-keepalive`.
+    `tests/core-*.test.ts` test the core alone; `tests/engine-*.test.ts` load
+    the plugin against the engine's test kit, with a mocked clock and mocked
+    engine events.
+- `.claude-plugin/marketplace.json`: the marketplace listing.
+
+## Terms
+
+- **Helper**: an agent in `$.agent.list()` that is not one of this plugin's
+  pings.
+- **Ping**: an agent this plugin spawned: a fork of one helper
+  (`$.agent.spawn` with `subagentType: "fork"` and `parentAgentId`).
+- **Generation**: one real request of a helper, named by that request's
+  start, `lastRequest.at`. A helper's next real request starts a new
+  generation. A ping's own request is not a real request of the helper, even
+  if the engine reports it as the helper's `lastRequest`.
+- **Base**: the moment the helper's cache lifetime counts from. At the start
+  of a generation it is the generation's `lastRequest.at`. After a ping that
+  reused the prefix, it is that ping's request start.
+- **Prefix**: the helper's cached context, measured from a ping's own usage
+  as `cache_read_input_tokens + cache_creation_input_tokens + input_tokens`.
+- **Weighted tokens**: tokens priced in units of one uncached input token:
+  input 1, a five-minute cache write 1.25, a one-hour cache write 2, a cache
+  read at the model's read price, output 5. The read price is 0.05 for a
+  model whose id contains `opus-5-5` or `sonnet-5-5`, and 0.1 for any other
+  model. A cache write that the usage does not split by lifetime is priced
+  as a five-minute write.
+
+## Constants
+
+The core takes them as a `Config` object. The wiring passes `DEFAULT_CONFIG`.
+
+| Name | Value | Meaning |
+|---|---|---|
+| `tickMs` | 5000 | how often the wiring reads the agent list |
+| `ttlMs` | 300000 | the five-minute cache lifetime |
+| `pingAfterStartMs` | 270000 | the first ping time, counted from the base |
+| `pingAfterMinMs` | 150000 | the earliest the ping time may move to |
+| `missStepMs` | 15000 | how far a confirmed miss moves the ping time earlier |
+| `safetyMs` | 5000 | the room kept before the cache expires |
+| `defaultDelayMs` | 10000 | the launch delay assumed before any is measured |
+| `lateToleranceMs` | 5000 | how close to expiry a ping's request may start and still count as in time |
+| `jumpMs` | 30000 | a timer that runs later than this is a clock jump, not a late timer |
+| `samples` | 20 | how many recent delays and timer latenesses calibration keeps |
+| `maxInFlight` | 3 | pings in flight at once, across all helpers |
+| `deadlineMs` | 60000 | a ping still in flight this long after its launch is stopped |
+| `backoffBaseMs` | 30000 | the first back-off after a failure |
+| `backoffMaxMs` | 600000 | the longest back-off |
+| `maxLaunchFailures` | 2 | launch failures in a row after which a helper is never pinged again |
+
+## Eligibility
+
+On each tick, a helper is eligible when all of these hold:
+
+1. Its status is `running` or `waiting`.
+2. It has a `lastRequest`, and `lastRequest.cacheTtl` is `"5m"`. A missing
+   `cacheTtl` and `"1h"` are not eligible.
+3. It is not one of this plugin's pings (`AgentView.own` is false).
+4. It is not at the nesting limit: its depth is less than the engine's
+   `AgentLimits.depth`. Depth counts the helper and its ancestors along
+   `parentId` in the list: a helper with no `parentId` has depth 1.
+5. It has no permanent mark: `server-tools` (a ping of it ran a server-side
+   tool, which tool hooks cannot refuse) or `unforkable` (its launches failed
+   `maxLaunchFailures` times in a row).
+
+A helper that is not eligible gets no ping. Rules 1 to 3 are silent: such a
+helper is not waiting in a way the plugin covers. Rules 4 and 5 log one `stop`
+line per generation.
+
+An ended helper (`completed`, `failed`, `killed`), or one gone from the list,
+has its state dropped. An `idle` helper keeps its state, but is not eligible.
+
+## Generations
+
+For each helper in the list with a `lastRequest`, at each tick:
+
+- No state yet: create it. Generation and base are `lastRequest.at`.
+- `lastRequest.at` equals the current generation: nothing changes.
+- `lastRequest.at` equals the `lastRequest.at` of one of this plugin's ping
+  rows whose `parentId` is this helper: nothing changes (the engine reported
+  the ping's request as the helper's).
+- Otherwise a new generation starts: generation and base become the new
+  `lastRequest.at`; the spend, the ping count, the prefix, the generation's
+  mark, the warm flag and the logged reasons reset; the permanent marks and
+  the count of launch failures stay. A ping of the old generation still in
+  flight is **superseded**: it runs to its end and is logged, and its result
+  changes no state of the helper. Its delay, a confirmed miss and a failure
+  still feed calibration and the back-off.
+
+## The ping time
+
+For an eligible helper with no ping in flight and no mark this generation:
+
+- `due = base + pingAfterMs` (calibration's current value).
+- `latest = base + ttlMs - safetyMs - worstDelayMs`, where `worstDelayMs` is
+  the largest recent measured delay, or `defaultDelayMs` before any.
+- `now < due`: wait.
+- `due <= now <= latest`: the ping is due.
+- `now > latest`: the cache is cold, or too close to cold for a ping to
+  start in time. Mark the generation `cold` and log a `stop` line. This
+  covers a late timer, a wake from sleep, a plugin loaded in the middle of a
+  wait, and a ping that could not get a slot in time.
+
+Due pings launch in order of `latest`, nearest first, while fewer than
+`maxInFlight` pings are in flight. A due ping that gets no slot waits for the
+next tick, and logs one `skip` line with reason `no-slot`. During a back-off
+no ping launches, and a due ping logs one `skip` line with reason `backoff`.
+
+**The give-up point.** When a ping is due, and a ping of this generation
+has measured the prefix, a helper whose spend this generation is at least
+`(1.25 - readPrice(model)) * prefix` weighted tokens gets no more pings this
+generation: mark it `exhausted` and log a `stop` line instead of launching.
+The first ping of a generation is never held by this rule.
+
+**Order within a tick.** First the tick's lateness is recorded, then the
+deadlines of pings in flight are checked, then each helper's generation,
+eligibility and marks, then the due pings launch. Helpers are taken in
+ascending order of id, and due pings with the same `latest` launch in that
+order too, so the same input always gives the same output.
+
+## Calibration
+
+The ping time starts at `pingAfterStartMs`. It only moves earlier, never
+later, and never below `pingAfterMinMs`. It is stored across sessions.
+
+- **Delay.** Each ping's delay is its first-step time minus its launch time,
+  recorded when its first step's result comes in. Each tick's lateness is
+  how much later than `tickMs` after the previous tick it ran; a lateness
+  above `jumpMs` is a clock jump and is not recorded. The last `samples` of each are kept. After each new sample:
+  `bound = ttlMs - safetyMs - worstDelayMs - tickMs - worstLatenessMs`. If
+  `pingAfterMs > bound`, set `pingAfterMs = max(bound, pingAfterMinMs)` and
+  log a `calibrate` line with reason `delay`.
+- **Confirmed miss.** A ping whose outcome is `rewritten` and whose
+  first-step time is later than `base + ttlMs - lateToleranceMs` is a
+  confirmed late ping: set
+  `pingAfterMs = max(pingAfterMs - missStepMs, pingAfterMinMs)` and log a
+  `calibrate` line with reason `miss`.
+
+## A ping's life
+
+1. **Launch.** The core returns a `Launch` with a key it made. The wiring
+   calls `$.agent.spawn({ prompt: PING_PROMPT, subagentType: "fork",
+   parentAgentId, description })`, then reports `launched` with the agent id,
+   or `launchFailed`.
+2. **Ownership.** Every event of an agent the plugin spawned reaches the
+   plugin's hooks with `next.origin.plugin` naming the plugin. The wiring
+   treats an event as its own ping's when its `agentId` is a ping id it
+   knows, or `next.origin.plugin` is this plugin's name and the event has an
+   `agentId`. In the agent list, a row is its own when `spawnedBy` is this
+   plugin's name. Ownership is decided from the first event; it does not wait
+   for `$.agent.spawn` to resolve.
+3. **One step.** At an owned ping's `turn.step` with index 0, the wiring
+   passes the step on (`next`), with the helper's effort from the launch when
+   one is known, records the step's time, and reports the result's usage. At
+   any later index it answers the step itself, with no request:
+   `stopReason: "end_turn"`, no tool uses, no usage.
+4. **No tools.** Every `tool.call` of an owned ping is refused.
+5. **The report.** An owned ping's `agent.report` is consumed (`{ consumed }`):
+   the helper and its parent get no notice.
+6. **The deadline.** A ping is in flight from its launch until its report
+   (`pingEnded`). One still in flight `deadlineMs` after its launch is
+   stopped (`TaskStop` with its id, where the engine accepts it) and frees
+   its slot; if it had no first-step result, it counts as failed with reason
+   `deadline`. A ping that ends with no first-step result before its deadline
+   counts as failed with reason `ended-early`. A report or a step of a ping
+   that is no longer in flight changes nothing.
+
+The core does the bookkeeping for steps 3, 5 and 6; the wiring does the
+engine calls. Events of one ping can reach the wiring before `$.agent.spawn`
+resolves. The wiring enforces steps 3 to 5 at once, and keeps the core's
+events for that agent until `launched` maps it to its launch, then delivers
+them in order.
+
+## A ping's outcome
+
+From the first step's usage (`R` read, `W` written, `I` uncached input,
+`P = R + W + I`):
+
+| Outcome | When |
+|---|---|
+| `reused` | `R >= 0.9 * P` |
+| `rewritten` | not reused, and `W >= 0.5 * P` |
+| `uncached` | `R + W == 0` |
+| `partly` | any other usage |
+| `unknown` | the step ended with no usage |
+| `failed` | the launch failed, or the deadline passed with no first-step result |
+
+What each does, for a ping of the current generation:
+
+- `reused`: the base becomes the ping's first-step time, and the helper is
+  warm until `base + ttlMs`. The back-off resets.
+- `rewritten` that is a confirmed miss (Calibration): move the ping time.
+  The ping wrote the prefix again, so the base becomes its first-step time.
+- Any other `rewritten` or `partly` with `W >= 0.1 * P`: a large write with
+  no known cause. Mark the generation `suspended`, log a `stop` line.
+- `uncached`, `unknown`, or `partly` with a small write: no change to the
+  base.
+- `failed`: start or double the back-off. A launch failure also counts
+  toward `maxLaunchFailures` for that helper; a reused ping resets that
+  count.
+- A first step that ran a server-side tool (`serverToolUses` not empty)
+  marks the helper `server-tools` for good.
+
+Every ping's weighted cost is added to its generation's spend, whatever its
+outcome. A superseded ping's cost is logged, and added to nothing.
+
+## The status line
+
+N is the number of eligible helpers whose current generation had a `reused`
+ping and whose `base + ttlMs` is still ahead. With N above 0, the wiring
+appends ` ☀️N` to the end of the status line, through a `ui.render` hook on
+the `StatusLine` component. With N at 0 it appends nothing.
+
+## The log
+
+One JSON object per line, in `<plugin data folder>/logs/<session id>.jsonl`:
+the folder is `CLAUDE_PLUGIN_DATA` from `$.process.hookEnv()`. Names and
+numbers only: never the text of a message, a prompt, a tool's input or a
+refusal. A file keeps its last 5000 lines. Where the engine offers
+`$.fs.remove`, files older than 30 days are removed at session start. The
+first failed write in a session shows a toast; the plugin keeps working.
+
+Each line is a `LogRecord`:
+
+| Field | In | Meaning |
+|---|---|---|
+| `v` | all | `1` |
+| `at` | all | epoch milliseconds |
+| `event` | all | `ping`, `stop`, `skip` or `calibrate` |
+| `session` | all | the session id |
+| `helper` | all but `calibrate` | the helper's agent id |
+| `gen` | all but `calibrate` | the generation (`lastRequest.at`) |
+| `model`, `ttl` | all but `calibrate` | the helper's model and cache lifetime |
+| `ping` | `ping` | the ping's agent id, when known |
+| `launchAt`, `requestAt`, `delayMs` | `ping` | launch time, first-step time, their difference |
+| `latenessMs` | `ping` | the tick's lateness at launch |
+| `read`, `write`, `write5m`, `write1h`, `input`, `output` | `ping` | the first step's token counts |
+| `cost` | `ping` | weighted tokens |
+| `prefix` | `ping` | `P`, when measured |
+| `spent` | `ping`, `stop` | the generation's spend so far |
+| `outcome` | `ping` | the outcome |
+| `superseded` | `ping` | `true` for a ping of an older generation |
+| `reason` | `stop`, `skip`, `calibrate`, failed `ping` | a fixed code (below) |
+| `pendingTool`, `pendingTimeoutMs`, `pendingBackground` | `ping`, `stop`, `skip` | the helper's tool call in progress: its name, its time limit, its background flag |
+| `pingAfterMs` | `ping`, `calibrate` | the ping time in force; for `calibrate`, the new value |
+| `fromMs` | `calibrate` | the old ping time |
+
+Reason codes: `cold`, `exhausted`, `suspended`, `server-tools`,
+`unforkable`, `depth` (stops); `no-slot`, `backoff` (skips); `miss`, `delay`
+(calibrate); `launch-denied`, `launch-error`, `deadline`, `ended-early`
+(failed pings).
+
+A `stop` or `skip` line is written once per helper, generation and reason. A
+`ping` line is written once per ping, when its outcome is known: at its first
+step's result, at a failed launch, at its deadline, or at an early end.
+
+## State and reloads
+
+The core's whole state (`CoreState`) is plain JSON. The wiring keeps it in
+`$.state` after each change, so a reload of the plugin resumes the same
+generations, spend and pings in flight, and still owns and consumes those
+pings. The calibration (`Calibration`) is also kept in `$.store`, across
+sessions. A state from another session id is not resumed. Nothing else
+survives a reload.
+
+## The frozen interface
+
+`agent-keepalive/hooks/core/index.ts` exports the types and functions below.
+Their signatures do not change without a revision of this file. Each function
+returns a new state and leaves its input unchanged.
+
+- `DEFAULT_CONFIG: Config`, `PING_PROMPT: string`.
+- `initialState(session, calibration?, config?) -> CoreState`.
+- `tick(state, { now, agents, depthLimit, config }) -> { state, launches, stops, logs }`:
+  generations, eligibility, marks, deadlines, the ping time, launches.
+  `stops` are the ids of pings whose deadline passed this tick. `agents`
+  carries, per agent, what the wiring knows of its tool call in progress.
+- `launched(state, { key, pingId, at, config }) -> { state, logs }`.
+- `launchFailed(state, { key, reason, at, config }) -> { state, logs }`.
+- `stepStarted(state, { pingId, index, at }) -> { state, answer }`:
+  `answer` is `pass` for index 0 and `end` for any later index.
+- `stepFinished(state, { pingId, index, at, usage, serverToolUses, config }) -> { state, logs }`.
+- `pingEnded(state, { pingId, status, at, config }) -> { state, logs }`.
+- `warmCount(state, { now, agents, config }) -> number`: N of the status line.
+- `classify(usage) -> Outcome`, `readPrice(model) -> number`,
+  `weightedCost(usage) -> number`: helpers the rules above use.

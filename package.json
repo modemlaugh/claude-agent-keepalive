@@ -1,0 +1,14 @@
+{
+  "name": "claude-agent-keepalive",
+  "private": true,
+  "description": "Development tools for the agent-keepalive Claude Code plugin",
+  "license": "MIT",
+  "scripts": {
+    "test": "claude plugin test agent-keepalive",
+    "validate": "claude plugin validate agent-keepalive"
+  },
+  "devDependencies": {
+    "@anthropic-ai/claude-code": "2.1.332",
+    "typescript": "7.0.2"
+  }
+}
