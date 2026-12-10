@@ -100,8 +100,11 @@ For each helper in the list with a `lastRequest`, at each tick:
   mark, the warm flag and the logged reasons reset; the permanent marks and
   the count of launch failures stay. A ping of the old generation still in
   flight is **superseded**: it runs to its end and is logged, and its result
-  changes no state of the helper. Its delay, a confirmed miss and a failure
-  still feed calibration and the back-off.
+  changes no state of the helper's generation (base, warm flag, spend, mark).
+  Its delay, a confirmed miss and a failure still feed calibration and the
+  back-off, and the facts it shows about the helper itself still count: a
+  launch failure toward `maxLaunchFailures`, a server-side tool toward the
+  `server-tools` mark.
 
 ## The ping time
 
@@ -257,7 +260,7 @@ Each line is a `LogRecord`:
 | `outcome` | `ping` | the outcome |
 | `superseded` | `ping` | `true` for a ping of an older generation |
 | `reason` | `stop`, `skip`, `calibrate`, failed `ping` | a fixed code (below) |
-| `pendingTool`, `pendingTimeoutMs`, `pendingBackground` | `ping`, `stop`, `skip` | the helper's tool call in progress: its name, its time limit, its background flag |
+| `pendingTool`, `pendingTimeoutMs`, `pendingBackground` | `ping`, `stop`, `skip` | the helper's tool call in progress (for a `ping` line, when the ping launched): its name, its time limit, its background flag |
 | `pingAfterMs` | `ping`, `calibrate` | the ping time in force; for `calibrate`, the new value |
 | `fromMs` | `calibrate` | the old ping time |
 
@@ -278,6 +281,91 @@ generations, spend and pings in flight, and still owns and consumes those
 pings. The calibration (`Calibration`) is also kept in `$.store`, across
 sessions. A state from another session id is not resumed. Nothing else
 survives a reload.
+
+## Edge cases
+
+Rulings on cases the sections above leave open. Each is part of the
+specification.
+
+**Time and calibration**
+
+- A tick's lateness is `now - lastTickAt - tickMs`, and 0 when that is
+  negative (a tick that came early, or a clock that went back). The first
+  tick of a state has lateness 0 and records no sample. A lateness above
+  `jumpMs` is not recorded as a sample, but a `ping` line launched on that
+  tick still carries it as `latenessMs`.
+- With no delay sample, the calibration bound uses `defaultDelayMs` as
+  `worstDelayMs`, as `latest` does. With no lateness sample,
+  `worstLatenessMs` is 0.
+- When one first step gives both a delay sample and a confirmed miss, the
+  delay rule applies first, then the miss. Each change of the ping time logs
+  its own `calibrate` line; a rule that changes nothing logs none.
+- A ping is past its deadline when `now >= launchAt + deadlineMs`.
+- A back-off ends at `backoffUntil`: a launch at exactly that time is
+  allowed. A tick in which one or more deadlines failed starts or doubles the
+  back-off once. A `reused` ping clears both `backoffMs` and `backoffUntil`.
+
+**Usage and outcomes**
+
+- `classify` checks `R + W == 0` first: usage with nothing read or written
+  is `uncached`, also when `P` is 0.
+- A write split only in part is priced by its parts: `ephemeral_5m` at 1.25,
+  `ephemeral_1h` at 2, and the rest of `cache_creation_input_tokens` at 1.25.
+  A part the usage does not give counts as 0. A `ping` line carries
+  `write5m` and `write1h` only when the usage gives them.
+- A first step whose usage is `null` is a first-step result: the ping is
+  measured, its outcome is `unknown`, and no `ended-early` follows.
+- `stepFinished` at an index above 0 changes nothing. `stepStarted` for a
+  ping the core does not know answers by the index alone and changes
+  nothing.
+- A `ping` line's `spent` includes that ping's own cost. A superseded ping's
+  line carries its own generation as `gen`.
+- Only `launch-denied` and `launch-error` count toward `maxLaunchFailures`;
+  `deadline` and `ended-early` do not.
+
+**Order of the checks for a due ping**
+
+For a helper whose ping is due: first the give-up point (an `exhausted`
+stop), then the back-off (a `backoff` skip), then a slot (a `no-slot` skip).
+Only the first that applies is logged on that tick.
+
+**Pings and helpers**
+
+- A helper has at most one ping in flight, a superseded one included.
+- A ping whose helper ended or left the list runs to its end or its
+  deadline. Its result changes no helper state; calibration and the back-off
+  still learn from it.
+- A helper with a ping in flight is not checked for `due` or `cold` until
+  the ping ends or reaches its deadline.
+- A ping past its deadline before `launched` gave its id leaves the pings in
+  flight with a failed `deadline` line that has no `ping` field. It is not in
+  `stops`: the wiring cannot name it. Its later events change nothing.
+- Depth: a helper with no `parentId` has depth 1. One whose parent is in the
+  list has its parent's depth plus 1. One whose parent is not in the list has
+  depth 2.
+- `warmCount` counts a helper whose row is `running` or `waiting`, whose
+  current generation had a `reused` ping, whose `base + ttlMs` is ahead, and
+  whose row's `lastRequest.at` is its current generation or one of its own
+  pings' request starts. A row that shows a generation no tick has seen yet
+  is not counted.
+- A `ping` line's pending tool is the helper's tool call in progress when
+  the ping launched, kept in `PingState.pendingTool`.
+
+**The wiring**
+
+- The calibration is kept in `$.store` under the key `calibration`, as a
+  plain `Calibration` object, written after each change to it.
+- A state in `$.state` from another session id is not resumed: the session
+  starts from `initialState`, with the stored calibration.
+- A spawn result with neither `agentId` nor `deny` is a failed launch with
+  reason `launch-error`.
+- The effort of a ping is not kept across a reload: a first step that comes
+  after a reload passes with the engine's own effort.
+- A log file that cannot be read counts as empty. A write keeps the file's
+  last 5000 lines.
+- The engine's source scan refuses a module that passes `$` to a function
+  made inside `register`: functions that take `$` are declared at the top of
+  the module.
 
 ## The frozen interface
 

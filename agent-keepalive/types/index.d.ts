@@ -124,6 +124,8 @@ export type PingState = {
   measured: boolean
   /** true once the ping line is written */
   logged: boolean
+  /** the helper's tool call in progress when the ping launched */
+  pendingTool?: PendingTool
 }
 
 export type CoreState = {
