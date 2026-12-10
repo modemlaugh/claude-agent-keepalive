@@ -201,6 +201,21 @@ declare module 'claude-code' {
       // the core's whole state, written after each change, so that a reload
       // resumes the same generations, spend and pings in flight.
       core: CoreState | null
+      // the events of this plugin's pings whose agent id the core does not
+      // know yet, by agent id, each in the order it came: held until the
+      // spawn's answer or a tick maps the id, so that a reload keeps them.
+      // names and numbers only.
+      held: {
+        session: string
+        agents: Record<
+          string,
+          (
+            | { kind: 'step'; index: number; at: number }
+            | { kind: 'result'; at: number; usage: Usage | null; serverToolUses: number }
+            | { kind: 'end'; status: 'completed' | 'failed' | 'stopped'; at: number }
+          )[]
+        >
+      } | null
     }
   }
 }
