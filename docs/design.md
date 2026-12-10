@@ -395,17 +395,42 @@ Only the first that applies is logged on that tick.
   plain `Calibration` object, written after each change to it.
 - A state in `$.state` from another session id is not resumed: the session
   starts from `initialState`, with the stored calibration.
+- The session id can change within one process: after `/clear`, and after an
+  in-process resume, `session.end` fires with the old id and no
+  `session.start` follows. The wiring then keeps its core state, its pings in
+  flight and their ownership; it sets the state's `session` to the new id
+  (`$.session.id()`), writes later log lines to the new id's file, reads the
+  version of `$.state` again, and saves the state on that version (the host
+  may have reset the session's state at the change). The wiring also compares
+  `$.session.id()` with the state's `session` at each tick and does the same
+  on a difference.
 - A spawn result with neither `agentId` nor `deny` is a failed launch with
   reason `launch-error`.
 - The effort of a ping is not kept across a reload: a first step that comes
   after a reload passes with the engine's own effort.
+- A held first step (its agent's id not yet mapped) takes the effort of the
+  launch it belongs to when that launch can be told: when exactly one launch
+  of this session is waiting for its spawn's answer, or when the agent list
+  shows the agent's own row with a `parentId` that has one launch waiting.
+  Otherwise it passes with the engine's own effort.
 - A log file that cannot be read counts as empty. A write keeps the file's
   last 5000 lines.
 - The engine's source scan refuses a module that passes `$` to a function
   made inside `register`: functions that take `$` are declared at the top of
   the module.
+- Work that the wiring starts and does not await (a tick's launches and
+  stops, the tick itself, the cleanup of old logs) catches the failure of
+  each engine call in it: a call refused or failed there, as when an old copy
+  runs on after a reload and the engine refuses its calls, ends that work
+  quietly and leaves no rejection unhandled.
 - The wiring passes index 0 once per owned agent id, also for an agent the
-  core does not know.
+  core does not know. It keeps the ids whose index 0 has passed in `$.state`
+  (the 500 latest), so the rule holds across a reload. Before an index 0
+  passes, the wiring reads the passed ids and the held events in `$.state`:
+  the step passes only when its id is neither among this copy's passed ids
+  nor among those it read, nor the id of a ping whose end the held events
+  bring. Two index-0 steps of one id that reach one copy at once never both
+  pass.
 - Events of an owned agent whose id the core does not know are held, enforced
   at once, and delivered in order when the spawn's answer or a tick maps the
   id; they are dropped at the ping's deadline. The wiring keeps the held
@@ -415,6 +440,38 @@ Only the first that applies is logged on that tick.
   last read or wrote, so an old copy of the plugin still settling after a
   reload cannot write over the new copy's state. A refused write is not
   retried by the old copy.
+- After a refused write the copy reads the state again (a read after a
+  refused write reads what stands, also within one hook). When no core state
+  stands (the host cleared the session's state), it saves its state again.
+  Otherwise another copy holds the state, and this copy is replaced: from
+  then on it writes no log line and no core state, launches nothing, stops
+  nothing and does not tick. It still enforces steps 3 to 5 of a ping's life
+  for the events that reach it, and it adds each event of an owned agent that
+  reaches it (a spawn's answer, a step's start or result, a report) to the
+  held events in `$.state` (a conditional write on their version, read again
+  and retried when refused).
+- The copy that holds the state reads the held events at each tick and
+  delivers them in order: those of an agent id its core knows, or of a launch
+  that a held spawn's answer names, at once; the rest when the id is mapped.
+- An end of a ping that has no first-step result reaches the core only at a
+  tick of the copy that holds the state, after it has read the held events
+  again, in the order of the events' times, and before it checks the
+  deadlines. This holds for the end of a report that reaches the copy (the
+  copy consumes the report at once, step 5, and adds its end to the held
+  events) and for an end that another copy handed over: no other delivery
+  (a hook, a spawn's answer, a session start) passes it to the core. A
+  result that an old copy hands over in that time is then delivered before
+  the end. The report of a ping that has a first-step result ends the ping
+  at once.
+- An event of a ping whose earlier events are still in the held events is
+  added to them in the order of the events' times, and is delivered with
+  them, never ahead of them. The step bound, the tool refusal and the
+  report's consumption still act at once.
+- Outside a tick, a ping's held events are delivered only when, in the order
+  of their times, a first-step result comes before any end among them, or
+  there is no end among them; otherwise, while the core has no first-step
+  result of the ping, they wait for the tick. A report's end joins its
+  ping's held events, by time, before any of them is delivered.
 - The stored calibration never moves later. Before each write of the
   calibration, the wiring reads the stored one and writes the session's
   calibration with the earlier of the two ping times. Only the ping time is
