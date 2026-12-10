@@ -256,12 +256,12 @@ if [ "$pushing" -eq 1 ]; then
   ln -s "$root/node_modules" "$work/check/node_modules"
   while read -r _ local_oid _ _; do
     is_zero "$local_oid" && continue
-    # Extract separately from the runner, so archived paths cannot replace
-    # its checker or compiler. Avoid a pipeline that could hide archive errors.
-    git archive --format=tar "$local_oid" >"$work/tip.tar" ||
+    # Materialize separately from the runner, without archive attributes.
+    # A private index leaves the checkout's index and worktree untouched.
+    GIT_INDEX_FILE="$work/tip.index" git read-tree "$local_oid^{tree}" ||
       die "the type check failed; the push is refused."
     mkdir "$work/tree"
-    tar -xf "$work/tip.tar" -C "$work/tree" ||
+    GIT_INDEX_FILE="$work/tip.index" git checkout-index --all --prefix="$work/tree/" ||
       die "the type check failed; the push is refused."
     ln -s "$work/tree/agent-keepalive" "$work/check/agent-keepalive"
     "$work/check/bin/typecheck.sh" || die "the type check failed; the push is refused."
