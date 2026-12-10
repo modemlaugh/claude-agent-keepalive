@@ -249,14 +249,14 @@ Each line is a `LogRecord`:
 | `session` | all | the session id |
 | `helper` | all but `calibrate` | the helper's agent id |
 | `gen` | all but `calibrate` | the generation (`lastRequest.at`) |
-| `model`, `ttl` | all but `calibrate` | the helper's model and cache lifetime |
+| `model`, `ttl` | all but `calibrate` | the helper's model and cache lifetime (on a `ping` line, as they were when the ping launched) |
 | `ping` | `ping` | the ping's agent id, when known |
 | `launchAt`, `requestAt`, `delayMs` | `ping` | launch time, first-step time, their difference |
 | `latenessMs` | `ping` | the tick's lateness at launch |
 | `read`, `write`, `write5m`, `write1h`, `input`, `output` | `ping` | the first step's token counts |
 | `cost` | `ping` | weighted tokens |
 | `prefix` | `ping` | `P`, when measured |
-| `spent` | `ping`, `stop` | the generation's spend so far |
+| `spent` | `ping`, `stop` | the generation's spend so far (on a `ping` line, only while the ping's generation is its helper's current one) |
 | `outcome` | `ping` | the outcome |
 | `superseded` | `ping` | `true` for a ping of an older generation |
 | `reason` | `stop`, `skip`, `calibrate`, failed `ping` | a fixed code (below) |
@@ -351,6 +351,44 @@ Only the first that applies is logged on that tick.
 - A `ping` line's pending tool is the helper's tool call in progress when
   the ping launched, kept in `PingState.pendingTool`.
 
+**From the first reviews**
+
+- Ids are any strings. The core keeps only own properties of its records, so
+  an id such as `__proto__` or `constructor` works like any other.
+- A row with no string `id` is skipped. A `lastRequest` with no finite `at`
+  reads as no request (rule 2, silent). Usage whose `model` is not a string is
+  priced at 0.1, the read price of any other model.
+- A ping keeps the helper's `model` and `ttl` from its launch
+  (`PingState.model`, `PingState.ttl`); its `ping` line carries those.
+- A launch that succeeds (`launched`) ends a row of launch failures: the
+  helper's count goes back to 0.
+- A first-step result at or after the ping's deadline (`at >= launchAt +
+  deadlineMs`) is ignored, as if it never came: the deadline rule applies
+  (the tick logs `deadline`), no delay sample is recorded, and its usage is not
+  counted. A delay below 0 (a clock that went back) is recorded as 0.
+- A ping makes one model request in its whole life: `stepStarted` answers
+  `end` at index 0 too when that ping's first step already started.
+- A ping in flight with no id yet is mapped at a tick from the agent list: it
+  takes the id of the own row whose `parentId` is its helper, whose id no
+  ping of the core holds, and whose `startTime` is at or after the ping's
+  `launchAt`. The row of an earlier ping of the helper, still listed after
+  that ping ended, started before the launch and is not taken. A row with no
+  `startTime` is not mapped from the list. With more than one such row, the
+  lowest id is taken. The spawn's answer also maps the ping; the first to
+  come maps it.
+- A ping's result is read only from its own step records (`stepFinished`),
+  never from a row's cumulative usage. A first-step result held by the wiring
+  across a reload reaches the core when the ping is mapped (The wiring,
+  below).
+- At each tick the core remembers, for each helper, the `lastRequest.at` of
+  each of its own ping rows in this generation (`HelperState.pingStarts`, the
+  10 latest starts, whatever order they come in). A helper's
+  `lastRequest.at` equal to one of them, or to the
+  first-step time of one of its pings, is not a new generation, also once the
+  ping's row has left the list. This is in addition to the rule of
+  Generations: a `lastRequest.at` equal to that of a listed own ping row of
+  the helper is not a new generation either, however many rows are listed.
+
 **The wiring**
 
 - The calibration is kept in `$.store` under the key `calibration`, as a
@@ -366,6 +404,23 @@ Only the first that applies is logged on that tick.
 - The engine's source scan refuses a module that passes `$` to a function
   made inside `register`: functions that take `$` are declared at the top of
   the module.
+- The wiring passes index 0 once per owned agent id, also for an agent the
+  core does not know.
+- Events of an owned agent whose id the core does not know are held, enforced
+  at once, and delivered in order when the spawn's answer or a tick maps the
+  id; they are dropped at the ping's deadline. The wiring keeps the held
+  events in `$.state` with the core's state (names and numbers only), so a
+  reload keeps them: the new copy delivers them when a tick maps the id.
+- The wiring writes `$.state` only with a conditional write on the version it
+  last read or wrote, so an old copy of the plugin still settling after a
+  reload cannot write over the new copy's state. A refused write is not
+  retried by the old copy.
+- The stored calibration never moves later. Before each write of the
+  calibration, the wiring reads the stored one and writes the session's
+  calibration with the earlier of the two ping times. Only the ping time is
+  merged; the samples written are the session's own. A running session does
+  not adopt another session's ping time: the next session starts from the
+  stored one.
 
 ## The frozen interface
 
