@@ -40,7 +40,9 @@ import type { AgentView, Calibration, CoreState, Launch, LogRecord, PendingTool,
 const CONFIG = DEFAULT_CONFIG
 // the core's whole state, in the session's state.
 const CORE = { plugin: 'agent-keepalive', key: 'core' } as const
-// the events held for pings the core cannot name yet, in the session's state.
+// the events held for pings the core cannot name yet, the events an old copy
+// handed over after a reload, and the ids whose index 0 passed, in the
+// session's state.
 const HELD = { plugin: 'agent-keepalive', key: 'held' } as const
 // the calibration, in the plugin's store, across sessions.
 const CALIBRATION_KEY = 'calibration'
@@ -52,6 +54,13 @@ const LOG_MAX_AGE_MS = 30 * 24 * 60 * 60 * 1000
 // how many times a new copy tries to take the session's state at its start,
 // when another write beats it each time.
 const CLAIM_TRIES = 3
+// how many times a write of the held events is read again and tried again,
+// when another copy's write beats it each time: this copy's own, and a
+// replaced copy's hand-over.
+const HELD_TRIES = 3
+const HAND_TRIES = 5
+// how many of the ids whose index 0 passed are kept: the latest.
+const PASSED_KEPT = 500
 // what a ping's tool call is told, the reason a ping's report is consumed
 // with, and the toast of a failed log write: fixed text, nobody's message.
 const NO_TOOLS = 'agent-keepalive: a keepalive ping uses no tools'
@@ -60,8 +69,11 @@ const WRITE_FAILED = 'agent-keepalive could not write its log; it keeps working'
 
 type Held = NonNullable<PluginState['agent-keepalive']['held']>
 type PingEvent = Held['agents'][string][number]
+type HeldLaunch = NonNullable<Held['launches']>[number]
 type Effort = TurnStepInput['effort']
 type Delivered = { answer: 'pass' | 'end'; logs: LogRecord[] }
+// what a replaced copy hands over: an event of an owned agent, or a spawn's answer.
+type Handed = { agentId: string; event: PingEvent } | { launch: HeldLaunch }
 
 // -- the module's state. a reload starts it over; $.state and $.store stay --
 
@@ -78,8 +90,9 @@ let lastAgents: AgentView[] = []
 // every agent known to be one of this plugin's pings: a spawn's answer, a
 // row whose spawnedBy names the plugin, an event that was judged a ping's.
 const knownPings = new Set<string>()
-// the owned agents whose step at index 0 went on to the engine: one request
-// for each, whatever its turn.
+// the owned agents whose step at index 0 went on to the engine, oldest first:
+// one request for each, whatever its turn. kept in $.state, the latest
+// PASSED_KEPT.
 const passed = new Set<string>()
 // the launches of this copy whose spawn has not answered yet, by the core's
 // key, with the helper's effort for the ping's first step. not kept across a
@@ -90,8 +103,11 @@ const waiting = new Map<string, { helperId: string; effort?: Effort }>()
 const effortByPing = new Map<string, Effort>()
 // the core's events of owned agents whose id the core does not know, by agent
 // id, in the order they came: delivered once the spawn's answer or a tick maps
-// the id. kept in $.state.
+// the id. with them, the events an old copy handed over, each in its place by
+// time. kept in $.state.
 const held = new Map<string, PingEvent[]>()
+// the spawns' answers an old copy handed over: applied at the next tick.
+let heldLaunches: HeldLaunch[] = []
 // each agent's tool calls in progress, oldest first: names and numbers only.
 const toolsInProgress = new Map<string, PendingTool[]>()
 // where the log goes; null when the engine gives no plugin data folder.
@@ -102,14 +118,18 @@ let logQueue: Promise<void> = Promise.resolve()
 let stateQueue: Promise<void> = Promise.resolve()
 // what $.state and $.store last took, as JSON: an unchanged value is not set again.
 let savedState: string | null = null
-let savedHeld: string | null = null
 let savedCalibration: string | null = null
+// the held events as this copy last read or wrote them in $.state: what
+// another copy added since is told from it.
+let heldBase: Held = { session: '', agents: {} }
 // the versions of the values in $.state that this copy last read or wrote: it
 // writes only on them.
 let coreVersion = 0
 let heldVersion = 0
-// true once a write of this copy's was refused: a newer copy took the
-// session's state, and this one writes it no more.
+// true once a write of this copy's was refused and a core state stood: a newer
+// copy took the session's state. this one writes no log line and no core
+// state, launches and stops nothing, and does not tick: it hands the events
+// that still reach it over in the held events.
 let isReplaced = false
 // true from a session end that goes on under a new id (/clear, resume) until
 // the wiring takes the new id.
@@ -150,9 +170,12 @@ async function startSession($: EngineInterface) {
   if (core === null || isReplaced) return
   for (const ping of Object.values(core.pings)) if (ping.pingId !== undefined) knownPings.add(ping.pingId)
   for (const id of held.keys()) knownPings.add(id)
-  // events held for an id the core already maps: an old copy mapped it and
-  // was reloaded before it wrote what it delivered.
-  const logs = deliverMapped()
+  for (const answered of heldLaunches) if (answered.agentId !== undefined) knownPings.add(answered.agentId)
+  for (const id of passed) knownPings.add(id)
+  // events held for an id the core already maps (an old copy mapped it and
+  // was reloaded before it wrote what it delivered), and what an old copy
+  // handed over.
+  const logs = deliverHanded()
   pruneHeld()
   tickTimer = $.clock.every(CONFIG.tickMs, () => void onTick($))
   await commit($, logs)
@@ -172,10 +195,10 @@ async function claimState($: EngineInterface, session: string, calibration: Cali
     const resumed = isResumable(value, session) ? value : null
     const state = resumed ?? initialState(session, calibration, CONFIG)
     core = state
-    held.clear()
-    if (resumed !== null) for (const [id, events] of heldOf(readHeld.value, session)) held.set(id, events)
+    const kept = resumed === null ? null : parseHeld(readHeld.value, session)
+    setHeld(kept ?? emptyHeld(session))
+    heldBase = kept ?? emptyHeld(session)
     heldVersion = readHeld.version
-    savedHeld = JSON.stringify(heldValue(session))
     let result: StateSetResult
     try {
       result = await $.state.set(CORE, state, { ifVersion: read.version })
@@ -216,19 +239,36 @@ function isResumable(value: unknown, session: string): value is CoreState {
   )
 }
 
-// the held events of a value in $.state, when it is this session's: each
-// agent's events that have their shape, in their order.
-function heldOf(value: unknown, session: string): [string, PingEvent[]][] {
-  if (typeof value !== 'object' || value === null) return []
+// the held events of a value in $.state, when it is the session's (any
+// session's, for null): each agent's events, the spawns' answers and the ids
+// passed that have their shape, in their order. null for no such value.
+function parseHeld(value: unknown, session: string | null): Held | null {
+  if (typeof value !== 'object' || value === null) return null
   const v = value as Record<string, unknown>
-  if (v.session !== session || typeof v.agents !== 'object' || v.agents === null) return []
-  const out: [string, PingEvent[]][] = []
-  for (const [id, events] of Object.entries(v.agents as Record<string, unknown>)) {
-    if (!Array.isArray(events)) continue
-    const kept = events.filter(isPingEvent)
-    if (kept.length > 0) out.push([id, kept])
+  if (typeof v.session !== 'string' || (session !== null && v.session !== session)) return null
+  const out: Held = { session: v.session, agents: {} }
+  if (typeof v.agents === 'object' && v.agents !== null) {
+    for (const [id, events] of Object.entries(v.agents as Record<string, unknown>)) {
+      if (!Array.isArray(events)) continue
+      const kept = events.filter(isPingEvent)
+      if (kept.length > 0) setOwn(out.agents, id, kept)
+    }
   }
+  const launches = Array.isArray(v.launches) ? v.launches.filter(isHeldLaunch) : []
+  if (launches.length > 0) out.launches = launches
+  const ids = Array.isArray(v.passed) ? v.passed.filter((id): id is string => typeof id === 'string') : []
+  if (ids.length > 0) out.passed = ids.slice(-PASSED_KEPT)
   return out
+}
+
+const emptyHeld = (session: string): Held => ({ session, agents: {} })
+
+function isHeldLaunch(value: unknown): value is HeldLaunch {
+  if (typeof value !== 'object' || value === null) return false
+  const v = value as Record<string, unknown>
+  if (typeof v.key !== 'string' || !Number.isFinite(v.at)) return false
+  if (typeof v.agentId === 'string') return v.agentId !== '' && v.reason === undefined
+  return v.agentId === undefined && (v.reason === 'launch-denied' || v.reason === 'launch-error')
 }
 
 function isPingEvent(value: unknown): value is PingEvent {
@@ -276,20 +316,16 @@ const sessionEnded: Hook<'session.end'> = async ($, e, next) => {
 }
 
 // compares $.session.id() with the state's session. on a difference: the
-// state takes the new id, the log moves to its file, and the state is saved on
-// the version $.state stands at now (the host may have reset it).
+// state takes the new id, the log moves to its file, and the state is saved.
+// the host may have reset the state at the change: a refused write is read
+// again, and saved again on the version that stands when no core state stands
+// (saveNow).
 async function followSession($: EngineInterface) {
   if (core === null || isReplaced) return
   const id = await $.session.id()
-  if (core === null || typeof id !== 'string' || id === '' || id === core.session) return
+  if (core === null || isReplaced || typeof id !== 'string' || id === '' || id === core.session) return
   adoptSession(id)
-  stateQueue = stateQueue
-    .then(async () => {
-      await rereadVersions($)
-      await saveNow($)
-    })
-    .catch(() => undefined)
-  await stateQueue
+  await save($)
 }
 
 function adoptSession(id: string) {
@@ -297,13 +333,6 @@ function adoptSession(id: string) {
   isSessionChanging = false
   core = { ...core, session: id }
   logPath = logFolder === null ? null : `${logFolder}/${id}.jsonl`
-}
-
-async function rereadVersions($: EngineInterface) {
-  coreVersion = (await $.state.get(CORE)).version
-  heldVersion = (await $.state.get(HELD)).version
-  savedState = null
-  savedHeld = null
 }
 
 // -- each tick --
@@ -321,27 +350,35 @@ async function onTick($: EngineInterface) {
 }
 
 async function runTick($: EngineInterface) {
+  if (isReplaced) return
   try {
     await followSession($)
   } catch {
     // the id is read again at the next tick.
   }
   const now = await $.clock.now()
+  // what an old copy handed over since the last read.
+  await pullHeld($)
   const list = await $.agent.list()
   const limits = await $.agent.limits()
-  if (core === null) return
+  if (core === null || isReplaced) return
   for (const info of list) if (info.spawnedBy === pluginName) knownPings.add(info.id)
   const agents = list.map(viewOf)
   lastAgents = agents
+  // the spawns' answers an old copy handed over, and the held events of each
+  // id the core knows, in order, before the tick checks the deadlines.
+  const handed = deliverHanded()
   const out = tick(core, { now, agents, depthLimit: limits.depth, config: CONFIG })
   core = out.state
   // the pings the tick mapped from the list: their held events, in order.
-  const logs = [...out.logs, ...deliverMapped()]
+  const logs = [...handed, ...out.logs, ...deliverMapped()]
   pruneHeld()
   // noted before any await, so that a held first step can tell its launch.
   for (const launch of out.launches) waiting.set(launch.key, { helperId: launch.helperId, effort: launch.effort as Effort })
-  // the state first: a reload from here on keeps the pings in flight.
-  await commit($, logs)
+  // the state first: a reload from here on keeps the pings in flight. a copy
+  // whose write was refused because another copy took the state launches and
+  // stops nothing: the other copy's tick does.
+  if (!(await commit($, logs))) return
   // neither waits on the other, and neither holds up the next tick.
   for (const id of out.stops) void stopPing($, id)
   for (const launch of out.launches) void launchPing($, launch)
@@ -369,6 +406,7 @@ function viewOf(info: AgentInfo): AgentView {
 }
 
 async function launchPing($: EngineInterface, launch: Launch) {
+  if (isReplaced) return
   // the session start the launch is of: a later one begins afresh.
   const mine = epoch
   let answer: unknown
@@ -393,28 +431,36 @@ async function launchPing($: EngineInterface, launch: Launch) {
   const at = await $.clock.now()
   // from here to the commit nothing awaits: no event of the ping comes between.
   if (core === null || mine !== epoch) return
-  const logs: LogRecord[] = []
-  if (typeof result?.deny === 'string') {
-    const r = launchFailed(core, { key: launch.key, reason: 'launch-denied', at, config: CONFIG })
-    core = r.state
-    logs.push(...r.logs)
-  } else if (pingId !== null) {
-    const r = launched(core, { key: launch.key, pingId, at, config: CONFIG })
-    core = r.state
-    logs.push(...r.logs)
-    // the events that came before the spawn answered, in the order they came.
-    logs.push(...deliverMapped())
-  } else {
-    // a spawn result with neither an agent id nor a refusal.
-    const r = launchFailed(core, { key: launch.key, reason: 'launch-error', at, config: CONFIG })
-    core = r.state
-    logs.push(...r.logs)
-  }
+  // a spawn result with neither an agent id nor a refusal is a launch-error.
+  const answered: HeldLaunch =
+    typeof result?.deny === 'string'
+      ? { key: launch.key, at, reason: 'launch-denied' }
+      : pingId !== null
+        ? { key: launch.key, at, agentId: pingId }
+        : { key: launch.key, at, reason: 'launch-error' }
+  // a replaced copy hands the answer over to the copy that holds the state.
+  if (isReplaced) return handOver($, [{ launch: answered }])
+  const logs = applyLaunch(answered)
+  // the events that came before the spawn answered, in the order they came.
+  if (pingId !== null) logs.push(...deliverMapped())
   pruneHeld()
-  await commit($, logs)
+  if (!(await commit($, logs))) await handOver($, [{ launch: answered }])
+}
+
+// the core learns a spawn's answer: the launch's agent id, or its failure.
+function applyLaunch(answered: HeldLaunch): LogRecord[] {
+  if (core === null) return []
+  const { key, at } = answered
+  const r =
+    answered.agentId !== undefined
+      ? launched(core, { key, pingId: answered.agentId, at, config: CONFIG })
+      : launchFailed(core, { key, reason: answered.reason ?? 'launch-error', at, config: CONFIG })
+  core = r.state
+  return [...r.logs]
 }
 
 async function stopPing($: EngineInterface, id: string) {
+  if (isReplaced) return
   try {
     await $.tool.call({ tool: 'TaskStop', task_id: id })
   } catch {
@@ -443,7 +489,7 @@ const isMapped = (agentId: string): boolean => pingOf(agentId) !== undefined
 const hasUnmapped = (): boolean => core !== null && Object.values(core.pings).some(p => p.pingId === undefined)
 
 // true once the agent's step at index 0 went on: in this copy, or as the core
-// or the held events in $.state show it.
+// or the held events and the ids passed in $.state show it.
 function hasPassed(agentId: string): boolean {
   if (passed.has(agentId)) return true
   const ping = pingOf(agentId)
@@ -451,16 +497,31 @@ function hasPassed(agentId: string): boolean {
   return (held.get(agentId) ?? []).some(event => event.kind === 'step' && event.index === 0)
 }
 
+// an id whose index 0 went on: the latest PASSED_KEPT are kept.
+function notePassed(agentId: string) {
+  passed.delete(agentId)
+  passed.add(agentId)
+  for (const id of passed) {
+    if (passed.size <= PASSED_KEPT) break
+    passed.delete(id)
+  }
+}
+
 const byIndex = (event: PingEvent): 'pass' | 'end' => (event.kind === 'step' && event.index > 0 ? 'end' : 'pass')
 
 // hands a ping's event to the core now, or holds it while the core does not
 // know its id and a ping in flight has none yet. a step's answer is by its
-// index alone while it is held.
+// index alone while it is held. what an old copy handed over came before: it
+// goes to the core first, where it can.
 function toCore(agentId: string, event: PingEvent): Delivered {
   if (core === null) return { answer: byIndex(event), logs: [] }
-  if (isMapped(agentId) || !hasUnmapped()) return deliver(agentId, event)
+  const logs = deliverHanded()
+  if (isMapped(agentId) || !hasUnmapped()) {
+    const r = deliver(agentId, event)
+    return { answer: r.answer, logs: [...logs, ...r.logs] }
+  }
   held.set(agentId, [...(held.get(agentId) ?? []), event])
-  return { answer: byIndex(event), logs: [] }
+  return { answer: byIndex(event), logs }
 }
 
 function deliver(agentId: string, event: PingEvent): Delivered {
@@ -485,6 +546,18 @@ function deliver(agentId: string, event: PingEvent): Delivered {
   const r = pingEnded(core, { pingId: agentId, status: event.status, at: event.at, config: CONFIG })
   core = r.state
   return { answer: 'pass', logs: r.logs }
+}
+
+// what an old copy handed over: each spawn's answer whose launch still waits
+// for its id (the others are dropped), then the held events of each id the
+// core maps now.
+function deliverHanded(): LogRecord[] {
+  const logs: LogRecord[] = []
+  const answers = heldLaunches
+  heldLaunches = []
+  for (const answered of answers) if (isUnmappedLaunch(answered.key)) logs.push(...applyLaunch(answered))
+  logs.push(...deliverMapped())
+  return logs
 }
 
 // the held events of each id the core maps now, each id's in the order they came.
@@ -542,19 +615,27 @@ const stepped: Hook<'turn.step'> = async function* ($, e, next) {
   if (!isOwnPing(agentId, next.origin)) return yield* next(e)
   let answer: 'pass' | 'end' = e.index === 0 && !hasPassed(agentId) ? 'pass' : 'end'
   // noted before any await: a second turn's step that comes meanwhile is ended.
-  if (answer === 'pass') passed.add(agentId)
-  let effort = effortByPing.get(agentId)
+  if (answer === 'pass') notePassed(agentId)
   if (answer === 'pass') {
     try {
       if (isSessionChanging) await followSession($)
-      const at = await $.clock.now()
-      answer = toCore(agentId, { kind: 'step', index: e.index, at }).answer
-      // a held step is in $.state before its request goes.
-      await save($)
+      const event: PingEvent = { kind: 'step', index: e.index, at: await $.clock.now() }
+      // the step, held or delivered, and its id among those passed, are in
+      // $.state before its request goes: in the core's state and the held
+      // events, or handed over by a replaced copy.
+      if (!isReplaced) {
+        await pullHeld($)
+        const delivered = toCore(agentId, event)
+        answer = delivered.answer
+        await commit($, delivered.logs)
+      }
+      if (isReplaced) await handOver($, [{ agentId, event }])
     } catch {
       // the clock did not answer: the core learns nothing of this step.
     }
   }
+  // read after the awaits: the spawn's answer may have come meanwhile.
+  let effort = effortByPing.get(agentId)
   if (answer === 'pass' && effort === undefined && !isMapped(agentId)) {
     try {
       effort = await heldEffort($, agentId)
@@ -568,14 +649,15 @@ const stepped: Hook<'turn.step'> = async function* ($, e, next) {
   }
   const result = yield* next(effort === undefined ? e : { ...e, effort })
   try {
-    const at = await $.clock.now()
-    const { logs } = toCore(agentId, {
+    const event: PingEvent = {
       kind: 'result',
-      at,
+      at: await $.clock.now(),
       usage: (result.usage ?? null) as Usage | null,
       serverToolUses: result.serverToolUses?.length ?? 0,
-    })
-    await commit($, logs)
+    }
+    // a replaced copy, or one whose write is refused here, hands it over.
+    if (!isReplaced) await pullHeld($)
+    if (isReplaced || !(await commit($, toCore(agentId, event).logs))) await handOver($, [{ agentId, event }])
   } catch {
     // the clock did not answer: the result passes up all the same.
   }
@@ -616,9 +698,10 @@ const reported: Hook<'agent.report'> = async ($, e, next) => {
   effortByPing.delete(e.agentId)
   try {
     if (isSessionChanging) await followSession($)
-    const at = await $.clock.now()
-    const { logs } = toCore(e.agentId, { kind: 'end', status: e.status, at })
-    await commit($, logs)
+    const event: PingEvent = { kind: 'end', status: e.status, at: await $.clock.now() }
+    // a replaced copy, or one whose write is refused here, hands it over.
+    if (!isReplaced) await pullHeld($)
+    if (isReplaced || !(await commit($, toCore(e.agentId, event).logs))) await handOver($, [{ agentId: e.agentId, event }])
   } catch {
     // the clock did not answer: the report is consumed all the same.
   }
@@ -637,9 +720,14 @@ const statusDrawn: MatchedHook<'ui.render', { component: 'StatusLine' }> = async
 // -- the state and the log --
 
 // after a change: the state to $.state, the calibration to $.store when it
-// changed, and the core's records to the log.
-async function commit($: EngineInterface, logs: readonly LogRecord[]) {
-  await Promise.all([save($), writeLog($, logs)])
+// changed, and then, while this copy holds the session's state, the core's
+// records to the log. false when this copy is replaced: its records are not
+// written, and the caller hands its event over.
+async function commit($: EngineInterface, logs: readonly LogRecord[]): Promise<boolean> {
+  await save($)
+  if (isReplaced) return false
+  await writeLog($, logs)
+  return true
 }
 
 function save($: EngineInterface): Promise<void> {
@@ -652,22 +740,29 @@ function save($: EngineInterface): Promise<void> {
 async function saveNow($: EngineInterface) {
   for (let tries = 0; tries < 2 && core !== null && !isReplaced; tries++) {
     if (await writeState($, core)) break
-    // refused. where the session id changed, or a session end that goes on
-    // under a new id was seen (the host may reset the state at the change),
-    // the state is saved again on the version that stands, under the new id
-    // once $.session.id() gives it. otherwise a newer copy took the state, and
-    // this one writes it no more.
-    const id = await $.session.id()
-    const isNewId = core !== null && typeof id === 'string' && id !== '' && id !== core.session
-    if (tries > 0 || core === null || (!isNewId && !isSessionChanging)) {
+    // refused: what stands now tells who moved the version. a core state that
+    // stands is another copy's, which holds the session's state from now on.
+    const standing = await $.state.get(CORE)
+    if (isStanding(standing.value)) {
       replaced()
       break
     }
-    if (isNewId) adoptSession(id)
-    await rereadVersions($)
+    // no core state stands: the host cleared the session's state (a /clear, a
+    // resume). saved again on the version that stands, under the new id once
+    // $.session.id() gives it.
+    coreVersion = standing.version
+    savedState = null
+    try {
+      const id = await $.session.id()
+      if (core !== null && typeof id === 'string' && id !== '' && id !== core.session) adoptSession(id)
+    } catch {
+      // the id is read again at the next tick.
+    }
   }
   await writeCalibration($)
 }
+
+const isStanding = (value: unknown): boolean => value !== undefined && value !== null
 
 // a newer copy holds the session's state: this one writes it no more, and
 // ticks no more (a reload stops its timer in any case).
@@ -683,34 +778,158 @@ function replaced() {
 // that write was refused.
 async function writeState($: EngineInterface, state: CoreState): Promise<boolean> {
   const text = JSON.stringify(state)
-  const value = heldValue(state.session)
-  const heldText = JSON.stringify(value)
-  const isHeldChanged = heldText !== savedHeld
+  const isHeldChanged = JSON.stringify(heldValue(state.session)) !== JSON.stringify(heldBase)
   if (text !== savedState || isHeldChanged) {
     const result = await $.state.set(CORE, state, { ifVersion: coreVersion })
     if (!isLanded(result)) return false
     coreVersion = versionAfter(result, coreVersion)
     savedState = text
   }
-  if (!isHeldChanged) return true
-  let result = await $.state.set(HELD, value, { ifVersion: heldVersion })
-  if (!isLanded(result)) {
-    // this copy holds the core's state, just written: the held events' version
-    // moved by a host's reset, or by an older copy before its core write was
-    // refused. read it again and write on it, once; else the next save tries.
-    heldVersion = (await $.state.get(HELD)).version
-    result = await $.state.set(HELD, value, { ifVersion: heldVersion })
-    if (!isLanded(result)) return true
-  }
-  heldVersion = versionAfter(result, heldVersion)
-  savedHeld = heldText
+  if (isHeldChanged) await writeHeld($, state.session)
   return true
 }
 
+// the held events, on the version this copy last read or wrote, after this
+// copy's write of the core's state landed. a refused write is read again: what
+// another copy added since (an old copy's hand-over, a new copy's own held
+// events) or the host's clearing is taken in, never written over, and the
+// value is written again on the version that stands. when every try is beaten,
+// the next save tries again.
+async function writeHeld($: EngineInterface, session: string) {
+  for (let tries = 0; tries < HELD_TRIES; tries++) {
+    const value = heldValue(session)
+    const result = await $.state.set(HELD, value, { ifVersion: heldVersion })
+    if (isLanded(result)) {
+      heldVersion = versionAfter(result, heldVersion)
+      heldBase = value
+      return
+    }
+    takeHeld(await $.state.get(HELD), session)
+  }
+}
+
+// at each tick, and before an event of a ping goes to the core: the held
+// events as $.state holds them now, when another copy added to them since this
+// copy last read or wrote them. in turn with this copy's writes.
+function pullHeld($: EngineInterface): Promise<void> {
+  stateQueue = stateQueue.then(() => pullHeldNow($)).catch(() => undefined)
+  return stateQueue
+}
+
+async function pullHeldNow($: EngineInterface) {
+  if (core === null || isReplaced) return
+  const read = await $.state.get(HELD)
+  if (core === null || isReplaced || read.version === heldVersion) return
+  takeHeld(read, core.session)
+}
+
+// takes in what another copy added to the held events since this copy last
+// read or wrote them (a held value that is gone was cleared by the host: this
+// copy's own are written again).
+function takeHeld(read: { value: unknown; version: number }, session: string) {
+  const value = parseHeld(read.value, null)
+  if (value !== null) takeIn(value, heldBase)
+  heldBase = value ?? emptyHeld(session)
+  heldVersion = read.version
+}
+
+// each event, spawn's answer and id passed in `value` that `base` does not
+// hold: an event takes its place among this copy's held events by its time.
+function takeIn(value: Held, base: Held) {
+  for (const [id, events] of Object.entries(value.agents)) {
+    const left = (ownOf(base.agents, id) ?? []).map(one => JSON.stringify(one))
+    for (const event of events) {
+      const at = left.indexOf(JSON.stringify(event))
+      if (at >= 0) {
+        left.splice(at, 1)
+        continue
+      }
+      held.set(id, byTime(held.get(id) ?? [], event))
+      knownPings.add(id)
+    }
+  }
+  const leftLaunches = (base.launches ?? []).map(one => JSON.stringify(one))
+  for (const answered of value.launches ?? []) {
+    const at = leftLaunches.indexOf(JSON.stringify(answered))
+    if (at >= 0) {
+      leftLaunches.splice(at, 1)
+      continue
+    }
+    heldLaunches.push({ ...answered })
+    if (answered.agentId !== undefined) knownPings.add(answered.agentId)
+  }
+  const basePassed = new Set(base.passed ?? [])
+  for (const id of value.passed ?? []) {
+    if (basePassed.has(id) || passed.has(id)) continue
+    notePassed(id)
+    knownPings.add(id)
+  }
+}
+
+// a copy of `events` with `event` in its place by time: after each event that
+// came before it, or at the same time and earlier in a ping's life.
+const RANK: Record<PingEvent['kind'], number> = { step: 0, result: 1, end: 2 }
+function byTime(events: readonly PingEvent[], event: PingEvent): PingEvent[] {
+  const out = [...events]
+  let at = out.length
+  for (; at > 0; at--) {
+    const before = out[at - 1]
+    if (before === undefined || before.at < event.at || (before.at === event.at && RANK[before.kind] <= RANK[event.kind])) break
+  }
+  out.splice(at, 0, event)
+  return out
+}
+
+// this copy's held events, spawns' answers and ids passed, as $.state keeps them.
 function heldValue(session: string): Held {
-  const agents: Held['agents'] = {}
-  for (const [id, events] of held) Object.defineProperty(agents, id, { value: [...events], enumerable: true, writable: true, configurable: true })
-  return { session, agents }
+  const value: Held = { session, agents: {} }
+  for (const [id, events] of held) setOwn(value.agents, id, [...events])
+  if (heldLaunches.length > 0) value.launches = heldLaunches.map(one => ({ ...one }))
+  if (passed.size > 0) value.passed = [...passed]
+  return value
+}
+
+// this copy's held events, spawns' answers and ids passed become `value`'s.
+function setHeld(value: Held) {
+  held.clear()
+  for (const [id, events] of Object.entries(value.agents)) held.set(id, [...events])
+  heldLaunches = (value.launches ?? []).map(one => ({ ...one }))
+  passed.clear()
+  for (const id of value.passed ?? []) notePassed(id)
+}
+
+// a replaced copy hands events over: it adds them to the held events in
+// $.state, on the version it reads, read again and tried again when refused.
+function handOver($: EngineInterface, items: readonly Handed[]): Promise<void> {
+  stateQueue = stateQueue.then(() => handOverNow($, items)).catch(() => undefined)
+  return stateQueue
+}
+
+async function handOverNow($: EngineInterface, items: readonly Handed[]) {
+  for (let tries = 0; tries < HAND_TRIES; tries++) {
+    const read = await $.state.get(HELD)
+    const value = parseHeld(read.value, null) ?? emptyHeld(core?.session ?? '')
+    for (const item of items) addTo(value, item)
+    if (isLanded(await $.state.set(HELD, value, { ifVersion: read.version }))) return
+  }
+}
+
+function addTo(value: Held, item: Handed) {
+  if ('launch' in item) {
+    value.launches = [...(value.launches ?? []), { ...item.launch }]
+    return
+  }
+  const { agentId, event } = item
+  setOwn(value.agents, agentId, byTime(ownOf(value.agents, agentId) ?? [], event))
+  if (event.kind === 'step' && event.index === 0) value.passed = [...(value.passed ?? []).filter(id => id !== agentId), agentId].slice(-PASSED_KEPT)
+}
+
+// a record's own value under a key that may be any string (__proto__ too).
+const ownOf = <T>(record: Record<string, T>, key: string): T | undefined =>
+  Object.prototype.hasOwnProperty.call(record, key) ? record[key] : undefined
+
+function setOwn<T>(record: Record<string, T>, key: string, value: T) {
+  Object.defineProperty(record, key, { value, enumerable: true, writable: true, configurable: true })
 }
 
 const isLanded = (result: unknown): boolean =>
