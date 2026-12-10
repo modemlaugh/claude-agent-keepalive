@@ -585,8 +585,11 @@ function deliverMapped(includeDeferred = false): LogRecord[] {
 function deliverHeld(agentId: string, includeDeferred = false): LogRecord[] {
   const events = held.get(agentId)
   if (events === undefined) return []
-  // Unmarked ends handed over by another copy obey the same tick rule.
-  if (!includeDeferred && events.some(event => event.kind === 'end' && (event.deferUntilTick || !pingOf(agentId)?.measured))) return []
+  // An unmeasured end waits unless a result precedes the first end.
+  // Decide on the whole ordered list, including a report's current end.
+  const firstEnd = events.findIndex(event => event.kind === 'end')
+  const resultBeforeEnd = events.slice(0, firstEnd).some(event => event.kind === 'result')
+  if (!includeDeferred && firstEnd >= 0 && !pingOf(agentId)?.measured && !resultBeforeEnd) return []
   held.delete(agentId)
   const logs: LogRecord[] = []
   for (const event of events) logs.push(...deliver(agentId, event).logs)
@@ -722,7 +725,7 @@ const reported: Hook<'agent.report'> = async ($, e, next) => {
     const event: PingEvent = { kind: 'end', status: e.status, at: await $.clock.now() }
     // a replaced copy, or one whose write is refused here, hands it over.
     if (!isReplaced) await pullHeld($)
-    const logs = isReplaced ? [] : [...deliverHanded(), ...toCore(e.agentId, event).logs]
+    const logs = isReplaced ? [] : toCore(e.agentId, event).logs
     if (isReplaced || !(await commit($, logs))) await handOver($, [{ agentId: e.agentId, event }])
   } catch {
     // the clock did not answer: the report is consumed all the same.
