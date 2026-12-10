@@ -518,12 +518,17 @@ const byIndex = (event: PingEvent): 'pass' | 'end' => (event.kind === 'step' && 
 // goes to the core first, where it can.
 function toCore(agentId: string, event: PingEvent): Delivered {
   if (core === null) return { answer: byIndex(event), logs: [] }
+  // Join the ordered list before any drain can deliver earlier events.
+  if (held.has(agentId) || (event.kind === 'end' && !pingOf(agentId)?.measured)) {
+    held.set(agentId, byTime(held.get(agentId) ?? [], event))
+    return { answer: byIndex(event), logs: deliverHanded() }
+  }
   const logs = deliverHanded()
   if (isMapped(agentId) || !hasUnmapped()) {
     const r = deliver(agentId, event)
     return { answer: r.answer, logs: [...logs, ...r.logs] }
   }
-  held.set(agentId, [...(held.get(agentId) ?? []), event])
+  held.set(agentId, byTime(held.get(agentId) ?? [], event))
   return { answer: byIndex(event), logs }
 }
 
@@ -580,7 +585,8 @@ function deliverMapped(includeDeferred = false): LogRecord[] {
 function deliverHeld(agentId: string, includeDeferred = false): LogRecord[] {
   const events = held.get(agentId)
   if (events === undefined) return []
-  if (!includeDeferred && events.some(event => event.kind === 'end' && event.deferUntilTick)) return []
+  // Unmarked ends handed over by another copy obey the same tick rule.
+  if (!includeDeferred && events.some(event => event.kind === 'end' && (event.deferUntilTick || !pingOf(agentId)?.measured))) return []
   held.delete(agentId)
   const logs: LogRecord[] = []
   for (const event of events) logs.push(...deliver(agentId, event).logs)
@@ -716,14 +722,7 @@ const reported: Hook<'agent.report'> = async ($, e, next) => {
     const event: PingEvent = { kind: 'end', status: e.status, at: await $.clock.now() }
     // a replaced copy, or one whose write is refused here, hands it over.
     if (!isReplaced) await pullHeld($)
-    let logs: LogRecord[] = []
-    if (!isReplaced) {
-      logs = deliverHanded()
-      if (!pingOf(e.agentId)?.measured) {
-        const deferred: PingEvent = { ...event, deferUntilTick: true }
-        held.set(e.agentId, byTime(held.get(e.agentId) ?? [], deferred))
-      } else logs.push(...toCore(e.agentId, event).logs)
-    }
+    const logs = isReplaced ? [] : [...deliverHanded(), ...toCore(e.agentId, event).logs]
     if (isReplaced || !(await commit($, logs))) await handOver($, [{ agentId: e.agentId, event }])
   } catch {
     // the clock did not answer: the report is consumed all the same.
