@@ -395,10 +395,24 @@ Only the first that applies is logged on that tick.
   plain `Calibration` object, written after each change to it.
 - A state in `$.state` from another session id is not resumed: the session
   starts from `initialState`, with the stored calibration.
+- The session id can change within one process: after `/clear`, and after an
+  in-process resume, `session.end` fires with the old id and no
+  `session.start` follows. The wiring then keeps its core state, its pings in
+  flight and their ownership; it sets the state's `session` to the new id
+  (`$.session.id()`), writes later log lines to the new id's file, reads the
+  version of `$.state` again, and saves the state on that version (the host
+  may have reset the session's state at the change). The wiring also compares
+  `$.session.id()` with the state's `session` at each tick and does the same
+  on a difference.
 - A spawn result with neither `agentId` nor `deny` is a failed launch with
   reason `launch-error`.
 - The effort of a ping is not kept across a reload: a first step that comes
   after a reload passes with the engine's own effort.
+- A held first step (its agent's id not yet mapped) takes the effort of the
+  launch it belongs to when that launch can be told: when exactly one launch
+  of this session is waiting for its spawn's answer, or when the agent list
+  shows the agent's own row with a `parentId` that has one launch waiting.
+  Otherwise it passes with the engine's own effort.
 - A log file that cannot be read counts as empty. A write keeps the file's
   last 5000 lines.
 - The engine's source scan refuses a module that passes `$` to a function
