@@ -431,23 +431,27 @@ async function launchPing($: EngineInterface, launch: Launch) {
   const effort = waiting.get(launch.key)?.effort
   waiting.delete(launch.key)
   if (pingId !== null && effort !== undefined) effortByPing.set(pingId, effort)
-  const at = await $.clock.now()
-  // from here to the commit nothing awaits: no event of the ping comes between.
-  if (core === null || mine !== epoch) return
-  // a spawn result with neither an agent id nor a refusal is a launch-error.
-  const answered: HeldLaunch =
-    typeof result?.deny === 'string'
-      ? { key: launch.key, at, reason: 'launch-denied' }
-      : pingId !== null
-        ? { key: launch.key, at, agentId: pingId }
-        : { key: launch.key, at, reason: 'launch-error' }
-  // a replaced copy hands the answer over to the copy that holds the state.
-  if (isReplaced) return handOver($, [{ launch: answered }])
-  const logs = applyLaunch(answered)
-  // the events that came before the spawn answered, in the order they came.
-  if (pingId !== null) logs.push(...deliverMapped())
-  pruneHeld()
-  if (!(await commit($, logs))) await handOver($, [{ launch: answered }])
+  try {
+    const at = await $.clock.now()
+    // from here to the commit nothing awaits: no event of the ping comes between.
+    if (core === null || mine !== epoch) return
+    // a spawn result with neither an agent id nor a refusal is a launch-error.
+    const answered: HeldLaunch =
+      typeof result?.deny === 'string'
+        ? { key: launch.key, at, reason: 'launch-denied' }
+        : pingId !== null
+          ? { key: launch.key, at, agentId: pingId }
+          : { key: launch.key, at, reason: 'launch-error' }
+    // a replaced copy hands the answer over to the copy that holds the state.
+    if (isReplaced) return await handOver($, [{ launch: answered }])
+    const logs = applyLaunch(answered)
+    // the events that came before the spawn answered, in the order they came.
+    if (pingId !== null) logs.push(...deliverMapped())
+    pruneHeld()
+    if (!(await commit($, logs))) await handOver($, [{ launch: answered }])
+  } catch {
+    // This copy can no longer reach the engine: the list or deadline covers the ping.
+  }
 }
 
 // the core learns a spawn's answer: the launch's agent id, or its failure.
