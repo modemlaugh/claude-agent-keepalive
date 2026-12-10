@@ -462,6 +462,11 @@ Only the first that applies is logged on that tick.
   added to them in the order of the events' times, and is delivered with
   them, never ahead of them. The step bound, the tool refusal and the
   report's consumption still act at once.
+- Outside a tick, a ping's held events are delivered only when, in the order
+  of their times, a first-step result comes before any end among them, or
+  there is no end among them; otherwise, while the core has no first-step
+  result of the ping, they wait for the tick. A report's end joins its
+  ping's held events, by time, before any of them is delivered.
 - The stored calibration never moves later. Before each write of the
   calibration, the wiring reads the stored one and writes the session's
   calibration with the earlier of the two ping times. Only the ping time is
