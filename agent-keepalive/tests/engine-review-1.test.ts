@@ -316,12 +316,14 @@ describe('C4 one request per ping, across turns', () => {
 
 describe('C5 every report status ends the ping in the core', () => {
   for (const status of ['completed', 'failed', 'stopped'] as const) {
-    test(`a ping that reports ${status} with no first step: an ended-early line at its report, and no ping in flight`, async ($, on) => {
+    test(`a ping that reports ${status} with no first step: an ended-early line at the next tick, and no ping in flight`, async ($, on) => {
       const w = await session($, on, { agents: [row('helper-a')] })
       await at(w, 275 * SECOND - 1)
       const ping = pingOf(w, 'helper-a')
       await w.clock.advance(2 * SECOND)
       await report($, w, ping, status)
+      expect(pingLines(logLines(w))).toEqual([])
+      await at(w, 280 * SECOND)
       expect(pingLines(logLines(w))).toEqual([expect.objectContaining({ ping, outcome: 'failed', reason: 'ended-early' })])
       expect(Object.keys((coreState(w) as CoreState).pings)).toEqual([])
     })
