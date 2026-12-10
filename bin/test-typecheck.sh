@@ -86,5 +86,18 @@ expect fail 'annotated tag with error' git push origin broken-tag
 git push -q --no-verify origin main:refs/heads/delete-me
 printf '\nexport const broken: number = "wrong";\n' >>agent-keepalive/hooks/core/index.ts
 expect pass 'deletion with unstaged error' git push origin --delete delete-me
+git checkout -q -- agent-keepalive/hooks/core/index.ts
+for group in hooks types tests; do
+  git checkout -q -B "export-ignored-$group" "$base"
+  case $group in
+    types) hidden="agent-keepalive/$group/archive-hidden.d.ts" ;;
+    *) hidden="agent-keepalive/$group/archive-hidden.ts" ;;
+  esac
+  printf 'export type Broken = NoSuchType;\n' >"$hidden"
+  printf '%s export-ignore\n' "$hidden" >.gitattributes
+  git add .gitattributes "$hidden"
+  git commit -q --no-verify -m 'export-ignored type error'
+  expect fail "export-ignored error in $group" git push origin "HEAD:refs/heads/export-ignored-$group"
+done
 echo "test-typecheck: $passed passed, $failed failed"
 [ "$failed" -eq 0 ]
