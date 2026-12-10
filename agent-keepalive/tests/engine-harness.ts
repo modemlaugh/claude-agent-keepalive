@@ -142,6 +142,14 @@ export type World = {
   // the plugin's writes of $.state that the engine refused (a version that
   // another write beat), in order.
   stateRefusals: { plugin: string; key: string }[]
+  // called each time the plugin reads the agent list, before the list is
+  // answered: a test can raise something at that moment.
+  onList?: () => void
+  // called at each write of $.state, before the engine checks its version: a
+  // test can write the state at that moment, as another copy of the plugin.
+  onStateSet?: (e: { plugin: string; key: string }) => void
+  // while set, each write of $.state takes this long, on the mocked clock.
+  stateSetMs?: number
 }
 
 export type Options = {
@@ -165,6 +173,9 @@ export type Options = {
   pingStart?: 'fixture' | 'spawn' | 'none'
   // the session id at the start; SESSION when not given.
   sessionId?: string
+  // how long the engine's model request takes, from a step's start to its
+  // result; none: it answers at once.
+  stepMs?: number
 }
 
 // what a hot reload of the plugin keeps, and the test engine's own state does
@@ -248,7 +259,10 @@ export async function session($: Engine, on: On, options: Options = {}): Promise
   on('session.start', (_$, e) => ({ cwd: e.cwd }))
   on('session.end', (_$, e) => ({ sessionId: e.sessionId }))
   on('process.hookEnv', () => ({ value: { CLAUDE_PLUGIN_DATA: DATA, CLAUDE_CODE_SESSION_ID: w.sessionId } }))
-  on('agent.list', () => ({ value: w.agents.map(one => ({ ...one })) }))
+  on('agent.list', () => {
+    w.onList?.()
+    return { value: w.agents.map(one => ({ ...one })) }
+  })
   on('agent.limits', () => ({ value: { concurrent: 20, depth: options.depth ?? DEPTH, isBackgroundEnabled: true } }))
   // the engine starts the fork, lists it, and answers its id; or refuses it.
   // the kit hands a plugin's $.agent.spawn to this hook in the Agent tool's
@@ -283,6 +297,7 @@ export async function session($: Engine, on: On, options: Options = {}): Promise
     if (agent !== undefined && agent.spawnedBy === PLUGIN) {
       agent.lastRequest = { at: w.clock.now(), model: OPUS, cacheTtl: '5m' }
     }
+    if (options.stepMs !== undefined) await w.clock.sleep(options.stepMs)
     const usage = e.agentId !== undefined && w.usage.has(e.agentId) ? (w.usage.get(e.agentId) ?? null) : REUSED
     const result: TurnStepResult = { turnId: e.turnId, index: e.index, answer: '', toolUses: [BASH_USE], stopReason: 'tool_use', usage }
     return result
@@ -353,7 +368,9 @@ export async function session($: Engine, on: On, options: Options = {}): Promise
   // the session's state, held here in place of the kit's own, which a test's
   // end drops; a get returns a copy of what was set.
   on('state.get', (_$, e) => ({ value: w.state.get(stateAt(e)) ?? { value: undefined, version: 0 } }) as never)
-  on('state.set', (_$, e) => {
+  on('state.set', async (_$, e) => {
+    if (w.stateSetMs !== undefined) await w.clock.sleep(w.stateSetMs)
+    w.onStateSet?.(e)
     const held = w.state.get(stateAt(e)) ?? { value: undefined, version: 0 }
     if (e.ifVersion !== undefined && e.ifVersion !== held.version) {
       w.stateRefusals.push({ plugin: e.plugin, key: e.key })
