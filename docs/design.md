@@ -418,6 +418,11 @@ Only the first that applies is logged on that tick.
 - The engine's source scan refuses a module that passes `$` to a function
   made inside `register`: functions that take `$` are declared at the top of
   the module.
+- Work that the wiring starts and does not await (a tick's launches and
+  stops, the tick itself, the cleanup of old logs) catches the failure of
+  each engine call in it: a call refused or failed there, as when an old copy
+  runs on after a reload and the engine refuses its calls, ends that work
+  quietly and leaves no rejection unhandled.
 - The wiring passes index 0 once per owned agent id, also for an agent the
   core does not know. It keeps the ids whose index 0 has passed in `$.state`
   (the 500 latest), so the rule holds across a reload. Before an index 0
