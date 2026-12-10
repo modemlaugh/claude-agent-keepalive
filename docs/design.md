@@ -63,6 +63,8 @@ The core takes them as a `Config` object. The wiring passes `DEFAULT_CONFIG`.
 | `backoffBaseMs` | 30000 | the first back-off after a failure |
 | `backoffMaxMs` | 600000 | the longest back-off |
 | `maxLaunchFailures` | 2 | launch failures in a row after which a helper is never pinged again |
+| `maxUnsharedPings` | 2 | pings in a row of one agent type that read none of the cache in time, after which that type gets no pings |
+| `unsharedForgetMs` | 2592000000 | how long an agent type stays marked unshared (30 days) |
 
 ## Eligibility
 
@@ -78,10 +80,13 @@ On each tick, a helper is eligible when all of these hold:
 5. It has no permanent mark: `server-tools` (a ping of it ran a server-side
    tool, which tool hooks cannot refuse) or `unforkable` (its launches failed
    `maxLaunchFailures` times in a row).
+6. Its agent type (`AgentView.type`) is not marked unshared in the
+   calibration (Calibration, "Unshared agent types"). A helper with no known
+   type is not held by this rule.
 
 A helper that is not eligible gets no ping. Rules 1 to 3 are silent: such a
-helper is not waiting in a way the plugin covers. Rules 4 and 5 log one `stop`
-line per generation.
+helper is not waiting in a way the plugin covers. Rules 4 to 6 log one `stop`
+line per generation (rule 6 with reason `unshared`).
 
 An ended helper (`completed`, `failed`, `killed`), or one gone from the list,
 has its state dropped. An `idle` helper keeps its state, but is not eligible.
@@ -154,6 +159,18 @@ later, and never below `pingAfterMinMs`. It is stored across sessions.
   confirmed late ping: set
   `pingAfterMs = max(pingAfterMs - missStepMs, pingAfterMinMs)` and log a
   `calibrate` line with reason `miss`.
+- **Unshared agent types.** A fork of a helper whose agent type restricts its
+  tools shares none of the helper's cache: the engine gives the fork another
+  tool list, so its request matches nothing. A ping of the current
+  generation whose helper's agent type is known, whose outcome is
+  `rewritten` but not a confirmed miss, and whose usage reads nothing
+  (`R == 0`), counts one unshared ping for that type; a `reused` ping of the
+  type sets the type's count back to 0. When a type's count reaches
+  `maxUnsharedPings`, the type is marked, with the time, and a `calibrate`
+  line with reason `unshared` names the type (`agentType`). A mark older than
+  `unsharedForgetMs` is dropped, with its count, at the next tick: the type is
+  counted afresh. The counts and marks are kept in the calibration, so they
+  last across sessions.
 
 ## A ping's life
 
@@ -211,7 +228,9 @@ What each does, for a ping of the current generation:
 - `rewritten` that is a confirmed miss (Calibration): move the ping time.
   The ping wrote the prefix again, so the base becomes its first-step time.
 - Any other `rewritten` or `partly` with `W >= 0.1 * P`: a large write with
-  no known cause. Mark the generation `suspended`, log a `stop` line.
+  no known cause. Mark the generation `suspended`, log a `stop` line. A
+  `rewritten` one that read nothing (`R == 0`) also counts toward its agent
+  type's unshared mark (Calibration).
 - `uncached`, `unknown`, or `partly` with a small write: no change to the
   base.
 - `failed`: start or double the back-off. A launch failure also counts
@@ -263,10 +282,11 @@ Each line is a `LogRecord`:
 | `pendingTool`, `pendingTimeoutMs`, `pendingBackground` | `ping`, `stop`, `skip` | the helper's tool call in progress (for a `ping` line, when the ping launched): its name, its time limit, its background flag |
 | `pingAfterMs` | `ping`, `calibrate` | the ping time in force; for `calibrate`, the new value |
 | `fromMs` | `calibrate` | the old ping time |
+| `agentType` | `calibrate` with reason `unshared` | the agent type marked |
 
 Reason codes: `cold`, `exhausted`, `suspended`, `server-tools`,
-`unforkable`, `depth` (stops); `no-slot`, `backoff` (skips); `miss`, `delay`
-(calibrate); `launch-denied`, `launch-error`, `deadline`, `ended-early`
+`unforkable`, `depth`, `unshared` (stops); `no-slot`, `backoff` (skips);
+`miss`, `delay`, `unshared` (calibrate); `launch-denied`, `launch-error`, `deadline`, `ended-early`
 (failed pings).
 
 A `stop` or `skip` line is written once per helper, generation and reason. A
@@ -406,6 +426,8 @@ Only the first that applies is logged on that tick.
   on a difference.
 - A spawn result with neither `agentId` nor `deny` is a failed launch with
   reason `launch-error`.
+- Each row's agent type (`AgentInfo.type`, the spawn's `subagentType`) is
+  passed to the core as `AgentView.type`.
 - The effort of a ping is not kept across a reload: a first step that comes
   after a reload passes with the engine's own effort.
 - A held first step (its agent's id not yet mapped) takes the effort of the
@@ -474,8 +496,9 @@ Only the first that applies is logged on that tick.
   ping's held events, by time, before any of them is delivered.
 - The stored calibration never moves later. Before each write of the
   calibration, the wiring reads the stored one and writes the session's
-  calibration with the earlier of the two ping times. Only the ping time is
-  merged; the samples written are the session's own. A running session does
+  calibration with the earlier of the two ping times. The unshared counts and
+  marks are merged by agent type: the larger count, and the later mark. The
+  samples written are the session's own. A running session does
   not adopt another session's ping time: the next session starts from the
   stored one.
 
@@ -500,3 +523,10 @@ returns a new state and leaves its input unchanged.
 - `warmCount(state, { now, agents, config }) -> number`: N of the status line.
 - `classify(usage) -> Outcome`, `readPrice(model) -> number`,
   `weightedCost(usage) -> number`: helpers the rules above use.
+
+The types gain, for unshared agent types (no signature changes):
+`AgentView.type?: string`; `HelperState.type?: string` (the type from the
+helper's row); `Calibration.unshared?: { type: string; misses: number;
+markedAt?: number }[]`; `Config.maxUnsharedPings` and
+`Config.unsharedForgetMs`; `unshared` in `StopReason` and in
+`CalibrateReason`; `LogRecord.agentType?: string`.
