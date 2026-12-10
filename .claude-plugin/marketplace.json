@@ -1,0 +1,19 @@
+{
+  "name": "claude-agent-keepalive",
+  "description": "The agent-keepalive plugin for Claude Code, which keeps a waiting helper agent's prompt cache warm",
+  "owner": {
+    "name": "modemlaugh"
+  },
+  "plugins": [
+    {
+      "name": "agent-keepalive",
+      "description": "Keeps a waiting helper agent's five-minute prompt cache warm: just before it expires, a one-request fork of the helper reads its cached prefix",
+      "source": {
+        "source": "git-subdir",
+        "url": "https://github.com/modemlaugh/claude-agent-keepalive.git",
+        "path": "agent-keepalive",
+        "ref": "stable"
+      }
+    }
+  ]
+}

@@ -1,0 +1,253 @@
+#!/bin/sh
+# Before a push: scans every commit about to be pushed with TruffleHog, and
+# refuses the push on any finding, verified or not. Then runs the type check
+# (bin/typecheck.sh) and refuses the push if it fails.
+# Turn it on with: git config core.hooksPath .githooks
+#
+# Git runs the hook with the remote's name and the URL it pushes to, and gives
+# it, on stdin, one line for each ref being pushed:
+#   <local ref> <local oid> <remote ref> <remote oid>
+# - a deletion (local oid all zeros) scans nothing;
+# - an update scans the commits from the remote's old commit to the new one;
+# - a new remote ref, or an old commit that is not here to count from, scans
+#   the commits that the destination is not known to have. Known: the
+#   remote's old commits on stdin that are here, and the destination remote's
+#   own tracking refs (refs/remotes/<name>/), when the push goes to the URL
+#   they are fetched from. Another remote's refs prove nothing.
+#
+# Each commit is scanned whole: its message and the lines it adds (every
+# finding there counts), and the whole content of each file it adds or
+# changes, text or binary (archives too). A finding in a whole file counts
+# when no parent's version of that file holds the same secret: a commit that
+# removes a secret, or changes other lines of a file that already holds one,
+# can be pushed. The scan is offline: nothing leaves this machine.
+set -eu
+
+die() {
+  echo "pre-push: $*" >&2
+  exit 1
+}
+
+command -v trufflehog >/dev/null 2>&1 ||
+  die "trufflehog is not installed (https://github.com/trufflesecurity/trufflehog); the push is refused."
+
+remote_name=${1-}
+remote_url=${2-}
+
+root=$(git rev-parse --show-toplevel)
+cd -- "$root"
+
+work=$(mktemp -d)
+trap 'rm -rf "$work"' EXIT
+trap 'exit 129' HUP
+trap 'exit 130' INT
+trap 'exit 143' TERM
+
+tab=$(printf '\t')
+
+is_zero() {
+  case $1 in
+    '' | *[!0]*) return 1 ;;
+    *) return 0 ;;
+  esac
+}
+
+# prints the commits that the destination is known to have.
+known_commits() {
+  while read -r _ _ _ old; do
+    if ! is_zero "$old" && git cat-file -e "$old^{commit}" 2>/dev/null; then
+      echo "$old"
+    fi
+  done <"$work/refs"
+  case $remote_name in
+    '' | -*) return 0 ;; # not a remote's name
+  esac
+  fetch_url=$(git remote get-url "$remote_name" 2>/dev/null) || return 0
+  [ "$fetch_url" = "$remote_url" ] || return 0 # the push goes elsewhere
+  git for-each-ref --format='%(objectname)' "refs/remotes/$remote_name/" </dev/null
+}
+
+# writes commit $1, number $2, for the scan. Into $work/new/$2: the file m
+# (its message and the lines it adds) and the file n<i>, the whole i-th file
+# that it adds or changes. Into $work/meta/$2, one line for each n<i>:
+#   <i> TAB <its blob> TAB <the parents' blobs at that path> TAB <the path>
+dump_commit() {
+  d="$work/new/$2"
+  mkdir "$d" || return 1
+  git show --no-patch --format='%B' "$1" >"$d/m" </dev/null || return 1
+  git show --no-patch --format='%P' "$1" >"$work/parents" </dev/null || return 1
+  parents=$(awk '{ print NF }' "$work/parents") || return 1
+  # The lines it adds, without the diff's markers (one column for each parent).
+  git diff-tree --root -r -p --cc -U0 --no-commit-id --no-ext-diff --no-textconv \
+    --no-renames "$1" >"$work/diff" </dev/null || return 1
+  LC_ALL=C awk -v n="$parents" '
+    BEGIN { if (n < 1) n = 1 }
+    {
+      p = substr($0, 1, n)
+      if (length($0) >= n && p ~ /^[ +]+$/ && index(p, "+")) print substr($0, n + 1)
+    }' "$work/diff" >>"$d/m" || return 1
+  # The files it adds or changes. For a merge, those that differ from every
+  # parent: each other file comes from a parent as it is.
+  git diff-tree --root -r -c --raw --no-abbrev --no-commit-id --no-renames \
+    "$1" >"$work/raw" </dev/null || return 1
+  LC_ALL=C awk '
+    {
+      t = index($0, "\t")
+      if (!t) { bad = 1; exit }
+      head = substr($0, 1, t - 1)
+      path = substr($0, t + 1)
+      match(head, /^:+/)
+      n = RLENGTH
+      if (n < 1 || split(substr(head, n + 1), f, " ") != 2 * n + 3) { bad = 1; exit }
+      # f[1..n+1]: the modes, the parents first; f[n+2..2n+2]: the objects.
+      if (f[n + 1] == "000000" || f[n + 1] == "160000") next # removed, or a submodule
+      old = ""
+      for (j = 1; j <= n; j++)
+        if (f[j] != "000000" && f[j] != "160000") old = old " " f[n + 1 + j]
+      i++
+      print i "\t" f[2 * n + 2] "\t" substr(old, 2) "\t" path
+    }
+    END { if (bad) exit 1 }' "$work/raw" >"$work/meta/$2" || return 1
+  while IFS=$tab read -r i blob _; do
+    git cat-file blob "$blob" >"$d/n$i" </dev/null || return 1
+  done <"$work/meta/$2"
+}
+
+# scans the folder $work/$1, and writes one line for each finding into $2:
+#   <commit number> TAB <file> TAB <detector> TAB <the secret's identity>
+# where the identity is the detector's type and the secret, in three fields.
+scan() {
+  status=0
+  (cd -- "$work/$1" && trufflehog filesystem --no-update --no-verification \
+    --results=verified,unverified,unknown --json .) \
+    >"$work/report" 2>"$work/report.err" </dev/null || status=$?
+  if [ "$status" -ne 0 ]; then
+    cat "$work/report.err" >&2
+    die "TruffleHog failed (exit $status); the push is refused."
+  fi
+  s='"((\\.|[^"\\])*)"' # a JSON string; \1 is its text
+  LC_ALL=C sed -nE "s/^\\{\"SourceMetadata\":\\{\"Data\":\\{\"Filesystem\":\\{\"file\":$s.*\"DetectorType\":(-?[0-9]+),\"DetectorName\":$s.*\"Raw\":$s,\"RawV2\":$s.*\$/\\1$tab\\4$tab\\3$tab\\6$tab\\8/p" \
+    "$work/report" >"$work/found" || die "cannot read TruffleHog's report; the push is refused."
+  # A report line that is not understood would be a finding lost: refuse.
+  [ "$(grep -c . "$work/report")" -eq "$(grep -c . "$work/found")" ] ||
+    die "cannot read TruffleHog's report; the push is refused."
+  # <commit number>/<file>[.ext][/inner file] -> <commit number> TAB <file>
+  LC_ALL=C awk -F "$tab" -v OFS="$tab" '
+    {
+      p = $1
+      sub(/^\.\//, "", p)
+      k = p
+      sub(/\/.*/, "", k)
+      f = substr(p, length(k) + 2)
+      match(f, /^[mno][0-9_]*/)
+      $1 = k OFS substr(f, 1, RLENGTH)
+      print
+    }' "$work/found" >"$2" || die "cannot read TruffleHog's report; the push is refused."
+}
+
+# --- the commits to scan ---------------------------------------------------
+
+cat >"$work/refs"
+known_commits >"$work/known" || die "cannot list the remote's commits; the push is refused."
+
+pushing=0
+: >"$work/listed"
+while read -r local_ref local_oid remote_ref remote_oid; do
+  if is_zero "$local_oid"; then
+    continue # a deletion
+  fi
+  pushing=1
+  if ! is_zero "$remote_oid" && git cat-file -e "$remote_oid^{commit}" 2>/dev/null; then
+    printf '%s\n^%s\n' "$local_oid" "$remote_oid" >"$work/revs"
+  else
+    # a new ref, or an old commit that is not here to count from.
+    { echo "$local_oid" && sed 's/^/^/' "$work/known"; } >"$work/revs"
+  fi
+  git rev-list --stdin <"$work/revs" >"$work/commits" ||
+    die "cannot list the commits of $local_ref; the push is refused."
+  awk -v ref="$remote_ref" '{ print $0 " " ref }' "$work/commits" >>"$work/listed"
+done <"$work/refs"
+awk '!seen[$1]++' "$work/listed" >"$work/unique"
+
+# --- the scan ----------------------------------------------------------------
+
+mkdir "$work/new" "$work/meta" "$work/old"
+scanned=0
+while read -r commit _; do
+  scanned=$((scanned + 1))
+  dump_commit "$commit" "$scanned" ||
+    die "cannot read commit $commit; the push is refused."
+done <"$work/unique"
+
+: >"$work/new-found"
+: >"$work/old-found"
+if [ "$scanned" -gt 0 ]; then
+  scan new "$work/new-found"
+  # For each whole file with a finding: each parent's version of that path.
+  awk -F "$tab" '$2 ~ /^n/ { print $1 "\t" substr($2, 2) }' "$work/new-found" >"$work/flagged" ||
+    die "cannot compare the findings; the push is refused."
+  while IFS=$tab read -r k i; do
+    awk -F "$tab" -v i="$i" '$1 == i { print $3 }' "$work/meta/$k" >"$work/olds"
+    olds=$(cat "$work/olds")
+    j=0
+    # shellcheck disable=SC2086 # one object id per word
+    for blob in $olds; do
+      j=$((j + 1))
+      mkdir -p "$work/old/$k"
+      git cat-file blob "$blob" >"$work/old/$k/o${i}_$j" </dev/null ||
+        die "cannot read a parent's version of a file; the push is refused."
+    done
+  done <"$work/flagged"
+  if [ -n "$(ls "$work/old")" ]; then
+    scan old "$work/old-found"
+  fi
+fi
+
+# A finding counts if it is in the message or the added lines, or if no
+# parent's version of its file holds the same secret.
+awk -F "$tab" -v OFS="$tab" '
+  FILENAME == ARGV[1] {
+    i = $2
+    sub(/^o/, "", i)
+    sub(/_.*/, "", i)
+    had[$1 OFS i OFS $4 OFS $5 OFS $6] = 1
+    next
+  }
+  $2 == "m" || !(($1 OFS substr($2, 2) OFS $4 OFS $5 OFS $6) in had) { print $1, $2, $3 }
+' "$work/old-found" "$work/new-found" >"$work/counted" ||
+  die "cannot compare the findings; the push is refused."
+sort -t "$tab" -u -k1,1n -k2,2 -k3,3 "$work/counted" >"$work/refused" ||
+  die "cannot compare the findings; the push is refused."
+
+if [ -s "$work/refused" ]; then
+  # TruffleHog's own report of the files with a finding that counts.
+  awk -F "$tab" '{ print $1 "/" $2 }' "$work/refused" | sort -u >"$work/shown"
+  shown=$(cat "$work/shown")
+  # shellcheck disable=SC2086 # one file name per word
+  (cd -- "$work/new" && trufflehog filesystem --no-update --no-verification \
+    --results=verified,unverified,unknown $shown) >&2 2>/dev/null </dev/null || true
+  first=''
+  while IFS=$tab read -r k file detector; do
+    case $k in
+      '' | *[!0-9]*) line='' ;;
+      *) line=$(sed -n "${k}p" "$work/unique") ;;
+    esac
+    [ -n "$line" ] || line='(unknown) (unknown)'
+    commit=${line%% *}
+    ref=${line#* }
+    if [ "$file" = m ]; then
+      what='its message or the lines it adds'
+    else
+      what=$(awk -F "$tab" -v i="${file#n}" '$1 == i { print $4 }' "$work/meta/$k" 2>/dev/null) || what=''
+    fi
+    echo "pre-push: $detector secret in commit $commit ($ref): ${what:-a file}" >&2
+    [ -n "$first" ] || first="$commit $ref"
+  done <"$work/refused"
+  die "TruffleHog found a secret in commit ${first%% *}; the push of ${first#* } is refused."
+fi
+
+echo "pre-push: TruffleHog scanned $scanned commit(s): no findings." >&2
+
+if [ "$pushing" -eq 1 ]; then
+  "$root/bin/typecheck.sh" || die "the type check failed; the push is refused."
+fi

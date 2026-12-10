@@ -1,0 +1,51 @@
+name: TruffleHog
+
+on:
+  pull_request:
+  push:
+
+permissions:
+  contents: read
+
+jobs:
+  trufflehog:
+    name: trufflehog
+    runs-on: ubuntu-latest
+    steps:
+      - name: Check out the repository with its history
+        uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          fetch-depth: 0
+          persist-credentials: false
+      # On a push, the action scans from the branch's old commit (before) to
+      # its new one. After a force push no ref reaches the old commit, so that
+      # scan resolves nothing and passes: such a push is scanned as a new
+      # branch is, through the whole history of its new commit. Every other
+      # push is left to the action.
+      - name: Choose the commits to scan
+        id: range
+        if: github.event_name == 'push'
+        env:
+          BEFORE: ${{ github.event.before }}
+          AFTER: ${{ github.event.after }}
+          COMMITS: ${{ toJSON(github.event.commits.*.id) }}
+        run: |
+          case $BEFORE in *[!0]*) ;; *) exit 0 ;; esac # a new branch or tag
+          case $AFTER in *[!0]*) ;; *) exit 0 ;; esac # a deletion
+          if [ "$(printf '%s' "$COMMITS" | jq length)" -eq 0 ]; then
+            exit 0 # no new commits: the action scans nothing
+          fi
+          if git merge-base --is-ancestor "$BEFORE" "$AFTER" 2>/dev/null; then
+            exit 0 # the old commit is reachable: the action scans from it
+          fi
+          echo "head=$AFTER" >>"$GITHUB_OUTPUT"
+      # With no base or head, the action scans the commits of the push, or of
+      # the pull request; with a head and no base, the whole history of the
+      # head. A verified secret fails the job.
+      - name: Scan the pushed or proposed commits
+        uses: trufflesecurity/trufflehog@4ef51f69ca6347aaa76a5e64a87eac9c0c909f71 # v3.100.1
+        with:
+          head: ${{ steps.range.outputs.head }}
+          # the image, by tag and digest
+          version: 3.100.1@sha256:9c7a8325d43a4af2960d3f21d61a08981d8a1bf0542e007efa2e47097e386452
+          extra_args: --results=verified
