@@ -419,7 +419,8 @@ Only the first that applies is logged on that tick.
   made inside `register`: functions that take `$` are declared at the top of
   the module.
 - The wiring passes index 0 once per owned agent id, also for an agent the
-  core does not know.
+  core does not know. It keeps the ids whose index 0 has passed in `$.state`
+  (the 500 latest), so the rule holds across a reload.
 - Events of an owned agent whose id the core does not know are held, enforced
   at once, and delivered in order when the spawn's answer or a tick maps the
   id; they are dropped at the ping's deadline. The wiring keeps the held
@@ -429,6 +430,18 @@ Only the first that applies is logged on that tick.
   last read or wrote, so an old copy of the plugin still settling after a
   reload cannot write over the new copy's state. A refused write is not
   retried by the old copy.
+- After a refused write the copy reads the state again. When no core state
+  stands (the host cleared the session's state), it saves its state again.
+  Otherwise another copy holds the state, and this copy is replaced: from
+  then on it writes no log line and no core state, launches nothing, stops
+  nothing and does not tick. It still enforces steps 3 to 5 of a ping's life
+  for the events that reach it, and it adds each event of an owned agent that
+  reaches it (a spawn's answer, a step's start or result, a report) to the
+  held events in `$.state` (a conditional write on their version, read again
+  and retried when refused).
+- The copy that holds the state reads the held events at each tick and
+  delivers them in order: those of an agent id its core knows, or of a launch
+  that a held spawn's answer names, at once; the rest when the id is mapped.
 - The stored calibration never moves later. Before each write of the
   calibration, the wiring reads the stored one and writes the session's
   calibration with the earlier of the two ping times. Only the ping time is
