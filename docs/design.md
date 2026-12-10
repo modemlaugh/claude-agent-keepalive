@@ -382,7 +382,8 @@ Only the first that applies is logged on that tick.
   below).
 - At each tick the core remembers, for each helper, the `lastRequest.at` of
   each of its own ping rows in this generation (`HelperState.pingStarts`, the
-  last 10). A helper's `lastRequest.at` equal to one of them, or to the
+  10 latest starts, whatever order they come in). A helper's
+  `lastRequest.at` equal to one of them, or to the
   first-step time of one of its pings, is not a new generation, also once the
   ping's row has left the list. This is in addition to the rule of
   Generations: a `lastRequest.at` equal to that of a listed own ping row of
