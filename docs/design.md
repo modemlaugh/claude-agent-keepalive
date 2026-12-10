@@ -420,7 +420,12 @@ Only the first that applies is logged on that tick.
   the module.
 - The wiring passes index 0 once per owned agent id, also for an agent the
   core does not know. It keeps the ids whose index 0 has passed in `$.state`
-  (the 500 latest), so the rule holds across a reload.
+  (the 500 latest), so the rule holds across a reload. Before an index 0
+  passes, the wiring reads the passed ids and the held events in `$.state`:
+  the step passes only when its id is neither among this copy's passed ids
+  nor among those it read, nor the id of a ping whose end the held events
+  bring. Two index-0 steps of one id that reach one copy at once never both
+  pass.
 - Events of an owned agent whose id the core does not know are held, enforced
   at once, and delivered in order when the spawn's answer or a tick maps the
   id; they are dropped at the ping's deadline. The wiring keeps the held
@@ -430,7 +435,8 @@ Only the first that applies is logged on that tick.
   last read or wrote, so an old copy of the plugin still settling after a
   reload cannot write over the new copy's state. A refused write is not
   retried by the old copy.
-- After a refused write the copy reads the state again. When no core state
+- After a refused write the copy reads the state again (a read after a
+  refused write reads what stands, also within one hook). When no core state
   stands (the host cleared the session's state), it saves its state again.
   Otherwise another copy holds the state, and this copy is replaced: from
   then on it writes no log line and no core state, launches nothing, stops
@@ -442,6 +448,13 @@ Only the first that applies is logged on that tick.
 - The copy that holds the state reads the held events at each tick and
   delivers them in order: those of an agent id its core knows, or of a launch
   that a held spawn's answer names, at once; the rest when the id is mapped.
+- When the report of a ping that has no first-step result reaches the copy
+  that holds the state, the copy consumes the report at once (step 5) and
+  adds it to the held events; it delivers it at its next tick, after it has
+  read the held events again, in the order of the events' times, and before
+  it checks the deadlines. A result that an old copy hands over in that time
+  is then delivered before the report. The report of a ping that has a
+  first-step result ends the ping at once.
 - The stored calibration never moves later. Before each write of the
   calibration, the wiring reads the stored one and writes the session's
   calibration with the earlier of the two ping times. Only the ping time is
