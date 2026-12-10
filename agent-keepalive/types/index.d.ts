@@ -214,7 +214,7 @@ declare module 'claude-code' {
           (
             | { kind: 'step'; index: number; at: number }
             | { kind: 'result'; at: number; usage: Usage | null; serverToolUses: number }
-            | { kind: 'end'; status: 'completed' | 'failed' | 'stopped'; at: number }
+            | { kind: 'end'; status: 'completed' | 'failed' | 'stopped'; at: number; deferUntilTick?: boolean }
           )[]
         >
         // the spawns' answers a replaced copy handed over, each with the core's

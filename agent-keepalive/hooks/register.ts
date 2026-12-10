@@ -94,6 +94,8 @@ const knownPings = new Set<string>()
 // one request for each, whatever its turn. kept in $.state, the latest
 // PASSED_KEPT.
 const passed = new Set<string>()
+// Reservations are separate from evidence imported from another copy.
+const reserved = new Set<string>()
 // the launches of this copy whose spawn has not answered yet, by the core's
 // key, with the helper's effort for the ping's first step. not kept across a
 // reload.
@@ -162,6 +164,7 @@ async function startSession($: EngineInterface) {
   savedCalibration = calibration === undefined ? null : JSON.stringify(calibration)
   waiting.clear()
   passed.clear()
+  reserved.clear()
   effortByPing.clear()
   isReplaced = false
   isSessionChanging = false
@@ -367,11 +370,11 @@ async function runTick($: EngineInterface) {
   lastAgents = agents
   // the spawns' answers an old copy handed over, and the held events of each
   // id the core knows, in order, before the tick checks the deadlines.
-  const handed = deliverHanded()
+  const handed = deliverHanded(true)
   const out = tick(core, { now, agents, depthLimit: limits.depth, config: CONFIG })
   core = out.state
   // the pings the tick mapped from the list: their held events, in order.
-  const logs = [...handed, ...out.logs, ...deliverMapped()]
+  const logs = [...handed, ...out.logs, ...deliverMapped(true)]
   pruneHeld()
   // noted before any await, so that a held first step can tell its launch.
   for (const launch of out.launches) waiting.set(launch.key, { helperId: launch.helperId, effort: launch.effort as Effort })
@@ -551,19 +554,19 @@ function deliver(agentId: string, event: PingEvent): Delivered {
 // what an old copy handed over: each spawn's answer whose launch still waits
 // for its id (the others are dropped), then the held events of each id the
 // core maps now.
-function deliverHanded(): LogRecord[] {
+function deliverHanded(includeDeferred = false): LogRecord[] {
   const logs: LogRecord[] = []
   const answers = heldLaunches
   heldLaunches = []
   for (const answered of answers) if (isUnmappedLaunch(answered.key)) logs.push(...applyLaunch(answered))
-  logs.push(...deliverMapped())
+  logs.push(...deliverMapped(includeDeferred))
   return logs
 }
 
 // the held events of each id the core maps now, each id's in the order they came.
-function deliverMapped(): LogRecord[] {
+function deliverMapped(includeDeferred = false): LogRecord[] {
   const logs: LogRecord[] = []
-  for (const agentId of [...held.keys()]) if (isMapped(agentId)) logs.push(...deliverHeld(agentId))
+  for (const agentId of [...held.keys()]) if (isMapped(agentId)) logs.push(...deliverHeld(agentId, includeDeferred))
   // a ping a tick mapped takes the effort of its launch, while the launch waits.
   if (core !== null) {
     for (const ping of Object.values(core.pings)) {
@@ -574,19 +577,20 @@ function deliverMapped(): LogRecord[] {
   return logs
 }
 
-function deliverHeld(agentId: string): LogRecord[] {
+function deliverHeld(agentId: string, includeDeferred = false): LogRecord[] {
   const events = held.get(agentId)
   if (events === undefined) return []
+  if (!includeDeferred && events.some(event => event.kind === 'end' && event.deferUntilTick)) return []
   held.delete(agentId)
   const logs: LogRecord[] = []
   for (const event of events) logs.push(...deliver(agentId, event).logs)
   return logs
 }
 
-// with no ping in flight left without an id (each was mapped, or reached its
-// deadline), the events still held belong to no ping in flight: dropped.
+// Once every launch has an id, drop events only for pings no longer in
+// flight. Mapped pings can still have reports waiting for the next tick.
 function pruneHeld() {
-  if (held.size > 0 && !hasUnmapped()) held.clear()
+  if (!hasUnmapped()) for (const id of held.keys()) if (!isMapped(id)) held.delete(id)
 }
 
 // the effort of a held first step: its launch's, when the launch can be told.
@@ -613,9 +617,9 @@ const isUnmappedLaunch = (key: string): boolean =>
 const stepped: Hook<'turn.step'> = async function* ($, e, next) {
   const agentId = e.agentId
   if (!isOwnPing(agentId, next.origin)) return yield* next(e)
-  let answer: 'pass' | 'end' = e.index === 0 && !hasPassed(agentId) ? 'pass' : 'end'
+  let answer: 'pass' | 'end' = e.index === 0 && !reserved.has(agentId) && !hasPassed(agentId) ? 'pass' : 'end'
   // noted before any await: a second turn's step that comes meanwhile is ended.
-  if (answer === 'pass') notePassed(agentId)
+  if (answer === 'pass') reserved.add(agentId)
   if (answer === 'pass') {
     try {
       if (isSessionChanging) await followSession($)
@@ -623,17 +627,28 @@ const stepped: Hook<'turn.step'> = async function* ($, e, next) {
       // the step, held or delivered, and its id among those passed, are in
       // $.state before its request goes: in the core's state and the held
       // events, or handed over by a replaced copy.
-      if (!isReplaced) {
-        await pullHeld($)
-        const delivered = toCore(agentId, event)
-        answer = delivered.answer
-        await commit($, delivered.logs)
+      await pullHeld($)
+      // A replaced copy also reads the standing evidence before passing.
+      const read = await $.state.get(HELD)
+      const standing = parseHeld(read.value, null)
+      const blocked = hasPassed(agentId) || (standing?.passed ?? []).includes(agentId) ||
+        [...(held.get(agentId) ?? []), ...(standing === null ? [] : ownOf(standing.agents, agentId) ?? [])].some(one => one.kind === 'end' || (one.kind === 'step' && one.index === 0))
+      if (blocked) answer = 'end'
+      else {
+        notePassed(agentId)
+        if (!isReplaced) {
+          const delivered = toCore(agentId, event)
+          answer = delivered.answer
+          await commit($, delivered.logs)
+        }
+        if (isReplaced) await handOver($, [{ agentId, event }])
       }
-      if (isReplaced) await handOver($, [{ agentId, event }])
     } catch {
       // the clock did not answer: the core learns nothing of this step.
     }
+    reserved.delete(agentId)
   }
+  if (answer === 'pass') notePassed(agentId)
   // read after the awaits: the spawn's answer may have come meanwhile.
   let effort = effortByPing.get(agentId)
   if (answer === 'pass' && effort === undefined && !isMapped(agentId)) {
@@ -701,7 +716,15 @@ const reported: Hook<'agent.report'> = async ($, e, next) => {
     const event: PingEvent = { kind: 'end', status: e.status, at: await $.clock.now() }
     // a replaced copy, or one whose write is refused here, hands it over.
     if (!isReplaced) await pullHeld($)
-    if (isReplaced || !(await commit($, toCore(e.agentId, event).logs))) await handOver($, [{ agentId: e.agentId, event }])
+    let logs: LogRecord[] = []
+    if (!isReplaced) {
+      logs = deliverHanded()
+      if (!pingOf(e.agentId)?.measured) {
+        const deferred: PingEvent = { ...event, deferUntilTick: true }
+        held.set(e.agentId, byTime(held.get(e.agentId) ?? [], deferred))
+      } else logs.push(...toCore(e.agentId, event).logs)
+    }
+    if (isReplaced || !(await commit($, logs))) await handOver($, [{ agentId: e.agentId, event }])
   } catch {
     // the clock did not answer: the report is consumed all the same.
   }
