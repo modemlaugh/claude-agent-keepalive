@@ -1,7 +1,7 @@
 #!/bin/sh
 # Before a push: scans every commit about to be pushed with TruffleHog, and
 # refuses the push on any finding, verified or not. Then runs the type check
-# (bin/typecheck.sh) and refuses the push if it fails.
+# (bin/typecheck.sh) on each committed tip and refuses the push if it fails.
 # Turn it on with: git config core.hooksPath .githooks
 #
 # Git runs the hook with the remote's name and the URL it pushes to, and gives
@@ -249,5 +249,23 @@ fi
 echo "pre-push: TruffleHog scanned $scanned commit(s): no findings." >&2
 
 if [ "$pushing" -eq 1 ]; then
-  "$root/bin/typecheck.sh" || die "the type check failed; the push is refused."
+  # Keep the checker and compiler from this checkout, but read plugin files
+  # only from each pushed tree. Do not execute scripts from a pushed commit.
+  mkdir -p "$work/check/bin"
+  cp "$root/bin/typecheck.sh" "$work/check/bin/typecheck.sh"
+  ln -s "$root/node_modules" "$work/check/node_modules"
+  while read -r _ local_oid _ _; do
+    is_zero "$local_oid" && continue
+    # Extract separately from the runner, so archived paths cannot replace
+    # its checker or compiler. Avoid a pipeline that could hide archive errors.
+    git archive --format=tar "$local_oid" >"$work/tip.tar" ||
+      die "the type check failed; the push is refused."
+    mkdir "$work/tree"
+    tar -xf "$work/tip.tar" -C "$work/tree" ||
+      die "the type check failed; the push is refused."
+    ln -s "$work/tree/agent-keepalive" "$work/check/agent-keepalive"
+    "$work/check/bin/typecheck.sh" || die "the type check failed; the push is refused."
+    rm "$work/check/agent-keepalive"
+    rm -rf "$work/tree"
+  done <"$work/refs"
 fi
