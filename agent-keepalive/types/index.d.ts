@@ -32,8 +32,8 @@ export type AgentView = {
   /** true for an agent this plugin spawned (a ping) */
   own: boolean
   pendingTool?: PendingTool
-  /** the agent's cumulative usage, one entry per model (the engine's `AgentInfo.usage`) */
-  usage?: Usage[]
+  /** when the agent started, epoch milliseconds (the engine's `AgentInfo.startTime`) */
+  startTime?: number
 }
 
 /** One model response's token counts (the engine's `TurnUsage`). */

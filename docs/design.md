@@ -369,18 +369,24 @@ Only the first that applies is logged on that tick.
 - A ping makes one model request in its whole life: `stepStarted` answers
   `end` at index 0 too when that ping's first step already started.
 - A ping in flight with no id yet is mapped at a tick from the agent list: it
-  takes the id of the own row whose `parentId` is its helper and whose id no
-  ping of the core holds. The spawn's answer maps it the same way; the first
-  to come maps it.
-- A ping still without a first-step result whose own row shows usage takes
-  that usage (the row's `usage` entries summed) as its first-step result at
-  that tick, with the row's `lastRequest.at` as its first-step time. A
-  first-step result that comes after that changes nothing.
+  takes the id of the own row whose `parentId` is its helper, whose id no
+  ping of the core holds, and whose `startTime` is at or after the ping's
+  `launchAt`. The row of an earlier ping of the helper, still listed after
+  that ping ended, started before the launch and is not taken. A row with no
+  `startTime` is not mapped from the list. With more than one such row, the
+  lowest id is taken. The spawn's answer also maps the ping; the first to
+  come maps it.
+- A ping's result is read only from its own step records (`stepFinished`),
+  never from a row's cumulative usage. A first-step result held by the wiring
+  across a reload reaches the core when the ping is mapped (The wiring,
+  below).
 - At each tick the core remembers, for each helper, the `lastRequest.at` of
   each of its own ping rows in this generation (`HelperState.pingStarts`, the
   last 10). A helper's `lastRequest.at` equal to one of them, or to the
   first-step time of one of its pings, is not a new generation, also once the
-  ping's row has left the list.
+  ping's row has left the list. This is in addition to the rule of
+  Generations: a `lastRequest.at` equal to that of a listed own ping row of
+  the helper is not a new generation either, however many rows are listed.
 
 **The wiring**
 
@@ -401,7 +407,9 @@ Only the first that applies is logged on that tick.
   core does not know.
 - Events of an owned agent whose id the core does not know are held, enforced
   at once, and delivered in order when the spawn's answer or a tick maps the
-  id; they are dropped at the ping's deadline.
+  id; they are dropped at the ping's deadline. The wiring keeps the held
+  events in `$.state` with the core's state (names and numbers only), so a
+  reload keeps them: the new copy delivers them when a tick maps the id.
 - The wiring writes `$.state` only with a conditional write on the version it
   last read or wrote, so an old copy of the plugin still settling after a
   reload cannot write over the new copy's state. A refused write is not
