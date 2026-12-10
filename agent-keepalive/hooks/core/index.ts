@@ -76,7 +76,21 @@ export const PING_PROMPT =
 // small helpers. the state is plain JSON, so a JSON round trip is a full copy:
 // each exported function works on a copy and never touches its input.
 
-const copyOf = <T>(x: T): T => JSON.parse(JSON.stringify(x)) as T
+const copyOf = <T>(x: T): T => JSON.parse(JSON.stringify(x), (key, value) => {
+  if ((key === 'helpers' || key === 'pings') && value !== null && typeof value === 'object')
+    return Object.assign(Object.create(null), value)
+  return value
+}) as T
+
+const own = <T>(record: Record<string, T>, key: string): T | undefined =>
+  Object.prototype.hasOwnProperty.call(record, key) ? record[key] : undefined
+
+const requestOf = (row: AgentView): AgentView['lastRequest'] =>
+  Number.isFinite(row.lastRequest?.at) ? row.lastRequest : undefined
+
+function remember(h: HelperState, at: number): void {
+  if (!(h.pingStarts ?? []).includes(at)) h.pingStarts = withSample(h.pingStarts ?? [], at, 10)
+}
 
 /** removes the keys that hold undefined, so a record carries only the fields it has */
 function strip<T extends object>(o: T): T {
@@ -99,17 +113,17 @@ function withSample(list: readonly number[], value: number, n: number): number[]
 /** the first row of each id: the core reads one row per agent */
 function rowsById(agents: readonly AgentView[]): Map<string, AgentView> {
   const rows = new Map<string, AgentView>()
-  for (const a of agents) if (!rows.has(a.id)) rows.set(a.id, a)
+  for (const a of agents) if (typeof a.id === 'string' && !rows.has(a.id)) rows.set(a.id, a)
   return rows
 }
 
 /** the request starts of this plugin's ping rows, by the helper they fork */
 function pingRowStarts(agents: readonly AgentView[]): Map<string, Set<number>> {
   const starts = new Map<string, Set<number>>()
-  for (const a of agents) {
-    if (!a.own || a.parentId === undefined || a.lastRequest === undefined) continue
+  for (const a of rowsById(agents).values()) {
+    if (!a.own || a.parentId === undefined || requestOf(a) === undefined) continue
     const set = starts.get(a.parentId) ?? new Set<number>()
-    set.add(a.lastRequest.at)
+    set.add(requestOf(a)!.at)
     starts.set(a.parentId, set)
   }
   return starts
@@ -202,7 +216,7 @@ function onceLine(
 
 /** how a ping stands to its helper: of its current generation, of an older one, or of a helper no longer known */
 function standing(state: CoreState, ping: PingState): { helper?: HelperState; current: boolean; superseded: boolean } {
-  const helper = state.helpers[ping.helperId]
+  const helper = own(state.helpers, ping.helperId)
   if (helper === undefined) return { current: false, superseded: false }
   const current = helper.gen === ping.gen
   return { helper, current, superseded: !current }
@@ -218,8 +232,8 @@ function pingLine(state: CoreState, ping: PingState, at: number, pingAfterMs: nu
     session: state.session,
     helper: ping.helperId,
     gen: ping.gen,
-    model: helper?.model,
-    ttl: helper?.ttl,
+    model: ping.model,
+    ttl: ping.ttl,
     ping: ping.pingId,
     launchAt: ping.launchAt,
     latenessMs: ping.latenessMs,
@@ -251,7 +265,7 @@ export function classify(usage: Usage | null): Outcome {
 }
 
 export function readPrice(model: string): number {
-  return model.includes('opus-5-5') || model.includes('sonnet-5-5') ? 0.05 : 0.1
+  return typeof model === 'string' && (model.includes('opus-5-5') || model.includes('sonnet-5-5')) ? 0.05 : 0.1
 }
 
 export function weightedCost(usage: Usage): number {
@@ -277,8 +291,8 @@ export function initialState(session: string, calibration?: Calibration, config:
   return {
     v: 1,
     session,
-    helpers: {},
-    pings: {},
+    helpers: Object.create(null),
+    pings: Object.create(null),
     calibration: calibration !== undefined ? copyOf(calibration) : { pingAfterMs: config.pingAfterStartMs, delays: [], lateness: [] },
     backoffUntil: 0,
     backoffMs: 0,
@@ -342,6 +356,17 @@ export function tick(state: CoreState, input: TickInput): TickOutput {
   }
   s.lastTickAt = now
 
+  const rows = rowsById(agents)
+  for (const ping of Object.values(s.pings)) {
+    if (ping.pingId !== undefined) continue
+    const row = [...rows.values()].filter(a => a.own && a.parentId === ping.helperId && findPing(s, a.id) === undefined).sort((a,b) => byString(a.id,b.id))[0]
+    if (row !== undefined) {
+      ping.pingId = row.id
+      const h = own(s.helpers, ping.helperId)
+      if (h !== undefined) h.launchFailures = 0
+    }
+  }
+
   // 2. the deadlines of the pings in flight
   const inFlight = Object.values(s.pings).sort(
     (a, b) => byString(a.helperId, b.helperId) || a.launchAt - b.launchAt || byString(a.key, b.key),
@@ -359,7 +384,6 @@ export function tick(state: CoreState, input: TickInput): TickOutput {
   if (deadlineFailed) startOrDoubleBackoff(s, now, config)
 
   // 3. each helper's generation, eligibility and marks, in ascending order of id
-  const rows = rowsById(agents)
   const pingStarts = pingRowStarts(agents)
   for (const id of Object.keys(s.helpers)) {
     const row = rows.get(id)
@@ -371,15 +395,42 @@ export function tick(state: CoreState, input: TickInput): TickOutput {
   for (const id of ids) {
     const row = rows.get(id)!
     if (isEnded(row.status)) continue
-    const request = row.lastRequest
-    let h = s.helpers[id]
+    const request = requestOf(row)
+    let h = own(s.helpers, id)
+    if (h !== undefined) for (const at of pingStarts.get(id) ?? []) remember(h, at)
     if (request !== undefined) {
       if (h === undefined) h = s.helpers[id] = startGeneration(row, request)
-      else if (request.at !== h.gen && !(pingStarts.get(id)?.has(request.at) ?? false)) {
+      else if (request.at !== h.gen && !(h.pingStarts ?? []).includes(request.at)) {
         h = s.helpers[id] = startGeneration(row, request, h)
       }
     }
     if (h === undefined) continue
+    for (const at of pingStarts.get(id) ?? []) remember(h, at)
+
+  }
+
+  // Recover a result lost during reload from the owned row's cumulative usage.
+  const recoveredLogs: LogRecord[] = []
+  for (const ping of Object.values(s.pings)) {
+    const row = ping.pingId === undefined ? undefined : rows.get(ping.pingId)
+    if (!row?.own || ping.measured || row?.usage === undefined || row.usage.length === 0 || requestOf(row) === undefined) continue
+    const usage: Usage = { model: row.lastRequest!.model, input_tokens: 0, output_tokens: 0, cache_read_input_tokens: 0, cache_creation_input_tokens: 0 }
+    for (const entry of row.usage) {
+      for (const field of ['input_tokens', 'output_tokens', 'cache_read_input_tokens', 'cache_creation_input_tokens', 'ephemeral_5m_input_tokens', 'ephemeral_1h_input_tokens'] as const) {
+        if (entry[field] !== undefined) usage[field] = (usage[field] ?? 0) + entry[field]!
+      }
+    }
+    ping.requestAt ??= row.lastRequest!.at
+    const result = finishInPlace(s, { pingId: row.id, index: 0, at: now, usage, serverToolUses: 0, config })
+    recoveredLogs.push(...result.logs)
+  }
+
+  // Check eligibility after recovered results have updated calibration and back-off.
+  for (const id of ids) {
+    const row = rows.get(id)!
+    const request = requestOf(row)
+    const h = own(s.helpers, id)
+    if (isEnded(row.status) || h === undefined) continue
 
     // rules 1 to 3 are silent; rules 4 and 5 log a stop line
     if (!isActive(row.status) || request?.cacheTtl !== '5m') continue
@@ -430,6 +481,8 @@ export function tick(state: CoreState, input: TickInput): TickOutput {
       helperId: h.id,
       gen: h.gen,
       base: h.base,
+      model: h.model,
+      ttl: h.ttl,
       launchAt: now,
       latenessMs,
       measured: false,
@@ -443,7 +496,7 @@ export function tick(state: CoreState, input: TickInput): TickOutput {
 
   // the lines of the helpers come in ascending order of id (the sort is stable)
   helperLogs.sort((a, b) => byString(a.helper ?? '', b.helper ?? ''))
-  return { state: s, launches, stops, logs: [...calibrateLogs, ...deadlineLogs, ...helperLogs] }
+  return { state: s, launches, stops, logs: [...calibrateLogs, ...deadlineLogs, ...helperLogs, ...recoveredLogs] }
 }
 
 // ---------------------------------------------------------------------------
@@ -451,8 +504,12 @@ export function tick(state: CoreState, input: TickInput): TickOutput {
 
 export function launched(state: CoreState, input: { key: string; pingId: string; at: number; config: Config }): Logged {
   const s = copyOf(state)
-  const ping = s.pings[input.key]
-  if (ping !== undefined) ping.pingId = input.pingId
+  const ping = own(s.pings, input.key)
+  if (ping !== undefined && ping.pingId === undefined && findPing(s, input.pingId) === undefined) {
+    ping.pingId = input.pingId
+    const h = own(s.helpers, ping.helperId)
+    if (h !== undefined) h.launchFailures = 0
+  }
   return { state: s, logs: [] }
 }
 
@@ -462,11 +519,11 @@ export function launchFailed(
 ): Logged {
   const { key, reason, at, config } = input
   const s = copyOf(state)
-  const ping = s.pings[key]
+  const ping = own(s.pings, key)
   if (ping === undefined) return { state: s, logs: [] }
   delete s.pings[key]
   // a launch failure is a fact about the helper itself: it counts in any generation
-  const helper = s.helpers[ping.helperId]
+  const helper = own(s.helpers, ping.helperId)
   if (helper !== undefined) {
     helper.launchFailures++
     if (helper.launchFailures >= config.maxLaunchFailures && helper.permanent === undefined) helper.permanent = 'unforkable'
@@ -481,10 +538,12 @@ export function stepStarted(
   input: { pingId: string; index: number; at: number },
 ): { state: CoreState; answer: 'pass' | 'end' } {
   const s = copyOf(state)
-  const answer = input.index === 0 ? 'pass' : 'end'
-  if (input.index === 0) {
-    const ping = findPing(s, input.pingId)
-    if (ping !== undefined && !ping.measured) ping.requestAt = input.at
+  const ping = findPing(s, input.pingId)
+  const answer = input.index === 0 && (ping === undefined || (!ping.measured && ping.requestAt === undefined)) ? 'pass' : 'end'
+  if (ping !== undefined && answer === 'pass') {
+    ping.requestAt = input.at
+    const h = own(s.helpers, ping.helperId)
+    if (h !== undefined && h.gen === ping.gen) remember(h, input.at)
   }
   return { state: s, answer }
 }
@@ -493,10 +552,16 @@ export function stepFinished(
   state: CoreState,
   input: { pingId: string; index: number; at: number; usage: Usage | null; serverToolUses: number; config: Config },
 ): Logged {
+  return finishInPlace(copyOf(state), input)
+}
+
+function finishInPlace(
+  s: CoreState,
+  input: { pingId: string; index: number; at: number; usage: Usage | null; serverToolUses: number; config: Config },
+): Logged {
   const { pingId, index, at, usage, serverToolUses, config } = input
-  const s = copyOf(state)
   const ping = index === 0 ? findPing(s, pingId) : undefined
-  if (ping === undefined || ping.measured) return { state: s, logs: [] }
+  if (ping === undefined || ping.measured || at >= ping.launchAt + config.deadlineMs) return { state: s, logs: [] }
 
   // with no step start seen, the result's own time is the best known first-step time
   const requestAt = ping.requestAt ?? at
@@ -511,7 +576,7 @@ export function stepFinished(
 
   // calibration learns from every ping: the delay rule first, then a confirmed miss
   const calibrateLogs: LogRecord[] = []
-  const delayMs = requestAt - ping.launchAt
+  const delayMs = Math.max(0, requestAt - ping.launchAt)
   s.calibration.delays = withSample(s.calibration.delays, delayMs, config.samples)
   applyDelayRule(s, at, config, calibrateLogs)
   const miss = outcome === 'rewritten' && requestAt > ping.base + config.ttlMs - config.lateToleranceMs
@@ -523,6 +588,7 @@ export function stepFinished(
 
   const stopLogs: LogRecord[] = []
   if (helper !== undefined && current) {
+    remember(helper, requestAt)
     helper.spent += cost
     if (prefix !== undefined) helper.prefix = prefix
     if (outcome === 'reused') {
@@ -586,14 +652,15 @@ export function warmCount(state: CoreState, input: { now: number; agents: readon
   const pingStarts = pingRowStarts(agents)
   let n = 0
   for (const row of rowsById(agents).values()) {
-    if (row.own || !isActive(row.status) || row.lastRequest === undefined) continue
-    const h = state.helpers[row.id]
+    if (row.own || !isActive(row.status) || requestOf(row) === undefined) continue
+    const h = own(state.helpers, row.id)
     if (h === undefined || !h.warm || !(now < h.base + config.ttlMs)) continue
-    const at = row.lastRequest.at
+    const at = requestOf(row)!.at
     // the row shows the current generation, or a request of one of the helper's own pings:
     // the base after a ping that reused or rewrote the prefix, a ping in flight, or a ping row in the list
     const known =
       at === h.gen ||
+      (h.pingStarts ?? []).includes(at) ||
       at === h.base ||
       (pingStarts.get(row.id)?.has(at) ?? false) ||
       Object.values(state.pings).some(p => p.helperId === row.id && p.requestAt === at)
