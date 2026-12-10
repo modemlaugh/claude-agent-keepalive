@@ -134,6 +134,14 @@ export type World = {
   // them: one in progress, by agent id.
   gates: Map<string, Promise<void>>
   minted: number
+  // the session id $.session.id() answers; a test may change it, as a /clear
+  // does.
+  sessionId: string
+  // $.session.id() fails while this is set.
+  isSessionIdBroken: boolean
+  // the plugin's writes of $.state that the engine refused (a version that
+  // another write beat), in order.
+  stateRefusals: { plugin: string; key: string }[]
 }
 
 export type Options = {
@@ -148,6 +156,15 @@ export type Options = {
   isWriteBroken?: boolean
   // what a reload keeps: see acrossReload.
   kept?: Kept
+  // how long the engine takes to answer a spawn, after it lists the fork; none:
+  // it answers at once.
+  spawnAnswerMs?: number
+  // when a started fork's row says it started: 'fixture', the row's own (ten
+  // minutes before T0, before any launch: never mapped from the list); 'spawn',
+  // the time of the spawn, as the engine lists it; 'none', no startTime at all.
+  pingStart?: 'fixture' | 'spawn' | 'none'
+  // the session id at the start; SESSION when not given.
+  sessionId?: string
 }
 
 // what a hot reload of the plugin keeps, and the test engine's own state does
@@ -218,12 +235,19 @@ export async function session($: Engine, on: On, options: Options = {}): Promise
     statusBeneath: undefined,
     gates: new Map(),
     minted: isReload ? kept.minted : 0,
+    sessionId: options.sessionId ?? SESSION,
+    isSessionIdBroken: false,
+    stateRefusals: [],
   }
   if (kept !== undefined && !isReload) for (const [key, value] of Object.entries(options.store ?? {})) kept.store.set(key, value)
   mock.env(on, {})
-  on('session.id', () => ({ value: SESSION }))
+  on('session.id', () => {
+    if (w.isSessionIdBroken) throw new Error('the session id is not available in the test')
+    return { value: w.sessionId }
+  })
   on('session.start', (_$, e) => ({ cwd: e.cwd }))
-  on('process.hookEnv', () => ({ value: { CLAUDE_PLUGIN_DATA: DATA, CLAUDE_CODE_SESSION_ID: SESSION } }))
+  on('session.end', (_$, e) => ({ sessionId: e.sessionId }))
+  on('process.hookEnv', () => ({ value: { CLAUDE_PLUGIN_DATA: DATA, CLAUDE_CODE_SESSION_ID: w.sessionId } }))
   on('agent.list', () => ({ value: w.agents.map(one => ({ ...one })) }))
   on('agent.limits', () => ({ value: { concurrent: 20, depth: options.depth ?? DEPTH, isBackgroundEnabled: true } }))
   // the engine starts the fork, lists it, and answers its id; or refuses it.
@@ -231,7 +255,7 @@ export async function session($: Engine, on: On, options: Options = {}): Promise
   // own shape (subagent_type) and reads the started agent's id from the
   // Agent tool's record (result.agentId), not from the declared agentId:
   // found by probes on Claude Code 2.1.332 and 2.1.341. both are answered.
-  on('agent.spawn', (_$, e) => {
+  on('agent.spawn', async (_$, e) => {
     const input = e as unknown as Record<string, unknown>
     const spawn: Spawn = {
       at: w.clock.now(),
@@ -244,7 +268,11 @@ export async function session($: Engine, on: On, options: Options = {}): Promise
     const agentId = `ping-${++w.minted}`
     spawn.agentId = agentId
     const parent = typeof spawn.parentAgentId === 'string' ? spawn.parentAgentId : undefined
-    w.agents.push(row(agentId, { status: 'running', at: null, parentId: parent, spawnedBy: PLUGIN, type: 'fork' }))
+    const started = row(agentId, { status: 'running', at: null, parentId: parent, spawnedBy: PLUGIN, type: 'fork' })
+    if (options.pingStart === 'spawn') started.startTime = spawn.at
+    if (options.pingStart === 'none') delete (started as Partial<AgentInfo>).startTime
+    w.agents.push(started)
+    if (options.spawnAnswerMs !== undefined) await w.clock.sleep(options.spawnAnswerMs)
     return { model: OPUS, agentId, result: { agentId } } as never
   })
   // the model's answer to a request: a tool call, with the usage the test set
@@ -327,7 +355,10 @@ export async function session($: Engine, on: On, options: Options = {}): Promise
   on('state.get', (_$, e) => ({ value: w.state.get(stateAt(e)) ?? { value: undefined, version: 0 } }) as never)
   on('state.set', (_$, e) => {
     const held = w.state.get(stateAt(e)) ?? { value: undefined, version: 0 }
-    if (e.ifVersion !== undefined && e.ifVersion !== held.version) return { value: { isSet: false, version: held.version } } as never
+    if (e.ifVersion !== undefined && e.ifVersion !== held.version) {
+      w.stateRefusals.push({ plugin: e.plugin, key: e.key })
+      return { value: { isSet: false, version: held.version } } as never
+    }
     const version = held.version + 1
     const value = JSON.parse(JSON.stringify(e.value)) as unknown
     w.state.set(stateAt(e), { value, version })
@@ -434,4 +465,28 @@ export function logLines(w: World): LogRecord[] {
 // the core's state, as the plugin last set it in $.state.
 export function coreState(w: World): unknown {
   return w.state.get(stateAt({ plugin: PLUGIN, key: 'core' }))?.value
+}
+
+// a value of the plugin's in $.state, by key, as last set, and the version it
+// stands at.
+export function stateOf(w: World, key: string): { value: unknown; version: number } | undefined {
+  return w.state.get(stateAt({ plugin: PLUGIN, key }))
+}
+
+// the log of a session id, one parsed record a line, as last written.
+export function logOf(w: World, sessionId: string): LogRecord[] {
+  const text = w.files.get(`${DATA}/logs/${sessionId}.jsonl`) ?? ''
+  return text
+    .split('\n')
+    .filter(line => line.trim() !== '')
+    .map(line => JSON.parse(line) as LogRecord)
+}
+
+// the session ends as the engine raises it: for `clear` (a /clear) and `resume`
+// the process goes on under the new id `next`, which $.session.id() answers from
+// then on, and no session.start follows.
+export async function endSession($: Engine, w: World, reason: 'clear' | 'resume', next: string): Promise<void> {
+  const ending = w.sessionId
+  await $.session.end({ reason, sessionId: ending, resume: { id: ending } } as Parameters<Engine['session']['end']>[0])
+  w.sessionId = next
 }
