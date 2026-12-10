@@ -145,6 +145,8 @@ export type World = {
   // called each time the plugin reads the agent list, before the list is
   // answered: a test can raise something at that moment.
   onList?: () => void
+  // awaited before a state read, so tests can model a concurrent handover.
+  onStateGet?: (e: { plugin: string; key: string }) => Promise<void>
   // called at each write of $.state, before the engine checks its version: a
   // test can write the state at that moment, as another copy of the plugin.
   onStateSet?: (e: { plugin: string; key: string }) => void
@@ -367,7 +369,10 @@ export async function session($: Engine, on: On, options: Options = {}): Promise
   on('store.keys', () => ({ value: [...w.store.keys()] }))
   // the session's state, held here in place of the kit's own, which a test's
   // end drops; a get returns a copy of what was set.
-  on('state.get', (_$, e) => ({ value: w.state.get(stateAt(e)) ?? { value: undefined, version: 0 } }) as never)
+  on('state.get', async (_$, e) => {
+    await w.onStateGet?.(e)
+    return { value: w.state.get(stateAt(e)) ?? { value: undefined, version: 0 } } as never
+  })
   on('state.set', async (_$, e) => {
     if (w.stateSetMs !== undefined) await w.clock.sleep(w.stateSetMs)
     w.onStateSet?.(e)
