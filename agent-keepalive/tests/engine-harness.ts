@@ -150,6 +150,11 @@ export type World = {
   // called at each write of $.state, before the engine checks its version: a
   // test can write the state at that moment, as another copy of the plugin.
   onStateSet?: (e: { plugin: string; key: string }) => void
+  // Fault injection at the engine boundaries of detached work.
+  onSpawnAnswered?: () => void
+  onClockNow?: () => void
+  onStop?: () => void
+  onCleanup?: () => void
   // while set, each write of $.state takes this long, on the mocked clock.
   stateSetMs?: number
 }
@@ -175,6 +180,8 @@ export type Options = {
   pingStart?: 'fixture' | 'spawn' | 'none'
   // the session id at the start; SESSION when not given.
   sessionId?: string
+  // Installed before session start, when log cleanup is launched.
+  onCleanup?: () => void
   // how long the engine's model request takes, from a step's start to its
   // result; none: it answers at once.
   stepMs?: number
@@ -229,7 +236,11 @@ export async function session($: Engine, on: On, options: Options = {}): Promise
   const kept = options.kept
   const isReload = kept !== undefined && kept.now !== null
   const w: World = {
-    clock: mock.clock(on, { now: isReload ? (kept.now ?? T0) : T0 }),
+    // Keep the kit's timers; replace only its clock read with the same value
+    // plus an optional failure. The kit permits one handler per event.
+    clock: mock.clock(((...args: unknown[]) => {
+      if (args[0] !== 'clock.now') Reflect.apply(on, undefined, args)
+    }) as On, { now: isReload ? (kept.now ?? T0) : T0 }),
     agents: isReload ? kept.agents : (options.agents ?? []),
     spawns: [],
     spawnAnswer: 'start',
@@ -251,8 +262,13 @@ export async function session($: Engine, on: On, options: Options = {}): Promise
     sessionId: options.sessionId ?? SESSION,
     isSessionIdBroken: false,
     stateRefusals: [],
+    onCleanup: options.onCleanup,
   }
   if (kept !== undefined && !isReload) for (const [key, value] of Object.entries(options.store ?? {})) kept.store.set(key, value)
+  on('clock.now', () => {
+    w.onClockNow?.()
+    return { value: w.clock.now() }
+  })
   mock.env(on, {})
   on('session.id', () => {
     if (w.isSessionIdBroken) throw new Error('the session id is not available in the test')
@@ -289,6 +305,7 @@ export async function session($: Engine, on: On, options: Options = {}): Promise
     if (options.pingStart === 'none') delete (started as Partial<AgentInfo>).startTime
     w.agents.push(started)
     if (options.spawnAnswerMs !== undefined) await w.clock.sleep(options.spawnAnswerMs)
+    w.onSpawnAnswered?.()
     return { model: OPUS, agentId, result: { agentId } } as never
   })
   // the model's answer to a request: a tool call, with the usage the test set
@@ -311,6 +328,7 @@ export async function session($: Engine, on: On, options: Options = {}): Promise
     w.tools.push({ tool: e.tool, agentId, input })
     const gate = agentId === undefined ? undefined : w.gates.get(agentId)
     if (gate !== undefined) await gate
+    if (e.tool === 'TaskStop') w.onStop?.()
     if (e.tool === 'TaskStop') return { result: { message: 'stopped', task_id: String(input.task_id), task_type: 'local_agent' } } as never
     return { result: 'ok' } as never
   })
@@ -345,6 +363,7 @@ export async function session($: Engine, on: On, options: Options = {}): Promise
     return { value: { kind, size: (w.files.get(e.path) ?? '').length, mtimeMs: T0, isLink: false } } as never
   })
   on('fs.list', (_$, e) => {
+    w.onCleanup?.()
     const names = new Map<string, 'file' | 'dir'>()
     for (const path of w.files.keys()) {
       if (!path.startsWith(`${e.path}/`)) continue
