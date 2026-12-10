@@ -19,8 +19,11 @@ The hooks in `.githooks/` need the
 The pre-commit framework fetches and builds its other tools (shellcheck,
 actionlint, zizmor and a pinned TruffleHog) the first time it runs. The commit
 hook runs the pre-commit hooks on the staged files. The push hook scans every
-commit about to be pushed with TruffleHog, then runs the type check; it
-refuses the push on a finding or a type error.
+commit about to be pushed with TruffleHog (its message, and the whole of each
+file it adds or changes, text or binary), then runs the type check; it
+refuses the push on a finding or a type error. A commit that removes a
+secret, or changes other lines of a file that already holds one, is not
+refused.
 
 ## Run the checks
 
@@ -29,6 +32,7 @@ npm test                      # the plugin's tests (claude plugin test)
 npm run validate              # the plugin validator
 bin/typecheck.sh              # the type check
 pre-commit run --all-files    # all the pre-commit hooks, on every file
+bin/test-pre-push.sh          # the push hook's tests (needs TruffleHog)
 ```
 
 `bin/typecheck.sh` needs the engine's type declarations, which exist only
