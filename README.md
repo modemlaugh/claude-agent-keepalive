@@ -21,3 +21,12 @@ issue #1.
 ## License
 
 MIT. See [LICENSE](LICENSE).
+
+## Install
+
+```
+/plugin marketplace add modemlaugh/claude-agent-keepalive
+/plugin install agent-keepalive@claude-agent-keepalive
+```
+
+There is no release yet, so the install does not work until the first one.
