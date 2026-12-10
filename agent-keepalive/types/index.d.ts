@@ -32,6 +32,8 @@ export type AgentView = {
   /** true for an agent this plugin spawned (a ping) */
   own: boolean
   pendingTool?: PendingTool
+  /** the agent's cumulative usage, one entry per model (the engine's `AgentInfo.usage`) */
+  usage?: Usage[]
 }
 
 /** One model response's token counts (the engine's `TurnUsage`). */
@@ -104,6 +106,8 @@ export type HelperState = {
   warm: boolean
   /** the reasons already logged this generation (stop and skip) */
   logged: string[]
+  /** the request starts of this generation's pings, as their rows showed them (the last 10) */
+  pingStarts?: number[]
 }
 
 /** One ping, from its launch until it ends. */
@@ -126,6 +130,9 @@ export type PingState = {
   logged: boolean
   /** the helper's tool call in progress when the ping launched */
   pendingTool?: PendingTool
+  /** the helper's model and cache lifetime when the ping launched */
+  model?: string
+  ttl?: Ttl
 }
 
 export type CoreState = {
