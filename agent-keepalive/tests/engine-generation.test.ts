@@ -7,7 +7,7 @@ import { LONG, SECOND, T0, at, pingOf, report, row, session, spawnsOf, step } fr
 
 describe('a helper that comes back while its ping runs', () => {
   test("no extra ping for the old generation; the ping's later steps ended and its report consumed; the new generation's ping at its own time", { timeoutMs: LONG }, async ($, on) => {
-    const w = await session($, on, { agents: [row('helper-a')] })
+    const w = await session($, on, { helpersAfterFirstTick: true, agents: [row('helper-a')] })
     await at(w, 275 * SECOND - 1)
     const ping = pingOf(w, 'helper-a')
     // helper-a's own next request starts at T0 + 276 s.

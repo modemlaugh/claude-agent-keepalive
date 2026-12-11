@@ -31,7 +31,7 @@ acrossReload(
   'U28c-1b: zero-read, reused (session 1), then one zero-read ping (session 2) leaves general-purpose eligible',
   { timeoutMs: 20_000 },
   async ($, on, kept) => {
-    const w = await session($, on, { agents: [row('a'), row('b')], kept })
+    const w = await session($, on, { helpersAfterFirstTick: true, agents: [row('a'), row('b')], kept })
     await at(w, 275 * SECOND)
     w.usage.set(pingOf(w, 'a'), ZERO_READ)
     await runPing($, w, pingOf(w, 'a'))
@@ -44,8 +44,10 @@ acrossReload(
     kept.state.clear()
     const start = kept.now!
     for (const one of kept.agents) if (one.spawnedBy === undefined) one.status = 'completed'
-    kept.agents.push(row('c', { at: start }))
     const w = await session($, on, { kept, sessionId: 'session-2' })
+    // This copy must finish its first tick before it first lists c.
+    await w.clock.set(start + 5 * SECOND)
+    w.agents.push(row('c', { at: start }))
     const before = JSON.stringify((coreState(w) as CoreState).calibration.unshared)
     await w.clock.set(start + 275 * SECOND)
     w.usage.set(pingOf(w, 'c'), ZERO_READ)

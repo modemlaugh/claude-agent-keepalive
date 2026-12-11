@@ -8,7 +8,7 @@ import { LOG, LONG, OPUS, SECOND, SESSION, T0, at, logLines, pingOf, report, row
 
 describe('the log', () => {
   test("a ping line at the first step's result, with the helper's tool call in progress; lines accumulate across pings", { timeoutMs: LONG }, async ($, on) => {
-    const w = await session($, on, { agents: [row('helper-a')] })
+    const w = await session($, on, { helpersAfterFirstTick: true, agents: [row('helper-a')] })
     // helper-a starts a long command in the background, and the engine holds
     // it while it runs.
     let open = () => undefined as void
@@ -63,7 +63,7 @@ describe('the log', () => {
   })
 
   test('a failed write: one toast for the session, and later pings still launch', { timeoutMs: LONG }, async ($, on) => {
-    const w = await session($, on, { agents: [row('helper-a')], isWriteBroken: true })
+    const w = await session($, on, { helpersAfterFirstTick: true, agents: [row('helper-a')], isWriteBroken: true })
     await at(w, 275 * SECOND - 1)
     await runPing($, w, pingOf(w, 'helper-a'))
     await at(w, 555 * SECOND - 1)

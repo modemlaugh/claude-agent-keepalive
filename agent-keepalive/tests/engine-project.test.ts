@@ -27,7 +27,7 @@ test('B4 B5 wiring reads root every tick after list and limits, before store, re
 })
 
 test('B7 B10 other project entries survive start tick and save; store marks and project change log at tick', async ($, on) => {
-  const w = await session($, on, { storedCalibration: calibration({ unshared: marks }), agents: [row('h')] })
+  const w = await session($, on, { helpersAfterFirstTick: true, storedCalibration: calibration({ unshared: marks }), agents: [row('h')] })
   expect(state(w).calibration.unshared).toEqual(marks)
   await at(w, 271000)
   expect(logOf(w, w.sessionId).filter(l => l.agentType === 'x').map(l => l.reason)).toEqual(['unshared'])

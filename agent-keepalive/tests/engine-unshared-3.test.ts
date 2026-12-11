@@ -37,7 +37,7 @@ type OldCopy = {
 // ping's first step starts at 277 s and reads nothing. the new copy claims the session's state
 // between the old copy's commit of the step's start and its commit of the step's result.
 async function oldCopy($: Engine, on: On, kept?: Kept): Promise<{ w: World; old: OldCopy }> {
-  const w = await session($, on, { agents: [row('helper-a')], kept })
+  const w = await session($, on, { helpersAfterFirstTick: true, agents: [row('helper-a')], kept })
   await at(w, 275 * SECOND)
   const ping = pingOf(w, 'helper-a')
   w.usage.set(ping, ZERO_READ)

@@ -116,7 +116,7 @@ describe('C1 and C-r2-1 an old copy still settling after a reload', () => {
     "R2P2 a reload while a mapped ping's first request is in flight: one reused line, and the helper warm",
     { timeoutMs: LONG },
     async ($, on, kept) => {
-      const w = await session($, on, { agents: [row('helper-a')], kept, stepMs: 3 * SECOND })
+      const w = await session($, on, { helpersAfterFirstTick: true, agents: [row('helper-a')], kept, stepMs: 3 * SECOND })
       await at(w, 274 * SECOND)
       const pending = step($, 'ping-1', 0)
       await w.clock.advance(1.5 * SECOND)
@@ -287,7 +287,7 @@ describe('C1 and C-r2-1 an old copy still settling after a reload', () => {
 
 describe('C1 and C-r2-1 the copy that holds the state takes what an old copy hands over', () => {
   test('the events of a ping its core knows reach the core at the next tick', async ($, on) => {
-    const w = await session($, on, { agents: [row('helper-a')] })
+    const w = await session($, on, { helpersAfterFirstTick: true, agents: [row('helper-a')] })
     await at(w, 271 * SECOND)
     expect(Object.values((coreState(w) as CoreState).pings).map(one => one.pingId)).toEqual(['ping-1'])
     // an old copy's first step of ping-1 and its result.
@@ -323,7 +323,7 @@ describe('C1 and C-r2-1 the copy that holds the state takes what an old copy han
   // events handed over before a ping's deadline reach the core before the
   // tick checks the deadline.
   test("events handed over just before a ping's deadline reach the core before the tick's deadline check", async ($, on) => {
-    const w = await session($, on, { agents: [row('helper-a')] })
+    const w = await session($, on, { helpersAfterFirstTick: true, agents: [row('helper-a')] })
     await at(w, 329 * SECOND)
     handOverAs(w, { agents: { 'ping-1': [stepAt(300), resultAt(303)] }, passed: ['ping-1'] })
     // the tick at T0 + 330 s: the ping's deadline.
@@ -339,7 +339,7 @@ describe('C1 and C-r2-1 the copy that holds the state takes what an old copy han
     "a held spawn's answer maps its launch at the next tick, and the ping's held events reach the core at once",
     { timeoutMs: LONG },
     async ($, on, kept) => {
-      const w = await session($, on, { agents: [row('helper-a')], kept, spawnAnswerMs: 40 * SECOND, pingStart: 'none' })
+      const w = await session($, on, { helpersAfterFirstTick: true, agents: [row('helper-a')], kept, spawnAnswerMs: 40 * SECOND, pingStart: 'none' })
       await at(w, 271 * SECOND)
       expect(w.spawns.map(one => one.parentAgentId)).toEqual(['helper-a'])
       return w
@@ -371,7 +371,7 @@ describe('C1 and C-r2-1 the copy that holds the state takes what an old copy han
     "events handed over take their place by time among the new copy's own held events",
     { timeoutMs: LONG },
     async ($, on, kept) => {
-      const w = await session($, on, { agents: [row('helper-a')], kept, spawnAnswerMs: 40 * SECOND, pingStart: 'none' })
+      const w = await session($, on, { helpersAfterFirstTick: true, agents: [row('helper-a')], kept, spawnAnswerMs: 40 * SECOND, pingStart: 'none' })
       await at(w, 271 * SECOND)
       return w
     },
@@ -477,7 +477,7 @@ describe('C-r2-2 a refused write after a session change', () => {
   // so the new copy holds the ping as measured and never writes its line. this
   // copy writes it.
   test("a new copy that takes the state between a tick's core write and its held write: the delivered ping's line is written once", async ($, on) => {
-    const w = await session($, on, { agents: [row('helper-a')] })
+    const w = await session($, on, { helpersAfterFirstTick: true, agents: [row('helper-a')] })
     await at(w, 272 * SECOND)
     handOverAs(w, { agents: { 'ping-1': [stepAt(271), resultAt(272)] }, passed: ['ping-1'] })
     const seen: { claimed?: { value: unknown; version: number } } = {}
@@ -562,7 +562,7 @@ describe('C4 one request per ping, across a reload', () => {
     'R2P8 across a reload, a second turn of a ping that already ended makes no second request',
     {},
     async ($, on, kept) => {
-      const w = await session($, on, { agents: [row('helper-a')], kept })
+      const w = await session($, on, { helpersAfterFirstTick: true, agents: [row('helper-a')], kept })
       await at(w, 274 * SECOND)
       await step($, 'ping-1', 0)
       await report($, w, 'ping-1')
