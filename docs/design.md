@@ -191,8 +191,12 @@ later, and never below `pingAfterMinMs`. It is stored across sessions.
   - When a ping's observation turns its type marked, a `calibrate` line
     with reason `unshared` names the type (`agentType`). The ping time does
     not change, so the line's `pingAfterMs` and `fromMs` are both the ping
-    time in force. A mark that the core learns from the store logs no line:
-    the session whose ping turned it logged one.
+    time in force. A mark that the core learns from the store logs no line.
+    The line follows what this session's core knows when the result reaches
+    it: when two sessions' results of one type fall within one tick, the
+    mark that they form together may be logged by neither session, and a
+    session may log a mark that another session's result ends at its next
+    tick. The marks and the pings follow the merged observations either way.
   - An observation more than `unsharedForgetMs` before the tick's time is
     dropped at that tick, and an entry left with none is dropped. A marked
     type gets no pings, so it is tried again `unsharedForgetMs` after the
