@@ -64,7 +64,7 @@ The core takes them as a `Config` object. The wiring passes `DEFAULT_CONFIG`.
 | `backoffMaxMs` | 600000 | the longest back-off |
 | `maxLaunchFailures` | 2 | launch failures in a row after which a helper is never pinged again |
 | `maxUnsharedPings` | 2 | pings in a row of one agent type that read none of the cache in time, after which that type gets no pings; also how many of a type's latest observations are kept |
-| `unsharedForgetMs` | 2592000000 | how long an agent type's unshared entry is kept after its latest observation (30 days) |
+| `unsharedForgetMs` | 2592000000 | how long an unshared observation is kept after its time (30 days) |
 
 ## Eligibility
 
@@ -193,16 +193,18 @@ later, and never below `pingAfterMinMs`. It is stored across sessions.
     not change, so the line's `pingAfterMs` and `fromMs` are both the ping
     time in force. A mark that the core learns from the store logs no line:
     the session whose ping turned it logged one.
-  - An entry whose latest observation is more than `unsharedForgetMs`
-    before the tick's time is dropped whole at that tick: the type is
-    counted afresh.
+  - An observation more than `unsharedForgetMs` before the tick's time is
+    dropped at that tick, and an entry left with none is dropped. A marked
+    type gets no pings, so it is tried again `unsharedForgetMs` after the
+    older of its zero-read observations.
   - The entries are kept in the calibration, so they last across sessions,
     and the sessions that share the store merge them with `mergeUnshared`
     (the wiring's calibration lines): per type, the union of the two
     entries' observations by `id`, of which the latest `maxUnsharedPings`
-    are kept. The merge is commutative, associative and idempotent, so the
-    order in which sessions learn results and merge them does not change
-    the answer.
+    are kept. Expired observations are dropped one by one before the union,
+    never a whole entry by its latest observation, so at one `now` the merge
+    is commutative, associative and idempotent: the order in which sessions
+    learn results and merge them does not change the answer.
 
 ## A ping's life
 
@@ -580,9 +582,9 @@ returns a new state and leaves its input unchanged.
   keeps the latest `maxUnsharedPings` by (`at`, `id`). It drops a malformed
   observation (an `id` that is not a non-empty string, an `at` that is not a
   finite number, a `zero` that is not a boolean), a malformed entry (a
-  `type` that is not a string, a `seen` that is not an array), an entry left
-  with no observation, and an entry whose latest observation is more than
-  `unsharedForgetMs` before `now`. Either list may be missing; a list that
+  `type` that is not a string, a `seen` that is not an array), each
+  observation more than `unsharedForgetMs` before `now` (before the union),
+  and an entry left with no observation. Either list may be missing; a list that
   is not an array counts as missing. It returns the entries in the order of
   their types' names, and each entry's observations in the order of (`at`,
   `id`), so two merges of the same observations are equal whatever order
