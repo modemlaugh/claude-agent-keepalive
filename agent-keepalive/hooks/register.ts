@@ -340,7 +340,7 @@ async function followSession($: EngineInterface) {
 function adoptSession(id: string) {
   if (core === null) return
   isSessionChanging = false
-  core = { ...core, session: id }
+  core = { ...core, session: id, unsharedMarked: [] }
   logPath = logFolder === null ? null : `${logFolder}/${id}.jsonl`
 }
 
@@ -370,6 +370,7 @@ async function runTick($: EngineInterface) {
   await pullHeld($)
   const list = await $.agent.list()
   const limits = await $.agent.limits()
+  const project = await $.session.root().catch(() => undefined)
   await importUnshared($, now)
   if (core === null || isReplaced) return
   for (const info of list) if (info.spawnedBy === pluginName) knownPings.add(info.id)
@@ -378,7 +379,7 @@ async function runTick($: EngineInterface) {
   // the spawns' answers an old copy handed over, and the held events of each
   // id the core knows, in order, before the tick checks the deadlines.
   const handed = deliverHanded(true)
-  const out = tick(core, { now, agents, depthLimit: limits.depth, config: CONFIG })
+  const out = tick(core, { now, agents, depthLimit: limits.depth, config: CONFIG, project })
   core = out.state
   // the pings the tick mapped from the list: their held events, in order.
   const logs = [...handed, ...out.logs, ...deliverMapped(true)]

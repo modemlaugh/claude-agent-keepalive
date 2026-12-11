@@ -13,6 +13,15 @@ helper. The fork makes one small request that reads, and so renews, the
 helper's cached prefix. The helper itself is not touched, and no notice of
 the ping reaches it or its parent.
 
+## Agent types with limited tools
+
+A ping of a helper whose agent type limits its tools can read none of the
+helper's cache, as seen on the Claude Code release used to build and test
+this plugin. After two pings of one agent type in a row read nothing in a
+project, the plugin stops pinging helpers of that type in that project. It
+tries the type again after 30 days. The log records when it stops pinging a
+type and when it starts again.
+
 ## Status
 
 In development. There is no release yet. The first build is tracked in

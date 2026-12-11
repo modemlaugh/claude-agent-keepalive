@@ -306,19 +306,20 @@ export function mergeUnshared(own: readonly UnsharedEntry[] | undefined, other: 
   for (const list of [own, other]) {
     if (!Array.isArray(list)) continue
     for (const entry of list) {
-      if (entry === null || typeof entry !== 'object' || typeof entry.type !== 'string' || !Array.isArray(entry.seen)) continue
+      if (entry === null || typeof entry !== 'object' || typeof entry.project !== 'string' || typeof entry.type !== 'string' || !Array.isArray(entry.seen)) continue
       for (const observation of entry.seen) {
         if (observation === null || typeof observation !== 'object' || typeof observation.id !== 'string' || observation.id === '' ||
           !Number.isFinite(observation.at) || typeof observation.zero !== 'boolean' || now - observation.at > config.unsharedForgetMs) continue
-        let seen = entries.get(entry.type)
-        if (seen === undefined) { seen = new Map(); entries.set(entry.type, seen) }
+        let seen = entries.get(JSON.stringify([entry.project, entry.type]))
+        if (seen === undefined) { seen = new Map(); entries.set(JSON.stringify([entry.project, entry.type]), seen) }
         if (!seen.has(observation.id)) seen.set(observation.id, { id: observation.id, at: observation.at, zero: observation.zero })
       }
     }
   }
-  return [...entries].sort(([a], [b]) => a < b ? -1 : a > b ? 1 : 0).map(([type, seen]) => ({
-    type, seen: [...seen.values()].sort((a, b) => a.at - b.at || (a.id < b.id ? -1 : a.id > b.id ? 1 : 0)).slice(-config.maxUnsharedPings),
-  }))
+  return [...entries].map(([key, seen]) => {
+    const [project, type] = JSON.parse(key) as [string, string]
+    return { project, type, seen: [...seen.values()].sort((a, b) => a.at - b.at || (a.id < b.id ? -1 : a.id > b.id ? 1 : 0)).slice(-config.maxUnsharedPings) }
+  }).sort((a, b) => byString(a.project, b.project) || byString(a.type, b.type))
 }
 
 const unshared = (entry: UnsharedEntry, config: Config): boolean => entry.seen.length === config.maxUnsharedPings && entry.seen.every(o => o.zero)
@@ -327,6 +328,7 @@ export function initialState(session: string, calibration?: Calibration, config:
   return {
     v: 1,
     session,
+    unsharedMarked: [],
     helpers: Object.create(null),
     pings: Object.create(null),
     calibration: calibration !== undefined ? copyOf(calibration) : { pingAfterMs: config.pingAfterStartMs, delays: [], lateness: [] },
@@ -376,6 +378,7 @@ function depthOf(id: string, rows: Map<string, AgentView>): number {
 export function tick(state: CoreState, input: TickInput): TickOutput {
   const { now, agents, depthLimit, config } = input
   const s = copyOf(state)
+  if (input.project !== undefined) s.project = input.project
   const calibrateLogs: LogRecord[] = []
   const deadlineLogs: LogRecord[] = []
   const helperLogs: LogRecord[] = []
@@ -395,6 +398,14 @@ export function tick(state: CoreState, input: TickInput): TickOutput {
   if (s.calibration.unshared !== undefined) {
     s.calibration.unshared = mergeUnshared(s.calibration.unshared, undefined, { now, config })
   }
+
+  const marked = (s.calibration.unshared ?? []).filter(entry => s.project !== undefined && entry.project === s.project && unshared(entry, config)).map(entry => entry.type).sort(byString)
+  const before = s.unsharedMarked ?? []
+  for (const type of [...new Set([...before, ...marked])].sort(byString)) {
+    if (before.includes(type) === marked.includes(type)) continue
+    calibrateLogs.push({ ...calibrateLine(s, now, marked.includes(type) ? 'unshared' : 'unshared-end', s.calibration.pingAfterMs, s.calibration.pingAfterMs), agentType: type })
+  }
+  s.unsharedMarked = marked
 
   // a ping with no id yet takes the id of an own row of its helper that no ping holds and that
   // started at or after its launch: the row of an earlier ping started before it. the lowest id first
@@ -464,7 +475,7 @@ export function tick(state: CoreState, input: TickInput): TickOutput {
       continue
     }
 
-    if (row.type !== undefined && s.calibration.unshared?.some(entry => entry.type === row.type && unshared(entry, config))) {
+    if (row.type !== undefined && s.calibration.unshared?.some(entry => s.project !== undefined && entry.project === s.project && entry.type === row.type && unshared(entry, config))) {
       onceLine(s, h, now, 'stop', 'unshared', row.pendingTool, helperLogs)
       continue
     }
@@ -505,6 +516,7 @@ export function tick(state: CoreState, input: TickInput): TickOutput {
     s.pings[key] = strip<PingState>({
       key,
       helperId: h.id,
+      project: s.project,
       type: h.type,
       gen: h.gen,
       base: h.base,
@@ -608,17 +620,14 @@ export function stepFinished(
   if (helper !== undefined && serverToolUses > 0 && helper.permanent === undefined) helper.permanent = 'server-tools'
 
   const stopLogs: LogRecord[] = []
-  if (ping.type !== undefined && (outcome === 'reused' || (current && outcome === 'rewritten' && !miss && usage?.cache_read_input_tokens === 0))) {
+  if (ping.project !== undefined && ping.type !== undefined && (outcome === 'reused' || (current && outcome === 'rewritten' && !miss && usage?.cache_read_input_tokens === 0))) {
     const entries = s.calibration.unshared ?? []
-    const before = entries.find(one => one.type === ping.type)
+    const before = entries.find(one => one.project === ping.project && one.type === ping.type)
     if (!before?.seen.some(o => o.id === pingId)) {
       const seen = [...(before?.seen ?? []), { id: pingId, at, zero: outcome !== 'reused' }]
         .sort((a, b) => a.at - b.at || (a.id < b.id ? -1 : a.id > b.id ? 1 : 0)).slice(-config.maxUnsharedPings)
-      const entry = { type: ping.type, seen }
-      s.calibration.unshared = [...entries.filter(one => one.type !== ping.type), entry].sort((a, b) => a.type < b.type ? -1 : a.type > b.type ? 1 : 0)
-      if (unshared(entry, config) && (before === undefined || !unshared(before, config))) {
-        calibrateLogs.push({ v: 1, at, event: 'calibrate', session: s.session, reason: 'unshared', agentType: ping.type, pingAfterMs: s.calibration.pingAfterMs, fromMs: s.calibration.pingAfterMs })
-      }
+      const entry = { project: ping.project, type: ping.type, seen }
+      s.calibration.unshared = [...entries.filter(one => one.project !== ping.project || one.type !== ping.type), entry].sort((a, b) => byString(a.project, b.project) || byString(a.type, b.type))
     }
   }
 
@@ -689,7 +698,7 @@ export function warmCount(state: CoreState, input: { now: number; agents: readon
   for (const row of rowsById(agents).values()) {
     if (row.own || !isActive(row.status) || requestOf(row) === undefined) continue
     const h = own(state.helpers, row.id)
-    if (row.type !== undefined && state.calibration.unshared?.some(entry => entry.type === row.type && unshared(entry, config))) continue
+    if (row.type !== undefined && state.calibration.unshared?.some(entry => state.project !== undefined && entry.project === state.project && entry.type === row.type && unshared(entry, config))) continue
     if (h === undefined || !h.warm || !(now < h.base + config.ttlMs)) continue
     const at = requestOf(row)!.at
     // the row shows the current generation, or a request of one of the helper's own pings:

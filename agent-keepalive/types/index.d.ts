@@ -52,7 +52,7 @@ export type Outcome = 'reused' | 'partly' | 'rewritten' | 'uncached' | 'unknown'
 
 export type StopReason = 'cold' | 'exhausted' | 'suspended' | 'server-tools' | 'unforkable' | 'depth' | 'unshared'
 export type SkipReason = 'no-slot' | 'backoff'
-export type CalibrateReason = 'miss' | 'delay' | 'unshared'
+export type CalibrateReason = 'miss' | 'delay' | 'unshared' | 'unshared-end'
 export type FailReason = 'launch-denied' | 'launch-error' | 'deadline' | 'ended-early'
 
 export type Config = {
@@ -77,7 +77,7 @@ export type Config = {
 
 /** What calibration keeps, in the session's state and across sessions. */
 export type UnsharedObservation = { id: string; at: number; zero: boolean }
-export type UnsharedEntry = { type: string; seen: UnsharedObservation[] }
+export type UnsharedEntry = { project: string; type: string; seen: UnsharedObservation[] }
 
 export type Calibration = {
   unshared?: UnsharedEntry[]
@@ -120,6 +120,8 @@ export type HelperState = {
 
 /** One ping, from its launch until it ends. */
 export type PingState = {
+  /** session project at launch */
+  project?: string
   /** helper type at launch */
   type?: string
   /** the core's key for the launch */
@@ -146,6 +148,8 @@ export type PingState = {
 }
 
 export type CoreState = {
+  project?: string
+  unsharedMarked?: string[]
   v: 1
   session: string
   helpers: Record<string, HelperState>
@@ -202,7 +206,7 @@ export type LogRecord = {
   fromMs?: number
 }
 
-export type TickInput = { now: number; agents: readonly AgentView[]; depthLimit: number; config: Config }
+export type TickInput = { project?: string; now: number; agents: readonly AgentView[]; depthLimit: number; config: Config }
 export type TickOutput = { state: CoreState; launches: Launch[]; stops: string[]; logs: LogRecord[] }
 export type Logged = { state: CoreState; logs: LogRecord[] }
 
