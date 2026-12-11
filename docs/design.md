@@ -212,8 +212,9 @@ later, and never below `pingAfterMinMs`. It is stored across sessions.
     in the tick's input), whatever started the copy, a helper that the core
     first sees there is recorded with no project (`null`), as one first
     seen while the core had no project. At a session's start this concerns
-    only a helper started before the copy's first tick (the first run of its
-    `tickMs` timer).
+    only a helper listed at the copy's first tick: the first run of its
+    `tickMs` timer that reaches the core's tick. A run that the wiring ends
+    before the core's tick (a failed read, for example) does not count.
   - A ping of the current generation whose agent type and project are known,
     whose outcome is `rewritten` but not a confirmed miss, and whose usage
     reads nothing (`R == 0`), adds an observation with `zero: true`.
