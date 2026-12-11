@@ -22,7 +22,7 @@ const typeLines = (w: World) => logOf(w, w.sessionId).filter((l: LogRecord) => l
 // the session's project (the harness's), projects that share a prefix with it, and others
 const HOME = '/projects/demo'
 const NEAR = ['/projects/demo-2', '/projects/demo/sub', '/projects/dem', '/projects', '/projects/demo/', '/Projects/demo']
-const FAR = ['/projects/b', '/work/demo']
+const FAR = ['/other', '/independent', '/archive/foreign', '/projects/b', '/work/demo']
 // entries of every project but HOME, marked and not, of two types
 const foreign = (at = T0) => sorted([...NEAR, ...FAR].flatMap(p => [mark(p, 'x', at), half(p, 'y', at)]))
 
