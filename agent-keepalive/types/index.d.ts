@@ -211,7 +211,7 @@ export type LogRecord = {
   fromMs?: number
 }
 
-export type TickInput = { project?: string; now: number; agents: readonly AgentView[]; depthLimit: number; config: Config }
+export type TickInput = { resumed?: boolean; project?: string; now: number; agents: readonly AgentView[]; depthLimit: number; config: Config }
 export type TickOutput = { state: CoreState; launches: Launch[]; stops: string[]; logs: LogRecord[] }
 export type Logged = { state: CoreState; logs: LogRecord[] }
 

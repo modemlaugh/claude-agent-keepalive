@@ -481,7 +481,7 @@ export function tick(state: CoreState, input: TickInput): TickOutput {
     if (isEnded(row.status)) continue
     const request = requestOf(row)
     let h = own(s.helpers, id)
-    if (h === undefined && own(firstSeen, id) === undefined) firstSeen[id] = s.project ?? null
+    if (h === undefined && own(firstSeen, id) === undefined) firstSeen[id] = input.resumed ? null : s.project ?? null
     const listed = pingStarts.get(id) ?? new Set<number>()
     if (request !== undefined) {
       if (h === undefined) {
