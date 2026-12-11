@@ -29,6 +29,6 @@ for (const bad of [null, 7, true, 'bad', [], { h: 7 }, { h: {} }]) {
     const w = await session($, on, { kept })
     expect(state(w).nextKey).toBe(77)
     await at(w, 10000)
-    expect(state(w).firstSeen).toEqual({ h: '/projects/demo' })
+    expect(state(w).firstSeen).toEqual({ h: null })
   })
 }
