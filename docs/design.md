@@ -107,9 +107,10 @@ For each helper in the list with a `lastRequest`, at each tick:
   flight is **superseded**: it runs to its end and is logged, and its result
   changes no state of the helper's generation (base, warm flag, spend, mark).
   Its delay, a confirmed miss and a failure still feed calibration and the
-  back-off, and the facts it shows about the helper itself still count: a
-  launch failure toward `maxLaunchFailures`, a server-side tool toward the
-  `server-tools` mark.
+  back-off, a `reused` outcome still sets its agent type's unshared count
+  back to 0 (Calibration, "Unshared agent types"), and the facts it shows
+  about the helper itself still count: a launch failure toward
+  `maxLaunchFailures`, a server-side tool toward the `server-tools` mark.
 
 ## The ping time
 
@@ -164,15 +165,26 @@ later, and never below `pingAfterMinMs`. It is stored across sessions.
   request reads none of it (seen in the live pilot; the request is larger
   than the helper's prefix, and the cause is not known). Each agent type
   that a ping has judged has one entry: its count, `at` (the time of the
-  entry's latest change) and, while it is marked, `markedAt`.
+  entry's latest change) and, while it is marked, `markedAt`. "In a row"
+  is the order in which the core learns the pings' results, and an entry is
+  dated by when the core learned what it holds: each change below sets `at`
+  to the later of its value and the time of the ping's first-step result
+  (the `at` that `stepFinished` gets), never to the step's start. So an
+  entry's `at` never moves back, and is never earlier than a result that
+  the entry reflects.
   - A ping of the current generation whose helper's agent type is known,
     whose outcome is `rewritten` but not a confirmed miss, and whose usage
     reads nothing (`R == 0`), counts one unshared ping for that type, and
-    sets `at` to its first step's time.
-  - A `reused` ping of the type sets the count back to 0, drops the mark if
-    there is one, and sets `at` to its first step's time.
+    sets `at`.
+  - A `reused` ping of a known agent type sets the count back to 0, drops
+    the mark if there is one, and sets `at`: a ping of any generation, also
+    one whose helper has left the list. A ping keeps its helper's agent type
+    from its launch (`PingState.type`), so its result can name the type. A
+    `reused` ping shows that the type shares the cache, whatever became of
+    its helper; a zero-read ping counts only as above, since outside the
+    current generation its cause is less clear.
   - When the count reaches `maxUnsharedPings` and the type is not marked,
-    the type is marked (`markedAt` is that ping's `at`), and a `calibrate`
+    the type is marked (`markedAt` is the entry's new `at`), and a `calibrate`
     line with reason `unshared` names the type (`agentType`). The ping time
     does not change, so the line's `pingAfterMs` and `fromMs` are both the
     ping time in force.
@@ -480,8 +492,12 @@ Only the first that applies is logged on that tick.
   refused write reads what stands, also within one hook). When no core state
   stands (the host cleared the session's state), it saves its state again.
   Otherwise another copy holds the state, and this copy is replaced: from
-  then on it writes no log line and no core state, launches nothing, stops
-  nothing and does not tick. It still enforces steps 3 to 5 of a ping's life
+  then on it writes no log line, no core state and no calibration to the
+  store, launches nothing, stops nothing and does not tick. (What it learned
+  reaches the copy that holds the state only as the events it hands over, so
+  one result is never counted twice: once through the store and once handed
+  over.) A copy learns that it is replaced at a save, before that save's
+  write of the calibration, and writes none. It still enforces steps 3 to 5 of a ping's life
   for the events that reach it, and it adds each event of an owned agent that
   reaches it (a spawn's answer, a step's start or result, a report) to the
   held events in `$.state` (a conditional write on their version, read again
@@ -512,15 +528,25 @@ Only the first that applies is logged on that tick.
   calibration, the wiring reads the stored one and writes the session's
   calibration with the earlier of the two ping times, and the unshared
   entries merged by the core's `mergeUnshared`. The samples written are the
-  session's own. A running session does not adopt another session's ping
-  time: the next session starts from the stored one.
-- At each tick, before the core's tick, the wiring reads the stored
-  calibration and merges its unshared entries into the session's own with
-  `mergeUnshared`, so that a mark or a reset that another session learned
-  reaches this session within one tick. A failed read changes nothing. At
-  session start too, the stored unshared entries reach the core only through
-  `mergeUnshared`, so a malformed stored entry or list is dropped, never
-  used.
+  session's own. It writes when the session's calibration changed since its
+  last write, and also when the stored ping time or the stored unshared
+  entries differ from those it would write. So an entry that another
+  session's stale write took out of the store is put back at the next save
+  (each tick saves), and once the store holds the merge, the merge gives no
+  session a reason to write again. A running session does not adopt another
+  session's ping time: the next session starts from the stored one.
+- The wiring reads the stored calibration and merges its unshared entries
+  into the session's own with `mergeUnshared` before any first-step result
+  reaches the core. At each tick, it merges before it delivers the
+  handed-over and held events and before the core's tick. In the step hook,
+  it merges before it delivers a ping's first-step result. So a reset or a
+  mark that another session saved before this result counts before it, in
+  the order of the results, and a mark reaches every running session
+  within one tick. Each store read comes beside the wiring's read of the
+  held events, before it, so that nothing awaits between that read and the
+  delivery. A failed read changes nothing. At session start too, the stored
+  unshared entries reach the core only through `mergeUnshared`, so a
+  malformed stored entry or list is dropped, never used.
 
 ## The frozen interface
 
@@ -551,11 +577,13 @@ returns a new state and leaves its input unchanged.
   not a finite number); of two entries of one type it keeps the one with
   the later `at`, whole, and at an equal `at`, the larger count and the
   later mark. Either list may be missing; a list that is not an array counts
-  as missing.
+  as missing. It returns the entries in the order of their types' names, so
+  that two merges of the same entries are equal whatever order they came in.
 
 The types gain, for unshared agent types (no signature changes):
 `AgentView.type?: string`; `HelperState.type?: string` (the type from the
-helper's row); `UnsharedEntry = { type: string; misses: number; at: number;
+helper's row); `PingState.type?: string` (the helper's type at the ping's
+launch); `UnsharedEntry = { type: string; misses: number; at: number;
 markedAt?: number }`; `Calibration.unshared?: UnsharedEntry[]`;
 `Config.maxUnsharedPings` and `Config.unsharedForgetMs`; `unshared` in
 `StopReason` and in `CalibrateReason`; `LogRecord.agentType?: string`.
