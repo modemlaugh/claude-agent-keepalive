@@ -300,6 +300,23 @@ const prefixOf = (usage: Usage): number => usage.cache_read_input_tokens + usage
 // ---------------------------------------------------------------------------
 // the state
 
+/** a list of entries as a ping's result reads it: a list that is not an array counts as empty, and a malformed
+ * entry or observation (the checks of mergeUnshared, without its expiry, cut or order) is left out. a list resumed
+ * with the state reaches a result before the first tick merges it. a well-formed list comes back as it is */
+function wellFormed(list: unknown): UnsharedEntry[] {
+  if (!Array.isArray(list)) return []
+  const isObservation = (o: unknown): boolean => {
+    const v = o as UnsharedObservation | null
+    return v !== null && typeof v === 'object' && typeof v.id === 'string' && v.id !== '' && Number.isFinite(v.at) && typeof v.zero === 'boolean'
+  }
+  const isEntry = (e: unknown): e is UnsharedEntry => {
+    const v = e as UnsharedEntry | null
+    return v !== null && typeof v === 'object' && typeof v.project === 'string' && typeof v.type === 'string' && Array.isArray(v.seen)
+  }
+  if (list.every(e => isEntry(e) && e.seen.every(isObservation))) return list as UnsharedEntry[]
+  return list.filter(isEntry).map(e => (e.seen.every(isObservation) ? e : { ...e, seen: e.seen.filter(isObservation) }))
+}
+
 /** Union immutable ping observations, expiring each before taking the latest results. */
 export function mergeUnshared(own: readonly UnsharedEntry[] | undefined, other: readonly UnsharedEntry[] | undefined, { now, config }: { now: number; config: Config }): UnsharedEntry[] {
   const entries = new Map<string, Map<string, UnsharedObservation>>()
@@ -338,11 +355,14 @@ export function initialState(session: string, calibration?: Calibration, config:
   }
 }
 
-/** a helper's state at the start of a generation; the permanent mark and the launch failures carry over */
-function startGeneration(row: AgentView, request: NonNullable<AgentView['lastRequest']>, before?: HelperState): HelperState {
+/** a helper's state at the start of a generation; the permanent mark, the launch failures and the
+ * project the core first saw the helper in carry over. `project` is the core's project, for a helper
+ * seen for the first time */
+function startGeneration(row: AgentView, request: NonNullable<AgentView['lastRequest']>, before: HelperState | undefined, project: string | undefined): HelperState {
   return strip<HelperState>({
     id: row.id,
     type: row.type,
+    project: before !== undefined ? before.project : project,
     gen: request.at,
     base: request.at,
     model: request.model,
@@ -400,7 +420,8 @@ export function tick(state: CoreState, input: TickInput): TickOutput {
   }
 
   const marked = (s.calibration.unshared ?? []).filter(entry => s.project !== undefined && entry.project === s.project && unshared(entry, config)).map(entry => entry.type).sort(byString)
-  const before = s.unsharedMarked ?? []
+  // a resumed list that is not a list of strings counts as empty
+  const before = Array.isArray(s.unsharedMarked) && s.unsharedMarked.every(type => typeof type === 'string') ? s.unsharedMarked : []
   for (const type of [...new Set([...before, ...marked])].sort(byString)) {
     if (before.includes(type) === marked.includes(type)) continue
     calibrateLogs.push({ ...calibrateLine(s, now, marked.includes(type) ? 'unshared' : 'unshared-end', s.calibration.pingAfterMs, s.calibration.pingAfterMs), agentType: type })
@@ -454,10 +475,10 @@ export function tick(state: CoreState, input: TickInput): TickOutput {
     let h = own(s.helpers, id)
     const listed = pingStarts.get(id) ?? new Set<number>()
     if (request !== undefined) {
-      if (h === undefined) h = s.helpers[id] = startGeneration(row, request)
+      if (h === undefined) h = s.helpers[id] = startGeneration(row, request, undefined, s.project)
       // a request of a listed own ping row of the helper, or of one the memory still holds, is no new generation
       else if (request.at !== h.gen && !listed.has(request.at) && !(h.pingStarts ?? []).includes(request.at)) {
-        h = s.helpers[id] = startGeneration(row, request, h)
+        h = s.helpers[id] = startGeneration(row, request, h, s.project)
       }
     }
     if (h === undefined) continue
@@ -517,6 +538,7 @@ export function tick(state: CoreState, input: TickInput): TickOutput {
       key,
       helperId: h.id,
       project: s.project,
+      helperProject: h.project,
       type: h.type,
       gen: h.gen,
       base: h.base,
@@ -620,8 +642,9 @@ export function stepFinished(
   if (helper !== undefined && serverToolUses > 0 && helper.permanent === undefined) helper.permanent = 'server-tools'
 
   const stopLogs: LogRecord[] = []
-  if (ping.project !== undefined && ping.type !== undefined && (outcome === 'reused' || (current && outcome === 'rewritten' && !miss && usage?.cache_read_input_tokens === 0))) {
-    const entries = s.calibration.unshared ?? []
+  // only a ping of a helper first seen in the ping's own project says something about that project
+  if (ping.project !== undefined && ping.helperProject === ping.project && ping.type !== undefined && (outcome === 'reused' || (current && outcome === 'rewritten' && !miss && usage?.cache_read_input_tokens === 0))) {
+    const entries = wellFormed(s.calibration.unshared)
     const before = entries.find(one => one.project === ping.project && one.type === ping.type)
     if (!before?.seen.some(o => o.id === pingId)) {
       const seen = [...(before?.seen ?? []), { id: pingId, at, zero: outcome !== 'reused' }]

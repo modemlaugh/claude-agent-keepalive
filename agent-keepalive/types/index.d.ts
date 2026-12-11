@@ -92,6 +92,8 @@ export type Calibration = {
 export type HelperState = {
   id: string
   type?: string
+  /** the core's project when it first saw the helper, kept across its generations */
+  project?: string
   /** the current generation: the helper's real `lastRequest.at` */
   gen: number
   /** the moment the cache lifetime counts from */
@@ -124,6 +126,8 @@ export type PingState = {
   project?: string
   /** helper type at launch */
   type?: string
+  /** the helper's `project` at launch: the core's project when it first saw the helper */
+  helperProject?: string
   /** the core's key for the launch */
   key: string
   /** the agent id, once `launched` reports it */
