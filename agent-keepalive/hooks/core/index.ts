@@ -465,6 +465,14 @@ export function tick(state: CoreState, input: TickInput): TickOutput {
     const row = rows.get(id)
     if (row === undefined || row.own || isEnded(row.status)) delete s.helpers[id]
   }
+  const firstSeen: Record<string, string | null> = Object.create(null)
+  if (s.firstSeen !== null && typeof s.firstSeen === 'object' && !Array.isArray(s.firstSeen)) {
+    for (const [id, project] of Object.entries(s.firstSeen)) {
+      const row = rows.get(id)
+      if ((typeof project === 'string' || project === null) && row !== undefined && !row.own && !isEnded(row.status) && own(s.helpers, id) === undefined) firstSeen[id] = project
+    }
+  }
+  s.firstSeen = firstSeen
   const busy = new Set(Object.values(s.pings).map(p => p.helperId))
   const due: { h: HelperState; row: AgentView; latest: number }[] = []
   const ids = [...rows.keys()].filter(id => !rows.get(id)!.own).sort(byString)
@@ -473,9 +481,13 @@ export function tick(state: CoreState, input: TickInput): TickOutput {
     if (isEnded(row.status)) continue
     const request = requestOf(row)
     let h = own(s.helpers, id)
+    if (h === undefined && own(firstSeen, id) === undefined) firstSeen[id] = s.project ?? null
     const listed = pingStarts.get(id) ?? new Set<number>()
     if (request !== undefined) {
-      if (h === undefined) h = s.helpers[id] = startGeneration(row, request, undefined, s.project)
+      if (h === undefined) {
+        h = s.helpers[id] = startGeneration(row, request, undefined, firstSeen[id] ?? undefined)
+        delete firstSeen[id]
+      }
       // a request of a listed own ping row of the helper, or of one the memory still holds, is no new generation
       else if (request.at !== h.gen && !listed.has(request.at) && !(h.pingStarts ?? []).includes(request.at)) {
         h = s.helpers[id] = startGeneration(row, request, h, s.project)

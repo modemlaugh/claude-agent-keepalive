@@ -152,6 +152,7 @@ export type PingState = {
 }
 
 export type CoreState = {
+  firstSeen?: Record<string, string | null>
   project?: string
   unsharedMarked?: string[]
   v: 1
