@@ -5,7 +5,7 @@ import { acrossReload, session, at, row, step, pingOf, coreState, toolCall, endS
 const marked = [{ project: '/projects/demo', type: 'x', seen: [{ id: 'a', at: T0, zero: true }, { id: 'b', at: T0, zero: true }] }]
 
 test('empty string helper type reaches each ping observation', async ($, on) => {
-  const w = await session($, on, { agents: [row('h', { type: '' })] })
+  const w = await session($, on, { helpersAfterFirstTick: true, agents: [row('h', { type: '' })] })
   await at(w, 271000)
   await step($, pingOf(w, 'h'), 0)
   expect((coreState(w) as CoreState).calibration.unshared![0]!.type).toBe('')

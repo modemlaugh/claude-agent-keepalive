@@ -169,7 +169,7 @@ test('probe: a failed read of the store at a tick leaves the session\'s marks as
 
 const zero={model:'claude-opus-5-5',cache_read_input_tokens:0,cache_creation_input_tokens:100000,input_tokens:0,output_tokens:1}
 test('U28-r2-1 actual hooks retain a false mark after delayed reuse',async($,on)=>{
- const w=await session($,on,{agents:['a','b','c'].map(id=>row(id))})
+ const w=await session($,on,{helpersAfterFirstTick:true,agents:['a','b','c'].map(id=>row(id))})
  await at(w,271000)
  const a=pingOf(w,'a'),b=pingOf(w,'b'),c=pingOf(w,'c')
  w.usage.set(a,zero);w.usage.set(c,zero)

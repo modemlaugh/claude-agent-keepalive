@@ -168,6 +168,8 @@ export type World = {
 }
 
 export type Options = {
+  // List the supplied helpers after an empty first tick, for observation tests.
+  helpersAfterFirstTick?: boolean
   agents?: AgentInfo[]
   // what the plugin's store holds at the start, by key.
   store?: Record<string, unknown>
@@ -292,9 +294,12 @@ export async function session($: Engine, on: On, options: Options = {}): Promise
   on('session.start', (_$, e) => ({ cwd: e.cwd }))
   on('session.end', (_$, e) => ({ sessionId: e.sessionId }))
   on('process.hookEnv', () => ({ value: { CLAUDE_PLUGIN_DATA: DATA, CLAUDE_CODE_SESSION_ID: w.sessionId } }))
+  let isFirstList = true
   on('agent.list', () => {
     w.onList?.()
-    return { value: w.agents.map(one => ({ ...one })) }
+    const delayHelpers = isFirstList && options.helpersAfterFirstTick && !isReload
+    isFirstList = false
+    return { value: delayHelpers ? [] : w.agents.map(one => ({ ...one })) }
   })
   on('agent.limits', () => { w.onLimits?.(); return { value: { concurrent: 20, depth: options.depth ?? DEPTH, isBackgroundEnabled: true } } })
   // the engine starts the fork, lists it, and answers its id; or refuses it.

@@ -14,7 +14,7 @@ const stored = (w: { store: Map<string, unknown> }) => (w.store.get('calibration
 
 test('U28c-1a: after zero-read then reused in one session, the store keeps the count the reset took back', async ($, on) => {
   // two general-purpose helpers waiting since T0: both are pinged at 270 s
-  const w = await session($, on, { agents: [row('a'), row('b')] })
+  const w = await session($, on, { helpersAfterFirstTick: true, agents: [row('a'), row('b')] })
   await at(w, 275 * SECOND)
   w.usage.set(pingOf(w, 'a'), ZERO_READ)
   await runPing($, w, pingOf(w, 'a')) // zero-read, in time: count 1

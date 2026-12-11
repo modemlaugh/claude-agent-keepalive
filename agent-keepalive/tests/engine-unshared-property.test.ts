@@ -24,7 +24,7 @@ for (let n = 0; n < 24; n++) {
     expect(own(w), `seed 59302 start ${n}`).toEqual(unsharedReference([resumed ? local : [], remote], T0, DEFAULT_CONFIG))
   })
   test(`merge tick and save seed 59302 case ${n}`, async ($, on) => {
-    const w = await session($, on, { agents: [row('h')], storedCalibration: calibration({ unshared: local }) })
+    const w = await session($, on, { helpersAfterFirstTick: true, agents: [row('h')], storedCalibration: calibration({ unshared: local }) })
     w.store.set('calibration', calibration({ unshared: remote }))
     await at(w, 5000)
     expect(own(w)).toEqual(unsharedReference([local, remote], T0 + 5000, DEFAULT_CONFIG))

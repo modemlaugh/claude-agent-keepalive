@@ -8,7 +8,7 @@ const own = (w: Parameters<typeof coreState>[0]) => (coreState(w) as CoreState).
 
 for (const variant of ['empty', 'older', 'other-type'] as const) acrossReload(`start retains resumed facts against ${variant} store`, {},
   async ($, on, kept) => {
-    const w = await session($, on, { kept, agents: [row('h')] })
+    const w = await session($, on, { helpersAfterFirstTick: true, kept, agents: [row('h')] })
     await at(w, 271000)
     await step($, pingOf(w, 'h'), 0)
     const local = own(w)
@@ -33,7 +33,7 @@ for (const [i, bad] of malformed.entries()) test(`startup sanitizes stored value
 })
 
 for (const sameType of [false, true]) test(`save preserves both sessions' observations, same type ${sameType}`, async ($, on) => {
-  const w = await session($, on, { agents: [row('h')] })
+  const w = await session($, on, { helpersAfterFirstTick: true, agents: [row('h')] })
   await at(w, 271000)
   const remote = entries(sameType ? 'general-purpose' : 'remote', 'foreign', T0 + 270500)
   w.store.set('calibration', calibration({ unshared: remote }))

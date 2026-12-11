@@ -29,7 +29,7 @@ const unsharedOf = (w: Parameters<typeof spawnsOf>[0]) => (coreState(w) as CoreS
 // in the order of the results' times: zero, reused, zero (no two in a row).
 // in the order the core learns them: zero, zero (a mark), reused (the mark dropped).
 test('U28-r4-1a: a held reuse learned after a mark drops the mark for good (one session)', async ($, on) => {
-  const w = await session($, on, {
+  const w = await session($, on, { helpersAfterFirstTick: true,
     agents: [row('z'), row('a', { at: T0 + 10 * SECOND }), row('b', { at: T0 + 15 * SECOND })],
     spawnAnswerMs: 8 * SECOND,
   })
@@ -77,7 +77,7 @@ test('U28-r4-1a: a held reuse learned after a mark drops the mark for good (one 
 // before it, in the order of the results"; here the result counts after the
 // mark, in the order the core learns them, and before it in the results' times.
 test('U28-r4-1b: a held reuse learned after another session\'s saved mark drops it for good', async ($, on) => {
-  const w = await session($, on, { agents: [row('b', { at: T0 + 15 * SECOND })], spawnAnswerMs: 8 * SECOND })
+  const w = await session($, on, { helpersAfterFirstTick: true, agents: [row('b', { at: T0 + 15 * SECOND })], spawnAnswerMs: 8 * SECOND })
   await at(w, 291 * SECOND)
   const b = pingOf(w, 'b')
   await step($, b, 0)
@@ -135,7 +135,7 @@ acrossReload('failed session-start store read preserves resumed observations', {
 test('failed save read writes nothing and retries next tick', async ($, on) => {
   const store = new ReadFault()
   const kept: Kept = { state: new Map(), files: new Map(), store, agents: [], now: null, minted: 0 }
-  const w = await session($, on, { kept, agents: [row('a')] })
+  const w = await session($, on, { helpersAfterFirstTick: true, kept, agents: [row('a')] })
   await at(w, 275000)
   const count = w.storeSets.length
   store.fail = true
@@ -171,7 +171,7 @@ test('tick expires individual observations and stored marks emit tick transition
 
 for (const kind of ['handed', 'held'] as const) acrossReload(`one result delivered twice through ${kind} events counts once`, {},
   async ($, on, kept) => {
-    const w = await session($, on, { kept, agents: [row('a')], pingStart: 'spawn' })
+    const w = await session($, on, { helpersAfterFirstTick: true, kept, agents: [row('a')], pingStart: 'spawn' })
     await at(w, 275000)
     const id = pingOf(w, 'a')
     w.usage.set(id, ZERO_READ)
@@ -209,7 +209,7 @@ import { DUE, helper, wholePing, REWRITTEN } from './core-fixtures'
 import type { Calibration } from '../types'
 
 test('U28-1 reuse reset must persist for the next session', async ($, on) => {
-  const w = await session($, on, { agents: [row('a', { type: 'general-purpose' })], storedCalibration: calibration({
+  const w = await session($, on, { helpersAfterFirstTick: true, agents: [row('a', { type: 'general-purpose' })], storedCalibration: calibration({
     unshared: [{ project: '/projects/demo', type: 'general-purpose', seen: [{ id: 'seed', at: T0, zero: true }] }],
   }) })
   await at(w, 275000)

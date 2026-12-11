@@ -18,7 +18,7 @@ test('store merges counts and marks by type beside the earlier ping time', async
 })
 
 test('learned counts and marks persist and a new session starts with them', async ($, on) => {
-  const w = await session($, on, { agents: [row('a', { type: 'restricted' }), row('b', { type: 'restricted' })] })
+  const w = await session($, on, { helpersAfterFirstTick: true, agents: [row('a', { type: 'restricted' }), row('b', { type: 'restricted' })] })
   await at(w, 275000)
   for (const id of ['a', 'b']) {
     w.usage.set(pingOf(w, id), { model: 'claude-opus-5-5', cache_read_input_tokens: 0, cache_creation_input_tokens: 100000, input_tokens: 0, output_tokens: 1 })

@@ -11,11 +11,11 @@ const state = (w: World) => coreState(w) as CoreState
 const typeLines = (w: World) => logOf(w, w.sessionId).filter((l: LogRecord) => l.event === 'calibrate' && (l.agentType !== undefined || l.reason === 'unshared' || l.reason === 'unshared-end')).map((l: LogRecord) => [l.at, l.reason, l.agentType])
 
 test('two helpers seen before a /cd: their zero-read pings after it mark nothing; a helper started after it is pinged', { timeoutMs: LONG }, async ($, on) => {
-  const w = await session($, on, { agents: [row('h1', { type: 'reviewer' }), row('h2', { type: 'reviewer' })] })
-  await at(w, 5000)
+  const w = await session($, on, { helpersAfterFirstTick: true, agents: [row('h1', { type: 'reviewer' }), row('h2', { type: 'reviewer' })] })
+  await at(w, 10000)
   expect(state(w).helpers.h1!.project).toBe('/projects/demo')
   w.project = '/projects/demo-2'
-  await at(w, 10000)
+  await at(w, 15000)
   await at(w, 270000)
   for (const id of ['h1', 'h2']) {
     const ping = pingOf(w, id)

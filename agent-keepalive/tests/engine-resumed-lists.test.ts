@@ -53,7 +53,7 @@ class FailsFirstRead<K, V> extends Map<K, V> {
 
 for (const bad of [{}, [null], [{ project: '/projects/demo', type: 'x', seen: null }], undefined, []] as unknown[]) {
   acrossReload(`a resumed calibration list ${JSON.stringify(bad)}, the store read at the start failing: a ping's result before the first tick counts`, {}, async ($, on, kept) => {
-    const w = await session($, on, { kept, agents: [row('h', { type: 'x' })] })
+    const w = await session($, on, { helpersAfterFirstTick: true, kept, agents: [row('h', { type: 'x' })] })
     await at(w, 270000)
     expect(pingOf(w, 'h')).toBe('ping-1')
     const key = 'agent-keepalive/core/'

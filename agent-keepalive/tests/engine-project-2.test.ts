@@ -115,7 +115,7 @@ acrossReload('B7: a resumed start after a /cd keeps the entries of every project
 test('B9: through the wiring, a result that ends a mark logs no line; the next tick does', async ($, on) => {
   // x holds one zero-read observation here and in every near project
   const start = sorted([half(HOME, 'x'), ...NEAR.map(p => half(p, 'x'))])
-  const w = await session($, on, { agents: [row('h', { type: 'x' })], storedCalibration: calibration({ unshared: start }) })
+  const w = await session($, on, { helpersAfterFirstTick: true, agents: [row('h', { type: 'x' })], storedCalibration: calibration({ unshared: start }) })
   await at(w, 270000)
   expect(spawnsOf(w, 'h')).toHaveLength(1)
   // another session's second zero-read observation marks x here, and in each near project
