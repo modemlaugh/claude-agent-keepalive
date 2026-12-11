@@ -183,6 +183,14 @@ later, and never below `pingAfterMinMs`. It is stored across sessions.
     read nothing. A ping keeps its helper's agent type and the core's project
     from its launch (`PingState.type`, `PingState.project`), and its
     observation goes to the entry of that project and type.
+  - The core also keeps, for each helper, the project it had when it first
+    saw the helper (`HelperState.project`, kept across the helper's
+    generations), and a ping keeps that one too (`PingState.helperProject`).
+    A ping adds an observation only when that project is the ping's own: a
+    helper started before a change of project can run the other project's
+    agent definition under the same name, so its pings say nothing about the
+    project the session is in now. A helper first seen while the core had no
+    project adds none.
   - A ping of the current generation whose agent type and project are known,
     whose outcome is `rewritten` but not a confirmed miss, and whose usage
     reads nothing (`R == 0`), adds an observation with `zero: true`.
@@ -219,7 +227,8 @@ later, and never below `pingAfterMinMs`. It is stored across sessions.
     no type marked, so its first tick with a project logs a line for each
     type already marked for that project; so does the first tick after the
     session id changes within one process (Edge cases). A reload resumes
-    `unsharedMarked` with the state, so no line repeats.
+    `unsharedMarked` with the state, so no line repeats; a resumed
+    `unsharedMarked` that is not a list of strings counts as empty.
   - An observation more than `unsharedForgetMs` before the tick's time is
     dropped at that tick, and an entry left with none is dropped. A marked
     type gets no pings, so it is tried again `unsharedForgetMs` after the
@@ -629,8 +638,10 @@ returns a new state and leaves its input unchanged.
 
 The types gain, for unshared agent types (no signature changes):
 `AgentView.type?: string`; `HelperState.type?: string` (the type from the
-helper's row); `PingState.type?: string` and `PingState.project?: string`
-(the helper's type and the core's project at the ping's launch);
+helper's row); `HelperState.project?: string` (the core's project when it
+first saw the helper); `PingState.type?: string`, `PingState.project?: string`
+and `PingState.helperProject?: string` (the helper's type, the core's project
+and the helper's `project`, at the ping's launch);
 `CoreState.project?: string` (the latest project the wiring read);
 `CoreState.unsharedMarked?: string[]` (the types marked for the core's
 project at its last tick, in name order);
