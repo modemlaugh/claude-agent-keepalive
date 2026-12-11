@@ -33,7 +33,7 @@ test('string identity and ordering at merge and result insertion, seed 59303, 14
     const expected: unknown[] = []
     for (const observation of seen) {
       state.helpers.h = { id: 'h', type, gen: T0, base: T0, spent: 0, pings: 0, launchFailures: 0, warm: false, logged: [] }
-      state.pings.k = { project: '/projects/demo', key: 'k', helperId: 'h', type, pingId: observation.id, gen: T0, base: T0, launchAt: T0, requestAt: T0, latenessMs: 0, measured: false, logged: false }
+      state.pings.k = { project: '/projects/demo', helperProject: '/projects/demo', key: 'k', helperId: 'h', type, pingId: observation.id, gen: T0, base: T0, launchAt: T0, requestAt: T0, latenessMs: 0, measured: false, logged: false }
       state = stepFinished(state, { pingId: observation.id, index: 0, at: observation.at, usage: observation.zero ? REWRITTEN : REUSED, serverToolUses: 0, config: cfg }).state
       expected.push({ project: '/projects/demo', type, seen: [observation] })
       expect(state.calibration.unshared, `seed 59303 insertion ${a}/${b}`).toEqual(unsharedReference([expected], T0 + 1000, cfg))

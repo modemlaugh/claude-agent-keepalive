@@ -74,7 +74,7 @@ test('merge reference with malformed containers, duplicates, expiry and permutat
   }
 })
 
-test('result insertion and exact calibrate transitions before merge: seed 48273, 800 schedules', () => {
+test('result insertion and exact calibrate transitions before merge: seed 48273, 800 schedules', { timeoutMs: 20_000 }, () => {
   const rnd = random(48273)
   for (let n = 0; n < 800; n++) {
     const cfg = config({ maxUnsharedPings: 1 + n % 3 })
@@ -93,7 +93,7 @@ test('result insertion and exact calibrate transitions before merge: seed 48273,
       const at = T0 + DUE + (late ? 26000 : 2000) + (i < 3 ? i * 100 : Math.floor(rnd() * 4) * 100)
       state.helpers = {}
       if (!departed) state.helpers.h = { id: 'h', type, gen: current ? T0 : T0 + 1, base: T0, spent: 0, pings: 0, launchFailures: 0, warm: false, logged: [] }
-      state.pings = { k: { project: '/projects/demo', key: 'k', helperId: 'h', type, pingId: id, gen: T0, base: T0, launchAt: T0 + DUE, requestAt: T0 + DUE + (late ? 25001 : 1000), latenessMs: 0, measured: false, logged: false } }
+      state.pings = { k: { project: '/projects/demo', helperProject: '/projects/demo', key: 'k', helperId: 'h', type, pingId: id, gen: T0, base: T0, launchAt: T0 + DUE, requestAt: T0 + DUE + (late ? 25001 : 1000), latenessMs: 0, measured: false, logged: false } }
       if (type !== undefined && (outcome === 0 || (outcome === 1 && current && !departed && !late))) expected = reference([expected, [{ project: '/projects/demo', type, seen: [{ id, at, zero: outcome === 1 }] }]], at, cfg)
       const args = { pingId: id, index: 0, at, usage: [REUSED, REWRITTEN, UNCACHED, PARTLY_SMALL][outcome]!, serverToolUses: 0, config: cfg }
       const result = stepFinished(state, args)

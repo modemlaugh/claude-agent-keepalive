@@ -53,7 +53,7 @@ test('core deliveries and random session joins match result oracle, seed 28, 200
         spent: 0, pings: 0, launchFailures: 0, warm: false, logged: [],
       }
       state.pings.k = {
-        project: '/projects/demo', key: 'k', helperId: 'h', pingId: id, type, gen: T0, base: T0,
+        project: '/projects/demo', helperProject: '/projects/demo', key: 'k', helperId: 'h', pingId: id, type, gen: T0, base: T0,
         launchAt: T0 + DUE, requestAt, latenessMs: 0, measured: false, logged: false,
       }
       state.calibration.unshared = sessions[slot]!

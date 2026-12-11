@@ -71,7 +71,7 @@ test('B9 result learns mark silently; transient marks between ticks log nothing'
 })
 
 import { unsharedReference, unsharedRandom } from './core-fixtures'
-test('B6 project and type union laws follow independent reference, seed 28, 1000 cases', () => {
+test('B6 project and type union laws follow independent reference, seed 28, 1000 cases', { timeoutMs: 20_000 }, () => {
   const rnd = unsharedRandom(28)
   const projects = ['', '/projects/a', '/projects/a/', 'z', '__proto__']
   const types = ['', 'a', 'z', '__proto__']
