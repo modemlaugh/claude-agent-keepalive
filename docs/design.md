@@ -7,7 +7,8 @@ this file disagree, one of them is wrong: fix it, in the same pull request.
 ## Layout
 
 - `agent-keepalive/`: the plugin.
-  - `.claude-plugin/plugin.json`: the manifest (`agent-keepalive`).
+  - `.claude-plugin/plugin.json`: the manifest (`agent-keepalive`), with one
+    `userConfig` field, `agentTypes` (section "Agent types").
   - `hooks/hooks.json`: names the hooks module, `./register.ts`.
   - `hooks/register.ts`: the wiring. Every call to the engine (`$`) is here.
   - `hooks/core/`: the core. Pure functions over plain JSON data: no `$`, no
@@ -44,7 +45,8 @@ this file disagree, one of them is wrong: fix it, in the same pull request.
 
 ## Constants
 
-The core takes them as a `Config` object. The wiring passes `DEFAULT_CONFIG`.
+The core takes them as a `Config` object. The wiring passes `DEFAULT_CONFIG`
+with `agentTypes` set from the option (section "Agent types").
 
 | Name | Value | Meaning |
 |---|---|---|
@@ -63,6 +65,7 @@ The core takes them as a `Config` object. The wiring passes `DEFAULT_CONFIG`.
 | `backoffBaseMs` | 30000 | the first back-off after a failure |
 | `backoffMaxMs` | 600000 | the longest back-off |
 | `maxLaunchFailures` | 2 | launch failures in a row after which a helper is never pinged again |
+| `agentTypes` | `["general-purpose"]` | the agent types whose helpers may be pinged (rule 6) |
 
 ## Eligibility
 
@@ -78,13 +81,41 @@ On each tick, a helper is eligible when all of these hold:
 5. It has no permanent mark: `server-tools` (a ping of it ran a server-side
    tool, which tool hooks cannot refuse) or `unforkable` (its launches failed
    `maxLaunchFailures` times in a row).
+6. Its agent type is in `config.agentTypes`. The type is `AgentView.type`,
+   which the wiring takes from `AgentInfo.type`. A view with no `type` is not
+   held by this rule; the wiring always gives one, since the engine's
+   `AgentInfo.type` is a string.
 
 A helper that is not eligible gets no ping. Rules 1 to 3 are silent: such a
-helper is not waiting in a way the plugin covers. Rules 4 and 5 log one `stop`
-line per generation.
+helper is not waiting in a way the plugin covers. Rules 4 to 6 log one `stop`
+line per generation. The rules are checked in order, and the first that fails
+decides. Rule 6's line has reason `agent-type` and the helper's `agentType`.
 
 An ended helper (`completed`, `failed`, `killed`), or one gone from the list,
 has its state dropped. An `idle` helper keeps its state, but is not eligible.
+
+## Agent types
+
+A ping is a fork of the helper. On Claude Code 2.1.332 a fork's request read
+the helper's cache for a helper of the default agent type,
+`general-purpose`, and read none of it for a helper of an agent type that
+limits its tools (#28): such a ping costs more than the refill it was meant
+to save. So only helpers of the listed agent types are pinged (rule 6).
+
+The list is `general-purpose` and the agent types that the user names in the
+plugin's option `agentTypes`. The option is a `userConfig` field of the
+manifest: type `string`, default `""`, not required, not sensitive, title
+"Agent types to keep warm", description "Agent types to ping besides
+general-purpose, separated by commas. On Claude Code 2.1.332 a ping saved
+nothing for an agent type that limits its tools."
+
+The wiring reads the option from `register(on, options)`. It splits the text
+at commas, trims each name, and drops empty names and repeats; a missing
+value, or one that is not a string, counts as empty. It passes
+`{ ...DEFAULT_CONFIG, agentTypes: ["general-purpose", ...names] }` to every
+core call that takes a `config`. A change of the option in `/config` reloads
+the hooks module with the new options (the engine's behaviour), and the next
+tick uses the new list. A ping in flight goes on as before.
 
 ## Generations
 
@@ -263,9 +294,10 @@ Each line is a `LogRecord`:
 | `pendingTool`, `pendingTimeoutMs`, `pendingBackground` | `ping`, `stop`, `skip` | the helper's tool call in progress (for a `ping` line, when the ping launched): its name, its time limit, its background flag |
 | `pingAfterMs` | `ping`, `calibrate` | the ping time in force; for `calibrate`, the new value |
 | `fromMs` | `calibrate` | the old ping time |
+| `agentType` | `stop` with reason `agent-type` | the helper's agent type |
 
 Reason codes: `cold`, `exhausted`, `suspended`, `server-tools`,
-`unforkable`, `depth` (stops); `no-slot`, `backoff` (skips); `miss`, `delay`
+`unforkable`, `depth`, `agent-type` (stops); `no-slot`, `backoff` (skips); `miss`, `delay`
 (calibrate); `launch-denied`, `launch-error`, `deadline`, `ended-early`
 (failed pings).
 
@@ -347,7 +379,8 @@ Only the first that applies is logged on that tick.
   current generation had a `reused` ping, whose `base + ttlMs` is ahead, and
   whose row's `lastRequest.at` is its current generation or one of its own
   pings' request starts. A row that shows a generation no tick has seen yet
-  is not counted.
+  is not counted. A row whose `type` is not in `config.agentTypes` is not
+  counted (rule 6); a row with no `type` is not held by that.
 - A `ping` line's pending tool is the helper's tool call in progress when
   the ping launched, kept in `PingState.pendingTool`.
 
@@ -486,6 +519,9 @@ Their signatures do not change without a revision of this file. Each function
 returns a new state and leaves its input unchanged.
 
 - `DEFAULT_CONFIG: Config`, `PING_PROMPT: string`.
+- `Config.agentTypes: readonly string[]` and `AgentView.type?: string` (the
+  helper's agent type), for rule 6; `StopReason` gains `agent-type` and
+  `LogRecord` gains `agentType?: string`.
 - `initialState(session, calibration?, config?) -> CoreState`.
 - `tick(state, { now, agents, depthLimit, config }) -> { state, launches, stops, logs }`:
   generations, eligibility, marks, deadlines, the ping time, launches.
