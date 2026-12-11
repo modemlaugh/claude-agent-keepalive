@@ -9,7 +9,7 @@ function ping(type: string | undefined, cal = calibration(), u = REWRITTEN, dela
   return result
 }
 test('an in-time zero-read rewrite counts one', () => {
-  expect(ping('restricted').state.calibration.unshared).toEqual([{ type: 'restricted', misses: 1, at: T0 + DUE + 1000 }])
+  expect(ping('restricted').state.calibration.unshared).toEqual([{ type: 'restricted', misses: 1, at: T0 + DUE + 2000 }])
 })
 test('late misses do not count', () => {
   const cal = calibration({ unshared: [{ type: 'restricted', misses: 1, at: T0 }] })
@@ -20,12 +20,12 @@ test('partial reads do not count', () => {
   expect(ping('restricted', cal, usage({ read: 1, write: 99999, input: 0 })).state.calibration.unshared).toEqual(cal.unshared)
 })
 test('reuse resets the count', () => {
-  expect(ping('restricted', calibration({ unshared: [{ type: 'restricted', misses: 1, at: T0 }] }), REUSED).state.calibration.unshared).toEqual([{ type: 'restricted', misses: 0, at: T0 + DUE + 1000 }])
+  expect(ping('restricted', calibration({ unshared: [{ type: 'restricted', misses: 1, at: T0 }] }), REUSED).state.calibration.unshared).toEqual([{ type: 'restricted', misses: 0, at: T0 + DUE + 2000 }])
 })
 for (const type of ['restricted', '__proto__', 'constructor', 'toString']) {
   test(`threshold marks and logs once for ${type}`, () => {
     const m = ping(type, calibration({ unshared: [{ type, misses: 1, at: T0 }] }))
-    expect(m.state.calibration.unshared).toEqual([{ type, misses: 2, at: T0 + DUE + 1000, markedAt: T0 + DUE + 1000 }])
+    expect(m.state.calibration.unshared).toEqual([{ type, misses: 2, at: T0 + DUE + 2000, markedAt: T0 + DUE + 2000 }])
     expect(lines(m.logs, 'calibrate', 'unshared')).toHaveLength(1)
     expect(lines(m.logs, 'calibrate', 'unshared')[0]?.agentType).toBe(type)
     const row = { ...helper('b', T0), type }

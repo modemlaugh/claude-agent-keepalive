@@ -317,6 +317,7 @@ export async function session($: Engine, on: On, options: Options = {}): Promise
       agent.lastRequest = { at: w.clock.now(), model: OPUS, cacheTtl: '5m' }
     }
     if (options.stepMs !== undefined) await w.clock.sleep(options.stepMs)
+    if (e.agentId !== undefined) await w.gates.get(e.agentId)
     const usage = e.agentId !== undefined && w.usage.has(e.agentId) ? (w.usage.get(e.agentId) ?? null) : REUSED
     const result: TurnStepResult = { turnId: e.turnId, index: e.index, answer: '', toolUses: [BASH_USE], stopReason: 'tool_use', usage }
     return result

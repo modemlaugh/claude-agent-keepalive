@@ -14,7 +14,7 @@ test('store merges counts and marks by type beside the earlier ping time', async
   const w = await session($, on, { storedCalibration: { pingAfterMs: 270000, delays: [], lateness: [], unshared: [{ type: 'same', misses: 1, at: 1000000, markedAt: 999000 }] } })
   w.store.set('calibration', { pingAfterMs: 250000, delays: [], lateness: [], unshared: [{ type: 'same', misses: 3, at: 1000000, markedAt: 1000000 }, { type: 'other', misses: 1, at: 1000000 }] })
   await at(w, 15000)
-  expect(w.storeSets.at(-1)?.value).toMatchObject({ pingAfterMs: 250000, unshared: [{ type: 'same', misses: 3, at: 1000000, markedAt: 1000000 }, { type: 'other', misses: 1, at: 1000000 }] })
+  expect(w.storeSets.at(-1)?.value).toMatchObject({ pingAfterMs: 250000, unshared: [{ type: 'other', misses: 1, at: 1000000 }, { type: 'same', misses: 3, at: 1000000, markedAt: 1000000 }] })
 })
 
 test('learned counts and marks persist and a new session starts with them', async ($, on) => {
