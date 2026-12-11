@@ -65,6 +65,7 @@ export const DEFAULT_CONFIG: Config = {
   backoffBaseMs: 30000,
   backoffMaxMs: 600000,
   maxLaunchFailures: 2,
+  agentTypes: Object.freeze(['general-purpose']),
 }
 
 /** The prompt each ping sends. */
@@ -102,6 +103,9 @@ function strip<T extends object>(o: T): T {
   for (const k of Object.keys(rec)) if (rec[k] === undefined) delete rec[k]
   return o
 }
+
+/** rule 6: a row whose type the list does not hold, compared exactly; a row with no type is not held */
+const isHeldByType = (row: AgentView, config: Config): boolean => row.type !== undefined && !config.agentTypes.includes(row.type)
 
 const isActive = (status: AgentStatus): boolean => status === 'running' || status === 'waiting'
 const isEnded = (status: AgentStatus): boolean => status === 'completed' || status === 'failed' || status === 'killed'
@@ -201,6 +205,7 @@ function onceLine(
   reason: StopReason | SkipReason,
   tool: PendingTool | undefined,
   logs: LogRecord[],
+  agentType?: string,
 ): void {
   if (h.logged.includes(reason)) return
   h.logged.push(reason)
@@ -217,6 +222,7 @@ function onceLine(
       reason,
       spent: event === 'stop' ? h.spent : undefined,
       ...pendingFields(tool),
+      agentType,
     }),
   )
 }
@@ -419,7 +425,7 @@ export function tick(state: CoreState, input: TickInput): TickOutput {
     if (h === undefined) continue
     for (const at of listed) remember(h, at)
 
-    // rules 1 to 3 are silent; rules 4 and 5 log a stop line
+    // rules 1 to 3 are silent; rules 4 to 6 log a stop line. in order: the first that fails decides
     if (!isActive(row.status) || request?.cacheTtl !== '5m') continue
     if (depthOf(id, rows) >= depthLimit) {
       onceLine(s, h, now, 'stop', 'depth', row.pendingTool, helperLogs)
@@ -427,6 +433,10 @@ export function tick(state: CoreState, input: TickInput): TickOutput {
     }
     if (h.permanent !== undefined) {
       onceLine(s, h, now, 'stop', h.permanent, row.pendingTool, helperLogs)
+      continue
+    }
+    if (isHeldByType(row, config)) {
+      onceLine(s, h, now, 'stop', 'agent-type', row.pendingTool, helperLogs, row.type)
       continue
     }
 
@@ -633,7 +643,7 @@ export function warmCount(state: CoreState, input: { now: number; agents: readon
   const pingStarts = pingRowStarts(agents)
   let n = 0
   for (const row of rowsById(agents).values()) {
-    if (row.own || !isActive(row.status) || requestOf(row) === undefined) continue
+    if (row.own || !isActive(row.status) || requestOf(row) === undefined || isHeldByType(row, config)) continue
     const h = own(state.helpers, row.id)
     if (h === undefined || !h.warm || !(now < h.base + config.ttlMs)) continue
     const at = requestOf(row)!.at

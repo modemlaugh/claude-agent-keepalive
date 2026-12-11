@@ -6,5 +6,15 @@
     "name": "Forrest Harding"
   },
   "license": "MIT",
-  "types": "./types/index.d.ts"
+  "types": "./types/index.d.ts",
+  "userConfig": {
+    "agentTypes": {
+      "type": "string",
+      "title": "Agent types to keep warm",
+      "description": "Agent types to ping besides general-purpose, separated by commas. On Claude Code 2.1.332 a ping saved nothing for an agent type that limits its tools.",
+      "default": "",
+      "required": false,
+      "sensitive": false
+    }
+  }
 }

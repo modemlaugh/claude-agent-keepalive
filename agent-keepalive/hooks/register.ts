@@ -14,6 +14,7 @@ import type {
   EngineInterface,
   Hook,
   MatchedHook,
+  PluginOptions,
   PluginState,
   Register,
   StateSetResult,
@@ -33,11 +34,15 @@ import {
   tick,
   warmCount,
 } from './core'
-import type { AgentView, Calibration, CoreState, Launch, LogRecord, PendingTool, PingState, Usage } from './core'
+import type { AgentView, Calibration, Config, CoreState, Launch, LogRecord, PendingTool, PingState, Usage } from './core'
 
 // -- names and limits --
 
-const CONFIG = DEFAULT_CONFIG
+// the agent types besides general-purpose whose helpers may be pinged: the
+// plugin's option (a userConfig field of the manifest).
+const AGENT_TYPES_OPTION = 'agentTypes'
+// the default agent type, always pinged.
+const DEFAULT_AGENT_TYPE = 'general-purpose'
 // the core's whole state, in the session's state.
 const CORE = { plugin: 'agent-keepalive', key: 'core' } as const
 // the events held for pings the core cannot name yet, the events an old copy
@@ -77,6 +82,10 @@ type Handed = { agentId: string; event: PingEvent } | { launch: HeldLaunch }
 
 // -- the module's state. a reload starts it over; $.state and $.store stay --
 
+// the config every core call takes: DEFAULT_CONFIG with agentTypes from the
+// options this copy was loaded with (register). a change of the option reloads
+// the module, and with it this.
+let config: Config = DEFAULT_CONFIG
 // the core's state; null until the session starts.
 let core: CoreState | null = null
 // this plugin's name, as an agent row's spawnedBy and next.origin carry it.
@@ -180,7 +189,7 @@ async function startSession($: EngineInterface) {
   // handed over.
   const logs = deliverHanded()
   pruneHeld()
-  tickTimer = $.clock.every(CONFIG.tickMs, () => void onTick($))
+  tickTimer = $.clock.every(config.tickMs, () => void onTick($))
   await commit($, logs)
   if (logFolder !== null) void removeOldLogs($, logFolder)
 }
@@ -196,7 +205,7 @@ async function claimState($: EngineInterface, session: string, calibration: Cali
     // with the stored calibration.
     const value = read.value
     const resumed = isResumable(value, session) ? value : null
-    const state = resumed ?? initialState(session, calibration, CONFIG)
+    const state = resumed ?? initialState(session, calibration, config)
     core = state
     const kept = resumed === null ? null : parseHeld(readHeld.value, session)
     setHeld(kept ?? emptyHeld(session))
@@ -371,7 +380,7 @@ async function runTick($: EngineInterface) {
   // the spawns' answers an old copy handed over, and the held events of each
   // id the core knows, in order, before the tick checks the deadlines.
   const handed = deliverHanded(true)
-  const out = tick(core, { now, agents, depthLimit: limits.depth, config: CONFIG })
+  const out = tick(core, { now, agents, depthLimit: limits.depth, config })
   core = out.state
   // the pings the tick mapped from the list: their held events, in order.
   const logs = [...handed, ...out.logs, ...deliverMapped(true)]
@@ -394,6 +403,8 @@ function viewOf(info: AgentInfo): AgentView {
     kind: info.kind,
     own: info.spawnedBy === pluginName || knownPings.has(info.id),
   }
+  // the agent type, for rule 6: the engine gives it as a string
+  if (typeof info.type === 'string') view.type = info.type
   if (info.parentId !== undefined) view.parentId = info.parentId
   if (info.model !== undefined) view.model = info.model
   if (Number.isFinite(info.startTime)) view.startTime = info.startTime
@@ -460,8 +471,8 @@ function applyLaunch(answered: HeldLaunch): LogRecord[] {
   const { key, at } = answered
   const r =
     answered.agentId !== undefined
-      ? launched(core, { key, pingId: answered.agentId, at, config: CONFIG })
-      : launchFailed(core, { key, reason: answered.reason ?? 'launch-error', at, config: CONFIG })
+      ? launched(core, { key, pingId: answered.agentId, at, config })
+      : launchFailed(core, { key, reason: answered.reason ?? 'launch-error', at, config })
   core = r.state
   return [...r.logs]
 }
@@ -550,12 +561,12 @@ function deliver(agentId: string, event: PingEvent): Delivered {
       at: event.at,
       usage: event.usage,
       serverToolUses: event.serverToolUses,
-      config: CONFIG,
+      config,
     })
     core = r.state
     return { answer: 'pass', logs: r.logs }
   }
-  const r = pingEnded(core, { pingId: agentId, status: event.status, at: event.at, config: CONFIG })
+  const r = pingEnded(core, { pingId: agentId, status: event.status, at: event.at, config })
   core = r.state
   return { answer: 'pass', logs: r.logs }
 }
@@ -741,7 +752,7 @@ const reported: Hook<'agent.report'> = async ($, e, next) => {
 
 const statusDrawn: MatchedHook<'ui.render', { component: 'StatusLine' }> = async ($, e, next) => {
   const now = await $.clock.now()
-  const n = core === null ? 0 : warmCount(core, { now, agents: lastAgents, config: CONFIG })
+  const n = core === null ? 0 : warmCount(core, { now, agents: lastAgents, config })
   if (n <= 0) return next(e)
   return next({ ...e, props: { ...e.props, text: `${e.props.text ?? ''} ☀️${n}` } })
 }
@@ -1017,9 +1028,29 @@ async function appendLines($: EngineInterface, path: string, lines: readonly str
   }
 }
 
+// -- the options --
+
+// the config every core call takes, from the plugin's options: the option
+// agentTypes split at commas, each name trimmed, empty names and repeats
+// dropped, after general-purpose. a missing value, or one that is not a
+// string, names none; so do no options at all.
+export function configOf(options: PluginOptions): Config {
+  const given = typeof options === 'object' && options !== null
+  const value: unknown = given && Object.prototype.hasOwnProperty.call(options, AGENT_TYPES_OPTION) ? options[AGENT_TYPES_OPTION] : undefined
+  const names: string[] = []
+  if (typeof value === 'string') {
+    for (const piece of value.split(',')) {
+      const name = piece.trim()
+      if (name !== '' && !names.includes(name)) names.push(name)
+    }
+  }
+  return { ...DEFAULT_CONFIG, agentTypes: [DEFAULT_AGENT_TYPE, ...names] }
+}
+
 // -- the hooks --
 
-export const register: Register = on => {
+export const register: Register = (on, options) => {
+  config = configOf(options)
   on('session.start', sessionStarted)
   on('session.end', sessionEnded)
   on('turn.step', stepped)

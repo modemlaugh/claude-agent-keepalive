@@ -34,6 +34,8 @@ export type AgentView = {
   pendingTool?: PendingTool
   /** when the agent started, epoch milliseconds (the engine's `AgentInfo.startTime`) */
   startTime?: number
+  /** the agent type it was spawned as (the engine's `AgentInfo.type`), for rule 6 */
+  type?: string
 }
 
 /** One model response's token counts (the engine's `TurnUsage`). */
@@ -49,7 +51,7 @@ export type Usage = {
 
 export type Outcome = 'reused' | 'partly' | 'rewritten' | 'uncached' | 'unknown' | 'failed'
 
-export type StopReason = 'cold' | 'exhausted' | 'suspended' | 'server-tools' | 'unforkable' | 'depth'
+export type StopReason = 'cold' | 'exhausted' | 'suspended' | 'server-tools' | 'unforkable' | 'depth' | 'agent-type'
 export type SkipReason = 'no-slot' | 'backoff'
 export type CalibrateReason = 'miss' | 'delay'
 export type FailReason = 'launch-denied' | 'launch-error' | 'deadline' | 'ended-early'
@@ -70,6 +72,8 @@ export type Config = {
   backoffBaseMs: number
   backoffMaxMs: number
   maxLaunchFailures: number
+  /** the agent types whose helpers may be pinged (rule 6) */
+  agentTypes: readonly string[]
 }
 
 /** What calibration keeps, in the session's state and across sessions. */
@@ -189,6 +193,8 @@ export type LogRecord = {
   pendingBackground?: boolean
   pingAfterMs?: number
   fromMs?: number
+  /** the helper's agent type, on a stop line with reason `agent-type` */
+  agentType?: string
 }
 
 export type TickInput = { now: number; agents: readonly AgentView[]; depthLimit: number; config: Config }
