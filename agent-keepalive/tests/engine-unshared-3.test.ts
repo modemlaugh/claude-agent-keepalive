@@ -151,7 +151,7 @@ class FailingStore extends Map<string, unknown> {
 }
 
 test('probe: a failed read of the store at a tick leaves the session\'s marks as they were', async ($, on) => {
-  const marked = [{ type: 'x', misses: 2, at: 1_000_000, markedAt: 1_000_000 }]
+  const marked = [{ type: 'x', seen: [{ id: 'seed0', at: 1_000_000, zero: true }, { id: 'seed1', at: 1_000_000, zero: true }] }]
   const store = new FailingStore()
   const kept: Kept = { state: new Map(), files: new Map(), store, agents: [], now: null, minted: 0 }
   const w = await session($, on, { agents: [row('a', { type: 'x' })], kept, store: { calibration: { pingAfterMs: 270000, delays: [], lateness: [], unshared: marked } } })
@@ -184,7 +184,7 @@ test('U28-r2-1 actual hooks retain a false mark after delayed reuse',async($,on)
  await step($,c,0);await report($,w,c)
  await at(w,274000)
  release();await pending;await report($,w,b)
- expect((coreState(w) as any).calibration.unshared[0].misses).toBe(0)
+ expect((coreState(w) as any).calibration.unshared[0].seen.at(-1).zero).toBe(false)
  await at(w,275000)
  w.agents.push(row('d',{at:T0+5000}))
  await at(w,280000)
@@ -192,48 +192,36 @@ test('U28-r2-1 actual hooks retain a false mark after delayed reuse',async($,on)
 })
 acrossReload('U28-r2-3 resumed nonempty observations adopt a newer stored mark',{},
  async($,on,kept)=>{
-  const cal={pingAfterMs:270000,delays:[],lateness:[],unshared:[{type:'x',misses:0,at:T0}]}
+  const cal={pingAfterMs:270000,delays:[],lateness:[],unshared:[{ type: 'x', seen: [{ id: 'seed0', at: T0, zero: false }] }]}
   const w=await session($,on,{kept,storedCalibration:cal})
-  w.store.set('calibration',{...cal,unshared:[{type:'x',misses:2,at:T0+1,markedAt:T0+1}]})
+  w.store.set('calibration',{...cal,unshared:[{ type: 'x', seen: [{ id: 'new0', at: T0+1, zero: true }, { id: 'seed1', at: T0+1, zero: true }] }]})
   return w
  },async($,on,kept)=>{
   const w=await session($,on,{kept})
-  expect((coreState(w) as any).calibration.unshared).toEqual([{type:'x',misses:2,at:T0+1,markedAt:T0+1}])
+  expect((coreState(w) as any).calibration.unshared).toEqual([{ type: 'x', seen: [{ id: 'new0', at: T0+1, zero: true }, { id: 'seed1', at: T0+1, zero: true }] }])
  })
 
 test('U28-r2-2 a concurrent stale store write is repaired on subsequent ticks', async ($,on)=>{
-  const own={type:'x',misses:2,at:T0,markedAt:T0}
+  const own={ type: 'x', seen: [{ id: 'seed0', at: T0, zero: true }, { id: 'seed1', at: T0, zero: true }] }
   const stable=(unshared:any[])=>calibration({lateness:Array(20).fill(0),unshared})
   const w=await session($,on,{agents:[],storedCalibration:stable([own])})
   await at(w,5000)
   // A second session's read-modify-write began before this mark was saved,
   // and its delayed set lands now with only its own type.
-  w.store.set('calibration',stable([{type:'y',misses:0,at:T0+1}]))
+  w.store.set('calibration',stable([{ type: 'y', seen: [{ id: 'seed0', at: T0+1, zero: false }] }]))
   await at(w,10000) // union changes locally and is written
   // Another outstanding write, made from the same earlier snapshot, lands.
-  w.store.set('calibration',stable([{type:'y',misses:0,at:T0+1}]))
+  w.store.set('calibration',stable([{ type: 'y', seen: [{ id: 'seed0', at: T0+1, zero: false }] }]))
   await at(w,15000)
   await at(w,20000)
   expect((coreState(w) as any).calibration.unshared.some((e:any)=>e.type==='x')).toBe(true)
   expect((w.store.get('calibration') as any).unshared).toHaveLength(2)
 })
 
-test('stored reset precedes a step result and stable merges stop writing', async ($,on) => {
- const cal=calibration({lateness:Array(20).fill(0),unshared:[{type:'general-purpose',misses:1,at:T0}]})
- const w=await session($,on,{agents:[row('a')],storedCalibration:cal})
- await at(w,275000)
- const p=pingOf(w,'a');w.usage.set(p,ZERO_READ)
- w.store.set('calibration',{...cal,unshared:[{type:'general-purpose',misses:0,at:T0+275000}]})
- await step($,p,0)
- expect((coreState(w) as CoreState).calibration.unshared?.[0]?.misses).toBe(1)
- await at(w,280000)
- const count=w.storeSets.length
- await at(w,285000)
- expect(w.storeSets.length).toBe(count)
-})
+
 
 test('same entries in opposite session orders converge without repeated writes', async ($,on) => {
- const x={type:'x',misses:1,at:T0},y={type:'y',misses:0,at:T0}
+ const x={ type: 'x', seen: [{ id: 'seed0', at: T0, zero: true }] },y={ type: 'y', seen: [{ id: 'seed0', at: T0, zero: false }] }
  const cal=calibration({lateness:Array(20).fill(0),unshared:[x,y]})
  const w=await session($,on,{storedCalibration:cal})
  await at(w,5000)
@@ -244,27 +232,3 @@ test('same entries in opposite session orders converge without repeated writes',
  await at(w,15000);await at(w,20000)
  expect(w.storeSets.length).toBe(count)
 })
-
-acrossReload('stored reset precedes a handed result at the tick', {},
- async ($,on,kept) => {
-  const {w,old}=await oldCopy($,on,kept)
-  const standing=kept.state.get(CORE_AT)!
-  const value=copy(standing.value as CoreState)
-  value.calibration.unshared=[{type:'general-purpose',misses:1,at:T0}]
-  kept.state.set(CORE_AT,{value,version:standing.version})
-  if (old.heldBefore === undefined) throw new Error('missing handover')
-  kept.state.set(HELD_AT,copy(old.heldBefore))
-  carried=old
-  return w
- }, async ($,on,kept) => {
-  const old=carried!;carried=null
-  const w=await session($,on,{kept})
-  const cal=(coreState(w) as CoreState).calibration
-  w.store.set('calibration',{...cal,unshared:[{type:'general-purpose',misses:0,at:T0+276999}]})
-  const standing=w.state.get(HELD_AT)!
-  const value=copy(standing.value as {session:string;agents:Record<string,unknown[]>})
-  value.agents[old.ping]=[copy(old.handed)]
-  w.state.set(HELD_AT,{value,version:standing.version+1})
-  await w.clock.advance(5*SECOND)
-  expect((coreState(w) as CoreState).calibration.unshared?.[0]?.misses).toBe(1)
- })

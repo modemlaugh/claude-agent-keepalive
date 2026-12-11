@@ -21,10 +21,10 @@ test('U28c-1a: after zero-read then reused in one session, the store keeps the c
   await runPing($, w, pingOf(w, 'b')) // reused: count back to 0
   await at(w, 290 * SECOND)
   const own = (coreState(w) as CoreState).calibration.unshared
-  expect(own).toEqual([{ type: 'general-purpose', misses: 0, at: expect.any(Number) }])
+  expect(own).toEqual([{ type: 'general-purpose', seen: [{ id: pingOf(w, 'a'), at: expect.any(Number), zero: true }, { id: pingOf(w, 'b'), at: expect.any(Number), zero: false }] }])
   // the design: "a `reused` ping of the type sets the type's count back to 0 ... The counts and marks
   // are kept in the calibration, so they last across sessions."
-  expect(stored(w), `own: ${JSON.stringify(own)}; stored: ${JSON.stringify(stored(w))}`).toEqual([{ type: 'general-purpose', misses: 0, at: expect.any(Number) }])
+  expect(stored(w), `own: ${JSON.stringify(own)}; stored: ${JSON.stringify(stored(w))}`).toEqual([{ type: 'general-purpose', seen: [{ id: pingOf(w, 'a'), at: expect.any(Number), zero: true }, { id: pingOf(w, 'b'), at: expect.any(Number), zero: false }] }])
 })
 
 acrossReload(
@@ -63,7 +63,7 @@ acrossReload(
   },
 )
 
-for (const unshared of [{}, [{ type: 5, misses: 2, at: T0, markedAt: T0 }]]) test('malformed store at start is sanitized', async ($, on) => {
+for (const unshared of [{}, [{ type: 5, seen: [{ id: 'seed0', at: T0, zero: true }, { id: 'seed1', at: T0, zero: true }] }]]) test('malformed store at start is sanitized', async ($, on) => {
  const w = await session($, on, { agents: [row('a')], storedCalibration: { pingAfterMs: 270000, delays: [], lateness: [], unshared: unshared as never } })
  await at(w, 275000)
  expect(spawnsOf(w, 'a')).toHaveLength(1)
@@ -74,11 +74,11 @@ for (const unshared of [{}, [{ type: 5, misses: 2, at: T0, markedAt: T0 }]]) tes
 })
 test('next tick adopts another session mark then reset', async ($, on) => {
  const w = await session($, on, { agents: [row('a', { type: 'x' })] })
- const cal = { pingAfterMs: 270000, delays: [], lateness: [], unshared: [{ type: 'x', misses: 2, at: T0, markedAt: T0 }] }
+ const cal = { pingAfterMs: 270000, delays: [], lateness: [], unshared: [{ type: 'x', seen: [{ id: 'seed0', at: T0, zero: true }, { id: 'seed1', at: T0, zero: true }] }] }
  w.store.set('calibration', cal)
  await at(w, 275000)
  expect(spawnsOf(w, 'a')).toHaveLength(0)
- w.store.set('calibration', { ...cal, unshared: [{ type: 'x', misses: 0, at: T0 + 275001 }] })
+ w.store.set('calibration', { ...cal, unshared: [{ type: 'x', seen: [{ id: 'reset', at: T0 + 275001, zero: false }] }] })
  await at(w, 280000)
  expect(spawnsOf(w, 'a')).toHaveLength(1)
 })
@@ -86,11 +86,11 @@ test('next tick adopts another session mark then reset', async ($, on) => {
 acrossReload('session start merges stored observations into resumed calibration', {},
   async ($, on, kept) => {
     const w = await session($, on, { kept })
-    w.store.set('calibration', { pingAfterMs: 270000, delays: [], lateness: [], unshared: [{ type: 'x', misses: 2, at: T0, markedAt: T0 }] })
+    w.store.set('calibration', { pingAfterMs: 270000, delays: [], lateness: [], unshared: [{ type: 'x', seen: [{ id: 'seed0', at: T0, zero: true }, { id: 'seed1', at: T0, zero: true }] }] })
     return w
   },
   async ($, on, kept) => {
     const w = await session($, on, { kept })
-    expect((coreState(w) as CoreState).calibration.unshared).toEqual([{ type: 'x', misses: 2, at: T0, markedAt: T0 }])
+    expect((coreState(w) as CoreState).calibration.unshared).toEqual([{ type: 'x', seen: [{ id: 'seed0', at: T0, zero: true }, { id: 'seed1', at: T0, zero: true }] }])
   },
 )
