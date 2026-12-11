@@ -25,6 +25,7 @@ import {
   DEFAULT_CONFIG,
   PING_PROMPT,
   initialState,
+  mergeUnshared,
   launchFailed,
   launched,
   pingEnded,
@@ -160,7 +161,8 @@ async function startSession($: EngineInterface) {
   logFolder = data === undefined || data === '' ? null : `${data}/logs`
   logPath = logFolder === null ? null : `${logFolder}/${session}.jsonl`
   const stored = await $.store.get(CALIBRATION_KEY).catch(() => undefined)
-  const calibration = isCalibration(stored) ? stored : undefined
+  const calibration = isCalibration(stored) ? { ...stored } : undefined
+  if (calibration?.unshared !== undefined) calibration.unshared = mergeUnshared(undefined, calibration.unshared, { now: await $.clock.now(), config: CONFIG })
   savedCalibration = calibration === undefined ? null : JSON.stringify(calibration)
   waiting.clear()
   passed.clear()
@@ -171,6 +173,9 @@ async function startSession($: EngineInterface) {
   await claimState($, session, calibration)
   // another copy holds the session's state: this one sits the session out.
   if (core === null || isReplaced) return
+  if (core.calibration.unshared !== undefined || calibration?.unshared !== undefined) {
+    core.calibration.unshared = mergeUnshared(core.calibration.unshared, calibration?.unshared, { now: await $.clock.now(), config: CONFIG })
+  }
   for (const ping of Object.values(core.pings)) if (ping.pingId !== undefined) knownPings.add(ping.pingId)
   for (const id of held.keys()) knownPings.add(id)
   for (const answered of heldLaunches) if (answered.agentId !== undefined) knownPings.add(answered.agentId)
@@ -364,6 +369,8 @@ async function runTick($: EngineInterface) {
   await pullHeld($)
   const list = await $.agent.list()
   const limits = await $.agent.limits()
+  // read with the tick's other reads: no await from here to the core's tick.
+  const stored = await $.store.get(CALIBRATION_KEY).catch(() => undefined)
   if (core === null || isReplaced) return
   for (const info of list) if (info.spawnedBy === pluginName) knownPings.add(info.id)
   const agents = list.map(viewOf)
@@ -371,6 +378,9 @@ async function runTick($: EngineInterface) {
   // the spawns' answers an old copy handed over, and the held events of each
   // id the core knows, in order, before the tick checks the deadlines.
   const handed = deliverHanded(true)
+  if (isCalibration(stored) && (core.calibration.unshared !== undefined || stored.unshared !== undefined)) {
+    core.calibration.unshared = mergeUnshared(core.calibration.unshared, stored.unshared, { now, config: CONFIG })
+  }
   const out = tick(core, { now, agents, depthLimit: limits.depth, config: CONFIG })
   core = out.state
   // the pings the tick mapped from the list: their held events, in order.
@@ -990,18 +1000,7 @@ async function writeCalibration($: EngineInterface) {
   const value = { ...own }
   if (isCalibration(stored)) {
     value.pingAfterMs = Math.min(own.pingAfterMs, stored.pingAfterMs)
-    const entries = new Map((own.unshared ?? []).map(entry => [entry.type, { ...entry }]))
-    const now = await $.clock.now()
-    for (const entry of stored.unshared ?? []) {
-      if (entry.markedAt !== undefined && now - entry.markedAt > CONFIG.unsharedForgetMs) continue
-      const held = entries.get(entry.type)
-      if (held === undefined) entries.set(entry.type, { ...entry })
-      else {
-        held.misses = Math.max(held.misses, entry.misses)
-        if (entry.markedAt !== undefined) held.markedAt = Math.max(held.markedAt ?? entry.markedAt, entry.markedAt)
-      }
-    }
-    if (own.unshared !== undefined || stored.unshared !== undefined) value.unshared = [...entries.values()]
+    if (own.unshared !== undefined || stored.unshared !== undefined) value.unshared = mergeUnshared(own.unshared, stored.unshared, { now: await $.clock.now(), config: CONFIG })
   }
   await $.store.set(CALIBRATION_KEY, value)
   savedCalibration = text

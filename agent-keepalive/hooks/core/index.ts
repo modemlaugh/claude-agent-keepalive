@@ -16,6 +16,7 @@ import type {
   FailReason,
   Config,
   Calibration,
+  UnsharedEntry,
   HelperState,
   PingState,
   CoreState,
@@ -39,6 +40,7 @@ export type {
   FailReason,
   Config,
   Calibration,
+  UnsharedEntry,
   HelperState,
   PingState,
   CoreState,
@@ -296,6 +298,26 @@ const prefixOf = (usage: Usage): number => usage.cache_read_input_tokens + usage
 // ---------------------------------------------------------------------------
 // the state
 
+/** Merge fresh, valid observations without letting an older count undo a reset. */
+export function mergeUnshared(own: readonly UnsharedEntry[] | undefined, other: readonly UnsharedEntry[] | undefined, { now, config }: { now: number; config: Config }): UnsharedEntry[] {
+  const entries = new Map<string, UnsharedEntry>()
+  for (const list of [own, other]) {
+    if (!Array.isArray(list)) continue
+    for (const entry of list) {
+      if (entry === null || typeof entry !== 'object' || typeof entry.type !== 'string' ||
+        !Number.isInteger(entry.misses) || entry.misses < 0 || !Number.isFinite(entry.at) ||
+        (entry.markedAt !== undefined && !Number.isFinite(entry.markedAt)) || now - entry.at > config.unsharedForgetMs) continue
+      const held = entries.get(entry.type)
+      if (held === undefined || entry.at > held.at) entries.set(entry.type, { ...entry })
+      else if (entry.at === held.at) {
+        held.misses = Math.max(held.misses, entry.misses)
+        if (entry.markedAt !== undefined) held.markedAt = Math.max(held.markedAt ?? entry.markedAt, entry.markedAt)
+      }
+    }
+  }
+  return [...entries.values()]
+}
+
 export function initialState(session: string, calibration?: Calibration, config: Config = DEFAULT_CONFIG): CoreState {
   return {
     v: 1,
@@ -366,9 +388,7 @@ export function tick(state: CoreState, input: TickInput): TickOutput {
   }
   s.lastTickAt = now
   if (s.calibration.unshared !== undefined) {
-    s.calibration.unshared = s.calibration.unshared.filter(
-      entry => entry.markedAt === undefined || now - entry.markedAt <= config.unsharedForgetMs,
-    )
+    s.calibration.unshared = mergeUnshared(s.calibration.unshared, undefined, { now, config })
   }
 
   // a ping with no id yet takes the id of an own row of its helper that no ping holds and that
@@ -587,15 +607,18 @@ export function stepFinished(
       const entries = s.calibration.unshared ??= []
       let entry = entries.find(one => one.type === helper.type)
       if (entry === undefined) {
-        entry = { type: helper.type, misses: 0 }
+        entry = { type: helper.type, misses: 0, at: requestAt }
         entries.push(entry)
       }
-      if (outcome === 'reused') entry.misses = 0
-      else {
+      entry.at = requestAt
+      if (outcome === 'reused') {
+        entry.misses = 0
+        delete entry.markedAt
+      } else {
         entry.misses++
         if (entry.misses >= config.maxUnsharedPings && entry.markedAt === undefined) {
-          entry.markedAt = at
-          calibrateLogs.push({ v: 1, at, event: 'calibrate', session: s.session, reason: 'unshared', agentType: helper.type })
+          entry.markedAt = requestAt
+          calibrateLogs.push({ v: 1, at, event: 'calibrate', session: s.session, reason: 'unshared', agentType: helper.type, pingAfterMs: s.calibration.pingAfterMs, fromMs: s.calibration.pingAfterMs })
         }
       }
     }

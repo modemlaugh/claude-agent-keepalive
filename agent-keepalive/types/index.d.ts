@@ -76,8 +76,10 @@ export type Config = {
 }
 
 /** What calibration keeps, in the session's state and across sessions. */
+export type UnsharedEntry = { type: string; misses: number; at: number; markedAt?: number }
+
 export type Calibration = {
-  unshared?: { type: string; misses: number; markedAt?: number }[]
+  unshared?: UnsharedEntry[]
   pingAfterMs: number
   /** recent launch delays in ms, oldest first, at most `samples` */
   delays: number[]
