@@ -3,7 +3,7 @@ import { at, row, session, coreState, runPing, pingOf, endSession, T0 } from './
 import type { CoreState } from '../types'
 
 test('stored marks survive session start and row types prevent launches', async ($, on) => {
-  const unshared = [{ type: 'restricted', misses: 2, markedAt: 1000000 }]
+  const unshared = [{ type: 'restricted', misses: 2, at: 1000000, markedAt: 1000000 }]
   const w = await session($, on, { agents: [row('a', { type: 'restricted' })], storedCalibration: { pingAfterMs: 270000, delays: [], lateness: [], unshared } })
   await at(w, 275000)
   expect(w.spawns).toEqual([])
@@ -11,10 +11,10 @@ test('stored marks survive session start and row types prevent launches', async 
   expect(w.storeSets.at(-1)?.value).toMatchObject({ unshared })
 })
 test('store merges counts and marks by type beside the earlier ping time', async ($, on) => {
-  const w = await session($, on, { storedCalibration: { pingAfterMs: 270000, delays: [], lateness: [], unshared: [{ type: 'same', misses: 1, markedAt: 999000 }] } })
-  w.store.set('calibration', { pingAfterMs: 250000, delays: [], lateness: [], unshared: [{ type: 'same', misses: 3, markedAt: 1000000 }, { type: 'other', misses: 1 }] })
+  const w = await session($, on, { storedCalibration: { pingAfterMs: 270000, delays: [], lateness: [], unshared: [{ type: 'same', misses: 1, at: 1000000, markedAt: 999000 }] } })
+  w.store.set('calibration', { pingAfterMs: 250000, delays: [], lateness: [], unshared: [{ type: 'same', misses: 3, at: 1000000, markedAt: 1000000 }, { type: 'other', misses: 1, at: 1000000 }] })
   await at(w, 15000)
-  expect(w.storeSets.at(-1)?.value).toMatchObject({ pingAfterMs: 250000, unshared: [{ type: 'same', misses: 3, markedAt: 1000000 }, { type: 'other', misses: 1 }] })
+  expect(w.storeSets.at(-1)?.value).toMatchObject({ pingAfterMs: 250000, unshared: [{ type: 'same', misses: 3, at: 1000000, markedAt: 1000000 }, { type: 'other', misses: 1, at: 1000000 }] })
 })
 
 test('learned counts and marks persist and a new session starts with them', async ($, on) => {
