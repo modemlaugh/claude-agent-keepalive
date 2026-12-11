@@ -64,7 +64,7 @@ The core takes them as a `Config` object. The wiring passes `DEFAULT_CONFIG`.
 | `backoffMaxMs` | 600000 | the longest back-off |
 | `maxLaunchFailures` | 2 | launch failures in a row after which a helper is never pinged again |
 | `maxUnsharedPings` | 2 | pings in a row of one agent type that read none of the cache in time, after which that type gets no pings |
-| `unsharedForgetMs` | 2592000000 | how long an agent type stays marked unshared (30 days) |
+| `unsharedForgetMs` | 2592000000 | how long an agent type's unshared entry, its mark included, is kept after its latest change (30 days) |
 
 ## Eligibility
 
@@ -160,17 +160,31 @@ later, and never below `pingAfterMinMs`. It is stored across sessions.
   `pingAfterMs = max(pingAfterMs - missStepMs, pingAfterMinMs)` and log a
   `calibrate` line with reason `miss`.
 - **Unshared agent types.** A fork of a helper whose agent type restricts its
-  tools shares none of the helper's cache: the engine gives the fork another
-  tool list, so its request matches nothing. A ping of the current
-  generation whose helper's agent type is known, whose outcome is
-  `rewritten` but not a confirmed miss, and whose usage reads nothing
-  (`R == 0`), counts one unshared ping for that type; a `reused` ping of the
-  type sets the type's count back to 0. When a type's count reaches
-  `maxUnsharedPings`, the type is marked, with the time, and a `calibrate`
-  line with reason `unshared` names the type (`agentType`). A mark older than
-  `unsharedForgetMs` is dropped, with its count, at the next tick: the type is
-  counted afresh. The counts and marks are kept in the calibration, so they
-  last across sessions.
+  tools shares none of the helper's cache: on Claude Code 2.1.332 the fork's
+  request reads none of it (seen in the live pilot; the request is larger
+  than the helper's prefix, and the cause is not known). Each agent type
+  that a ping has judged has one entry: its count, `at` (the time of the
+  entry's latest change) and, while it is marked, `markedAt`.
+  - A ping of the current generation whose helper's agent type is known,
+    whose outcome is `rewritten` but not a confirmed miss, and whose usage
+    reads nothing (`R == 0`), counts one unshared ping for that type, and
+    sets `at` to its first step's time.
+  - A `reused` ping of the type sets the count back to 0, drops the mark if
+    there is one, and sets `at` to its first step's time.
+  - When the count reaches `maxUnsharedPings` and the type is not marked,
+    the type is marked (`markedAt` is that ping's `at`), and a `calibrate`
+    line with reason `unshared` names the type (`agentType`). The ping time
+    does not change, so the line's `pingAfterMs` and `fromMs` are both the
+    ping time in force.
+  - An entry whose `at` is more than `unsharedForgetMs` before the tick's
+    time is dropped at that tick, with its count and mark: the type is
+    counted afresh.
+  - The entries are kept in the calibration, so they last across sessions,
+    and the sessions that share the store merge them (the wiring's
+    calibration line). Of two entries of one type, the one with the later
+    `at` is kept whole: the latest thing learned about a type decides, so a
+    reset is never undone by an older count. At an equal `at`, the larger
+    count and the later mark are kept.
 
 ## A ping's life
 
@@ -496,11 +510,17 @@ Only the first that applies is logged on that tick.
   ping's held events, by time, before any of them is delivered.
 - The stored calibration never moves later. Before each write of the
   calibration, the wiring reads the stored one and writes the session's
-  calibration with the earlier of the two ping times. The unshared counts and
-  marks are merged by agent type: the larger count, and the later mark. The
-  samples written are the session's own. A running session does
-  not adopt another session's ping time: the next session starts from the
-  stored one.
+  calibration with the earlier of the two ping times, and the unshared
+  entries merged by the core's `mergeUnshared`. The samples written are the
+  session's own. A running session does not adopt another session's ping
+  time: the next session starts from the stored one.
+- At each tick, before the core's tick, the wiring reads the stored
+  calibration and merges its unshared entries into the session's own with
+  `mergeUnshared`, so that a mark or a reset that another session learned
+  reaches this session within one tick. A failed read changes nothing. At
+  session start too, the stored unshared entries reach the core only through
+  `mergeUnshared`, so a malformed stored entry or list is dropped, never
+  used.
 
 ## The frozen interface
 
@@ -523,10 +543,19 @@ returns a new state and leaves its input unchanged.
 - `warmCount(state, { now, agents, config }) -> number`: N of the status line.
 - `classify(usage) -> Outcome`, `readPrice(model) -> number`,
   `weightedCost(usage) -> number`: helpers the rules above use.
+- `mergeUnshared(own, other, { now, config }) -> UnsharedEntry[]`: the merge
+  of two lists of unshared entries (Calibration, "Unshared agent types").
+  It drops an entry whose `at` is more than `unsharedForgetMs` before
+  `now`, and a malformed entry (a `type` that is not a string, a `misses`
+  that is not a whole number of 0 or more, an `at` or a `markedAt` that is
+  not a finite number); of two entries of one type it keeps the one with
+  the later `at`, whole, and at an equal `at`, the larger count and the
+  later mark. Either list may be missing; a list that is not an array counts
+  as missing.
 
 The types gain, for unshared agent types (no signature changes):
 `AgentView.type?: string`; `HelperState.type?: string` (the type from the
-helper's row); `Calibration.unshared?: { type: string; misses: number;
-markedAt?: number }[]`; `Config.maxUnsharedPings` and
-`Config.unsharedForgetMs`; `unshared` in `StopReason` and in
-`CalibrateReason`; `LogRecord.agentType?: string`.
+helper's row); `UnsharedEntry = { type: string; misses: number; at: number;
+markedAt?: number }`; `Calibration.unshared?: UnsharedEntry[]`;
+`Config.maxUnsharedPings` and `Config.unsharedForgetMs`; `unshared` in
+`StopReason` and in `CalibrateReason`; `LogRecord.agentType?: string`.
