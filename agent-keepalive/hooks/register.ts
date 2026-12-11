@@ -137,8 +137,8 @@ let isReplaced = false
 // true from a session end that goes on under a new id (/clear, resume) until
 // the wiring takes the new id.
 let isSessionChanging = false
-// Consumed only when the core actually runs its first tick after a resume.
-let resumedTick = false
+// Consumed only when this copy actually runs its first core tick.
+let firstTick = true
 let isWriteToastShown = false
 
 // -- the session's start --
@@ -206,7 +206,6 @@ async function claimState($: EngineInterface, session: string, calibration: Cali
     const resumed = isResumable(value, session) ? value : null
     const state = resumed ?? initialState(session, calibration, CONFIG)
     core = state
-    resumedTick = resumed !== null
     const kept = resumed === null ? null : parseHeld(readHeld.value, session)
     setHeld(kept ?? emptyHeld(session))
     heldBase = kept ?? emptyHeld(session)
@@ -382,8 +381,8 @@ async function runTick($: EngineInterface) {
   // the spawns' answers an old copy handed over, and the held events of each
   // id the core knows, in order, before the tick checks the deadlines.
   const handed = deliverHanded(true)
-  const out = tick(core, { now, agents, depthLimit: limits.depth, config: CONFIG, project, ...(resumedTick ? { resumed: true } : {}) })
-  resumedTick = false
+  const out = tick(core, { now, agents, depthLimit: limits.depth, config: CONFIG, project, ...(firstTick ? { firstTick: true } : {}) })
+  firstTick = false
   core = out.state
   // the pings the tick mapped from the list: their held events, in order.
   const logs = [...handed, ...out.logs, ...deliverMapped(true)]
