@@ -22,11 +22,11 @@ install below works once the first release has moved `stable` there.
 Built and tested on Claude Code 2.1.332. The plugin covers subagents.
 Agent-team teammates are not tested yet.
 
-On Claude Code 2.1.332 a fork shares its helper's cache only when the helper
-has the session's full tool list. For a helper of an agent type that limits
-its tools, the fork's request reads none of the helper's cache, so a ping
-would cost more than it saves. The plugin learns such agent types: after two
-pings of one type in a row read nothing, it stops pinging helpers of that
+In tests on Claude Code 2.1.332, a fork shared its helper's cache when the
+helper had the session's full tool list. For a helper of an agent type that
+limits its tools, the fork's request read none of the helper's cache, so a
+ping would cost more than it saves. The plugin learns such agent types: after
+two pings of one type in a row read nothing, it stops pinging helpers of that
 type, and it tries the type again after 30 days.
 
 ## Install
