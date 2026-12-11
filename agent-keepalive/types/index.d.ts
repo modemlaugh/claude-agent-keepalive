@@ -119,6 +119,8 @@ export type HelperState = {
 
 /** One ping, from its launch until it ends. */
 export type PingState = {
+  /** helper type at launch */
+  type?: string
   /** the core's key for the launch */
   key: string
   /** the agent id, once `launched` reports it */

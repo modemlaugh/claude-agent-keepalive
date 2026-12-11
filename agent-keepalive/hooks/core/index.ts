@@ -315,7 +315,7 @@ export function mergeUnshared(own: readonly UnsharedEntry[] | undefined, other: 
       }
     }
   }
-  return [...entries.values()]
+  return [...entries.values()].sort((a, b) => a.type < b.type ? -1 : a.type > b.type ? 1 : 0)
 }
 
 export function initialState(session: string, calibration?: Calibration, config: Config = DEFAULT_CONFIG): CoreState {
@@ -500,6 +500,7 @@ export function tick(state: CoreState, input: TickInput): TickOutput {
     s.pings[key] = strip<PingState>({
       key,
       helperId: h.id,
+      type: h.type,
       gen: h.gen,
       base: h.base,
       model: h.model,
@@ -602,26 +603,26 @@ export function stepFinished(
   if (helper !== undefined && serverToolUses > 0 && helper.permanent === undefined) helper.permanent = 'server-tools'
 
   const stopLogs: LogRecord[] = []
-  if (helper !== undefined && current) {
-    if (helper.type !== undefined && (outcome === 'reused' || (outcome === 'rewritten' && !miss && usage?.cache_read_input_tokens === 0))) {
-      const entries = s.calibration.unshared ??= []
-      let entry = entries.find(one => one.type === helper.type)
-      if (entry === undefined) {
-        entry = { type: helper.type, misses: 0, at: requestAt }
-        entries.push(entry)
-      }
-      entry.at = requestAt
-      if (outcome === 'reused') {
-        entry.misses = 0
-        delete entry.markedAt
-      } else {
-        entry.misses++
-        if (entry.misses >= config.maxUnsharedPings && entry.markedAt === undefined) {
-          entry.markedAt = requestAt
-          calibrateLogs.push({ v: 1, at, event: 'calibrate', session: s.session, reason: 'unshared', agentType: helper.type, pingAfterMs: s.calibration.pingAfterMs, fromMs: s.calibration.pingAfterMs })
-        }
+  if (ping.type !== undefined && (outcome === 'reused' || (current && outcome === 'rewritten' && !miss && usage?.cache_read_input_tokens === 0))) {
+    const entries = s.calibration.unshared ??= []
+    let entry = entries.find(one => one.type === ping.type)
+    if (entry === undefined) {
+      entry = { type: ping.type, misses: 0, at }
+      entries.push(entry)
+    }
+    entry.at = Math.max(entry.at, at)
+    if (outcome === 'reused') {
+      entry.misses = 0
+      delete entry.markedAt
+    } else {
+      entry.misses++
+      if (entry.misses >= config.maxUnsharedPings && entry.markedAt === undefined) {
+        entry.markedAt = entry.at
+        calibrateLogs.push({ v: 1, at, event: 'calibrate', session: s.session, reason: 'unshared', agentType: ping.type, pingAfterMs: s.calibration.pingAfterMs, fromMs: s.calibration.pingAfterMs })
       }
     }
+  }
+  if (helper !== undefined && current) {
     remember(helper, requestAt)
     helper.spent += cost
     if (prefix !== undefined) helper.prefix = prefix

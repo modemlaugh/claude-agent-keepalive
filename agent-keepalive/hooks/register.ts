@@ -183,6 +183,8 @@ async function startSession($: EngineInterface) {
   // events held for an id the core already maps (an old copy mapped it and
   // was reloaded before it wrote what it delivered), and what an old copy
   // handed over.
+  await importUnshared($, await $.clock.now())
+  await pullHeld($)
   const logs = deliverHanded()
   pruneHeld()
   tickTimer = $.clock.every(CONFIG.tickMs, () => void onTick($))
@@ -365,12 +367,11 @@ async function runTick($: EngineInterface) {
     // the id is read again at the next tick.
   }
   const now = await $.clock.now()
-  // what an old copy handed over since the last read.
-  await pullHeld($)
   const list = await $.agent.list()
   const limits = await $.agent.limits()
-  // read with the tick's other reads: no await from here to the core's tick.
-  const stored = await $.store.get(CALIBRATION_KEY).catch(() => undefined)
+  // Import before reading held events; delivery follows that read without another await.
+  await importUnshared($, now)
+  await pullHeld($)
   if (core === null || isReplaced) return
   for (const info of list) if (info.spawnedBy === pluginName) knownPings.add(info.id)
   const agents = list.map(viewOf)
@@ -378,9 +379,6 @@ async function runTick($: EngineInterface) {
   // the spawns' answers an old copy handed over, and the held events of each
   // id the core knows, in order, before the tick checks the deadlines.
   const handed = deliverHanded(true)
-  if (isCalibration(stored) && (core.calibration.unshared !== undefined || stored.unshared !== undefined)) {
-    core.calibration.unshared = mergeUnshared(core.calibration.unshared, stored.unshared, { now, config: CONFIG })
-  }
   const out = tick(core, { now, agents, depthLimit: limits.depth, config: CONFIG })
   core = out.state
   // the pings the tick mapped from the list: their held events, in order.
@@ -444,6 +442,8 @@ async function launchPing($: EngineInterface, launch: Launch) {
   if (pingId !== null && effort !== undefined) effortByPing.set(pingId, effort)
   try {
     const at = await $.clock.now()
+    await importUnshared($, at)
+    await pullHeld($)
     // from here to the commit nothing awaits: no event of the ping comes between.
     if (core === null || mine !== epoch) return
     // a spawn result with neither an agent id nor a refusal is a launch-error.
@@ -651,6 +651,7 @@ const stepped: Hook<'turn.step'> = async function* ($, e, next) {
       // the step, held or delivered, and its id among those passed, are in
       // $.state before its request goes: in the core's state and the held
       // events, or handed over by a replaced copy.
+      await importUnshared($, event.at)
       await pullHeld($)
       // A replaced copy also reads the standing evidence before passing.
       const read = await $.state.get(HELD)
@@ -695,7 +696,10 @@ const stepped: Hook<'turn.step'> = async function* ($, e, next) {
       serverToolUses: result.serverToolUses?.length ?? 0,
     }
     // a replaced copy, or one whose write is refused here, hands it over.
-    if (!isReplaced) await pullHeld($)
+    if (!isReplaced) {
+      await importUnshared($, event.at)
+      await pullHeld($)
+    }
     if (isReplaced || !(await commit($, toCore(agentId, event).logs))) await handOver($, [{ agentId, event }])
   } catch {
     // the clock did not answer: the result passes up all the same.
@@ -739,7 +743,10 @@ const reported: Hook<'agent.report'> = async ($, e, next) => {
     if (isSessionChanging) await followSession($)
     const event: PingEvent = { kind: 'end', status: e.status, at: await $.clock.now() }
     // a replaced copy, or one whose write is refused here, hands it over.
-    if (!isReplaced) await pullHeld($)
+    if (!isReplaced) {
+      await importUnshared($, event.at)
+      await pullHeld($)
+    }
     const logs = isReplaced ? [] : toCore(e.agentId, event).logs
     if (isReplaced || !(await commit($, logs))) await handOver($, [{ agentId: e.agentId, event }])
   } catch {
@@ -799,7 +806,7 @@ async function saveNow($: EngineInterface) {
       // the id is read again at the next tick.
     }
   }
-  await writeCalibration($)
+  if (!isReplaced) await writeCalibration($)
 }
 
 const isStanding = (value: unknown): boolean => value !== undefined && value !== null
@@ -985,12 +992,18 @@ const versionAfter = (result: unknown, before: number): number => {
 // samples are the session's own. Counts and marks merge by type, with expired
 // stored marks omitted so a tick's forgetting is not undone. When the stored one cannot be read, nothing
 // is written: the next save tries again.
+async function importUnshared($: EngineInterface, now: number) {
+  const stored = await $.store.get(CALIBRATION_KEY).catch(() => undefined)
+  if (core !== null && !isReplaced && isCalibration(stored) && (core.calibration.unshared !== undefined || stored.unshared !== undefined)) {
+    core.calibration.unshared = mergeUnshared(core.calibration.unshared, stored.unshared, { now, config: CONFIG })
+  }
+}
+
 async function writeCalibration($: EngineInterface) {
   const state = core
-  if (state === null) return
+  if (state === null || isReplaced) return
   const own = state.calibration
   const text = JSON.stringify(own)
-  if (text === savedCalibration) return
   let stored: unknown
   try {
     stored = await $.store.get(CALIBRATION_KEY)
@@ -1002,6 +1015,8 @@ async function writeCalibration($: EngineInterface) {
     value.pingAfterMs = Math.min(own.pingAfterMs, stored.pingAfterMs)
     if (own.unshared !== undefined || stored.unshared !== undefined) value.unshared = mergeUnshared(own.unshared, stored.unshared, { now: await $.clock.now(), config: CONFIG })
   }
+  if (isReplaced) return
+  if (text === savedCalibration && isCalibration(stored) && stored.pingAfterMs === value.pingAfterMs && JSON.stringify(stored.unshared) === JSON.stringify(value.unshared)) return
   await $.store.set(CALIBRATION_KEY, value)
   savedCalibration = text
 }
