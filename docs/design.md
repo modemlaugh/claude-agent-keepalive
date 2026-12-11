@@ -199,14 +199,21 @@ later, and never below `pingAfterMinMs`. It is stored across sessions.
     and by the rule that drops a helper's state (the helper ended or left the
     list). A resumed `firstSeen` that is not an object counts as empty, and
     an entry that is neither a string nor `null` counts as missing.
-    A copy that resumed a saved state (a reload) can have lost a first
-    sighting: the copy it replaced can have recorded one at a tick whose
-    `$.state` write was refused, and a replaced copy writes no core state
-    (Edge cases). Such a helper is listed at the new copy's first tick. So
-    at the first tick that a copy runs after it resumed a saved state
-    (`resumed` in the tick's input), a helper that the core first sees there
-    is recorded with no project (`null`), as one first seen while the core
-    had no project.
+    A copy of the plugin cannot know where the helpers listed at its own
+    first tick started. A copy that resumed a saved state (a reload) can
+    have lost a first sighting: the copy it replaced can have recorded one
+    at a tick whose `$.state` write was refused, and a replaced copy writes
+    no core state (Edge cases). A copy that starts afresh in a running session
+    takes over helpers whose first sighting it never had: after a reload
+    that finds a state of the old session id (after `/clear` or an
+    in-process resume, before the old copy took the new id) or no state
+    (the host reset the session's state), and when the plugin is enabled
+    while helpers run. So at the first tick that a copy runs (`firstTick`
+    in the tick's input), whatever started the copy, a helper that the core
+    first sees there is recorded with no project (`null`), as one first
+    seen while the core had no project. At a session's start this concerns
+    only a helper started before the copy's first tick (the first run of its
+    `tickMs` timer).
   - A ping of the current generation whose agent type and project are known,
     whose outcome is `rewritten` but not a confirmed miss, and whose usage
     reads nothing (`R == 0`), adds an observation with `zero: true`.
@@ -389,9 +396,9 @@ The core's whole state (`CoreState`) is plain JSON. The wiring keeps it in
 generations, spend and pings in flight, and still owns and consumes those
 pings. The calibration (`Calibration`) is also kept in `$.store`, across
 sessions. A state from another session id is not resumed. Nothing else
-survives a reload. At the first tick that a copy runs after it resumed a
-saved state, the wiring passes `resumed` to the core's tick (Calibration,
-"Unshared agent types").
+survives a reload. At the first tick that a copy runs, resumed or fresh,
+the wiring passes `firstTick` to the core's tick (Calibration, "Unshared
+agent types").
 
 ## Edge cases
 
@@ -629,12 +636,12 @@ returns a new state and leaves its input unchanged.
 
 - `DEFAULT_CONFIG: Config`, `PING_PROMPT: string`.
 - `initialState(session, calibration?, config?) -> CoreState`.
-- `tick(state, { now, agents, depthLimit, config, project, resumed }) -> { state, launches, stops, logs }`:
+- `tick(state, { now, agents, depthLimit, config, project, firstTick }) -> { state, launches, stops, logs }`:
   generations, eligibility, marks, deadlines, the ping time, launches, the
   unshared lines. `project` is the session's project root, or undefined
   when the wiring could not read it (the core then keeps the one it has).
-  `resumed` is true at the first tick that the wiring runs after it resumed
-  a saved state, and absent otherwise.
+  `firstTick` is true at the first tick that a copy of the wiring runs
+  (resumed or fresh), and absent otherwise.
   `stops` are the ids of pings whose deadline passed this tick. `agents`
   carries, per agent, what the wiring knows of its tool call in progress.
 - `launched(state, { key, pingId, at, config }) -> { state, logs }`.
@@ -672,8 +679,8 @@ project at its last tick, in name order);
 `CoreState.firstSeen?: Record<string, string | null>` (for each listed
 helper that has no state yet, the core's project when it first saw it,
 `null` for none);
-`TickInput.resumed?: boolean` (true at the first tick after the wiring
-resumed a saved state);
+`TickInput.firstTick?: boolean` (true at the first tick that a copy of
+the wiring runs);
 `UnsharedObservation = { id: string; at: number; zero: boolean }`;
 `UnsharedEntry = { project: string; type: string; seen: UnsharedObservation[] }`;
 `Calibration.unshared?: UnsharedEntry[]`;
