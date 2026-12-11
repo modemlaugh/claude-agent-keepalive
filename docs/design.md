@@ -597,7 +597,11 @@ Only the first that applies is logged on that tick.
   result into the core commutes with the merge. A failed read changes
   nothing. At session start, the stored entries reach the core only through
   `mergeUnshared`, so a malformed stored entry or list is dropped, never
-  used.
+  used. A result that reaches the core before the first tick has merged a list
+  resumed with the state (after a failed read at session start) reads that
+  list with `mergeUnshared`'s checks, but without its expiry, cut or order:
+  a malformed entry or observation is left out, and a list that is not an
+  array counts as empty, so a malformed resumed list loses no result.
 
 ## The frozen interface
 
