@@ -17,6 +17,7 @@ import type {
   Config,
   Calibration,
   UnsharedEntry,
+  UnsharedObservation,
   HelperState,
   PingState,
   CoreState,
@@ -41,6 +42,7 @@ export type {
   Config,
   Calibration,
   UnsharedEntry,
+  UnsharedObservation,
   HelperState,
   PingState,
   CoreState,
@@ -298,25 +300,28 @@ const prefixOf = (usage: Usage): number => usage.cache_read_input_tokens + usage
 // ---------------------------------------------------------------------------
 // the state
 
-/** Merge fresh, valid observations without letting an older count undo a reset. */
+/** Union immutable ping observations, expiring each before taking the latest results. */
 export function mergeUnshared(own: readonly UnsharedEntry[] | undefined, other: readonly UnsharedEntry[] | undefined, { now, config }: { now: number; config: Config }): UnsharedEntry[] {
-  const entries = new Map<string, UnsharedEntry>()
+  const entries = new Map<string, Map<string, UnsharedObservation>>()
   for (const list of [own, other]) {
     if (!Array.isArray(list)) continue
     for (const entry of list) {
-      if (entry === null || typeof entry !== 'object' || typeof entry.type !== 'string' ||
-        !Number.isInteger(entry.misses) || entry.misses < 0 || !Number.isFinite(entry.at) ||
-        (entry.markedAt !== undefined && !Number.isFinite(entry.markedAt)) || now - entry.at > config.unsharedForgetMs) continue
-      const held = entries.get(entry.type)
-      if (held === undefined || entry.at > held.at) entries.set(entry.type, { ...entry })
-      else if (entry.at === held.at) {
-        held.misses = Math.max(held.misses, entry.misses)
-        if (entry.markedAt !== undefined) held.markedAt = Math.max(held.markedAt ?? entry.markedAt, entry.markedAt)
+      if (entry === null || typeof entry !== 'object' || typeof entry.type !== 'string' || !Array.isArray(entry.seen)) continue
+      for (const observation of entry.seen) {
+        if (observation === null || typeof observation !== 'object' || typeof observation.id !== 'string' || observation.id === '' ||
+          !Number.isFinite(observation.at) || typeof observation.zero !== 'boolean' || now - observation.at > config.unsharedForgetMs) continue
+        let seen = entries.get(entry.type)
+        if (seen === undefined) { seen = new Map(); entries.set(entry.type, seen) }
+        if (!seen.has(observation.id)) seen.set(observation.id, { id: observation.id, at: observation.at, zero: observation.zero })
       }
     }
   }
-  return [...entries.values()].sort((a, b) => a.type < b.type ? -1 : a.type > b.type ? 1 : 0)
+  return [...entries].sort(([a], [b]) => a < b ? -1 : a > b ? 1 : 0).map(([type, seen]) => ({
+    type, seen: [...seen.values()].sort((a, b) => a.at - b.at || (a.id < b.id ? -1 : a.id > b.id ? 1 : 0)).slice(-config.maxUnsharedPings),
+  }))
 }
+
+const unshared = (entry: UnsharedEntry, config: Config): boolean => entry.seen.length === config.maxUnsharedPings && entry.seen.every(o => o.zero)
 
 export function initialState(session: string, calibration?: Calibration, config: Config = DEFAULT_CONFIG): CoreState {
   return {
@@ -459,7 +464,7 @@ export function tick(state: CoreState, input: TickInput): TickOutput {
       continue
     }
 
-    if (row.type !== undefined && s.calibration.unshared?.some(entry => entry.type === row.type && entry.markedAt !== undefined)) {
+    if (row.type !== undefined && s.calibration.unshared?.some(entry => entry.type === row.type && unshared(entry, config))) {
       onceLine(s, h, now, 'stop', 'unshared', row.pendingTool, helperLogs)
       continue
     }
@@ -604,24 +609,19 @@ export function stepFinished(
 
   const stopLogs: LogRecord[] = []
   if (ping.type !== undefined && (outcome === 'reused' || (current && outcome === 'rewritten' && !miss && usage?.cache_read_input_tokens === 0))) {
-    const entries = s.calibration.unshared ??= []
-    let entry = entries.find(one => one.type === ping.type)
-    if (entry === undefined) {
-      entry = { type: ping.type, misses: 0, at }
-      entries.push(entry)
-    }
-    entry.at = Math.max(entry.at, at)
-    if (outcome === 'reused') {
-      entry.misses = 0
-      delete entry.markedAt
-    } else {
-      entry.misses++
-      if (entry.misses >= config.maxUnsharedPings && entry.markedAt === undefined) {
-        entry.markedAt = entry.at
+    const entries = s.calibration.unshared ?? []
+    const before = entries.find(one => one.type === ping.type)
+    if (!before?.seen.some(o => o.id === pingId)) {
+      const seen = [...(before?.seen ?? []), { id: pingId, at, zero: outcome !== 'reused' }]
+        .sort((a, b) => a.at - b.at || (a.id < b.id ? -1 : a.id > b.id ? 1 : 0)).slice(-config.maxUnsharedPings)
+      const entry = { type: ping.type, seen }
+      s.calibration.unshared = [...entries.filter(one => one.type !== ping.type), entry].sort((a, b) => a.type < b.type ? -1 : a.type > b.type ? 1 : 0)
+      if (unshared(entry, config) && (before === undefined || !unshared(before, config))) {
         calibrateLogs.push({ v: 1, at, event: 'calibrate', session: s.session, reason: 'unshared', agentType: ping.type, pingAfterMs: s.calibration.pingAfterMs, fromMs: s.calibration.pingAfterMs })
       }
     }
   }
+
   if (helper !== undefined && current) {
     remember(helper, requestAt)
     helper.spent += cost
@@ -689,7 +689,7 @@ export function warmCount(state: CoreState, input: { now: number; agents: readon
   for (const row of rowsById(agents).values()) {
     if (row.own || !isActive(row.status) || requestOf(row) === undefined) continue
     const h = own(state.helpers, row.id)
-    if (row.type !== undefined && state.calibration.unshared?.some(entry => entry.type === row.type && entry.markedAt !== undefined)) continue
+    if (row.type !== undefined && state.calibration.unshared?.some(entry => entry.type === row.type && unshared(entry, config))) continue
     if (h === undefined || !h.warm || !(now < h.base + config.ttlMs)) continue
     const at = requestOf(row)!.at
     // the row shows the current generation, or a request of one of the helper's own pings:

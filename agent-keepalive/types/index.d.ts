@@ -76,7 +76,8 @@ export type Config = {
 }
 
 /** What calibration keeps, in the session's state and across sessions. */
-export type UnsharedEntry = { type: string; misses: number; at: number; markedAt?: number }
+export type UnsharedObservation = { id: string; at: number; zero: boolean }
+export type UnsharedEntry = { type: string; seen: UnsharedObservation[] }
 
 export type Calibration = {
   unshared?: UnsharedEntry[]
