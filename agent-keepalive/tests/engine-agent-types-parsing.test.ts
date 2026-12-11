@@ -4,16 +4,19 @@
 // type the text could mean; the helpers pinged are exactly those of
 // general-purpose and of the names the design's rule gives (optionNames,
 // the reference model). the texts are fixed ones and ones generated from a
-// fixed seed; each test's name carries its seed, its case and its text.
+// fixed seed; each test's name carries its seed, its case and its text. the
+// texts hold white space of every kind around and inside names, and
+// characters that are no comma.
 import { expect, test } from 'claude-code/testing'
 import { seeded } from './core-fixtures'
-import { SECOND, T0, at, logLines, optionNames, optionText, row, session } from './engine-harness'
+import { NOT_COMMAS, SECOND, T0, WHITE_SPACE, at, logLines, optionNames, row, session, widerOptionText } from './engine-harness'
 
 const SEED = 0x6a7e_0028
 const GENERATED = 30
 // texts the rule must read in a given way: empty, of commas or spaces only,
 // names with spaces around them and inside, repeats, names that differ by case
-// only, another separator, a trailing comma.
+// only, another separator, a trailing comma; white space other than the space
+// around a name and inside one, and characters that are no comma.
 const FIXED = [
   '',
   ' ',
@@ -31,18 +34,37 @@ const FIXED = [
   'Explore Plan',
   'Plan,',
   '__proto__, toString',
+  'Explore,\tPlan',
+  '\u00a0Explore\u00a0,\u3000Plan\u3000',
+  'Explore\r\n,Plan\n',
+  '\ufeffExplore\u2028',
+  'Explore\nPlan',
+  'Explore\tPlan',
+  'Explore\u3001Plan',
+  '\t,\n, \u3000 ,',
 ] as const
 
-/** the types of the helpers listed for a text: every piece as written, trimmed, in another case, the pieces of other separators, and others */
+/** the comma, each kind of white space and each character that is no comma: a wrong reading would split at them */
+const WRONG_SEPARATORS = new RegExp(`[,${[...WHITE_SPACE, ...NOT_COMMAS].join('')}]`)
+
+/**
+ * the types of the helpers listed for a text: every piece as written, trimmed, trimmed of the space alone, in
+ * another case, the pieces of other separators, and others
+ */
 function typesFor(text: string): string[] {
   const types = new Set<string>(['general-purpose', 'Explore', 'unnamed-type', ''])
   for (const piece of text.split(/[,; ]/)) types.add(piece)
+  for (const piece of text.split(WRONG_SEPARATORS)) {
+    types.add(piece)
+    types.add(piece.trim())
+  }
   for (const piece of text.split(',')) {
     const name = piece.trim()
     types.add(piece)
     types.add(name)
     types.add(name.toUpperCase())
     types.add(name.toLowerCase())
+    types.add(piece.replace(/^ +| +$/g, ''))
   }
   return [...types].sort()
 }
@@ -50,7 +72,7 @@ function typesFor(text: string): string[] {
 const random = seeded(SEED)
 const cases: { name: string; text: string }[] = [
   ...FIXED.map((text, i) => ({ name: `fixed case ${i}`, text })),
-  ...Array.from({ length: GENERATED }, (_, i) => ({ name: `seed ${SEED}, case ${i} of ${GENERATED}`, text: optionText(random) })),
+  ...Array.from({ length: GENERATED }, (_, i) => ({ name: `seed ${SEED}, case ${i} of ${GENERATED}`, text: widerOptionText(random) })),
 ]
 
 for (const { name, text } of cases) {

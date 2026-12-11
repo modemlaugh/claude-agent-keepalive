@@ -59,12 +59,14 @@ export type HelperOptions = {
   model?: string
   /** the helper's agent type (`AgentView.type`); left out when not given */
   type?: string
+  /** the row's kind; `local_agent` when not given */
+  kind?: AgentView['kind']
 }
 
 /** a helper row of the agent list. `at` is its `lastRequest.at`; `null` gives it no `lastRequest`. */
 export function helper(id: string, at: number | null, opts: HelperOptions = {}): AgentView {
   const model = opts.model ?? MODEL
-  const row: AgentView = { id, status: opts.status ?? 'running', kind: 'local_agent', model, own: false }
+  const row: AgentView = { id, status: opts.status ?? 'running', kind: opts.kind ?? 'local_agent', model, own: false }
   if (opts.parentId !== undefined) row.parentId = opts.parentId
   if (opts.pendingTool !== undefined) row.pendingTool = opts.pendingTool
   if (opts.type !== undefined) row.type = opts.type
@@ -229,4 +231,160 @@ export function forCases<C>(seed: number, count: number, make: (r: Random, i: nu
 export function near(received: number | undefined, expected: number): void {
   expect(received).toBeDefined()
   expect(Math.abs((received ?? Number.NaN) - expected)).toBeLessThan(1e-6)
+}
+
+// -- agent types (docs/design.md, rule 6 of "Eligibility" and "Agent types"): a small reference model written from
+// the design's words, and the generated values of the tests of rule 6 --
+
+/** rule 6: a helper is held when its view has a `type` that `config.agentTypes` does not hold, compared exactly */
+export const isHeldByType = (agentTypes: readonly string[], type: string | undefined): boolean =>
+  type !== undefined && !agentTypes.some(listed => listed === type)
+
+/** a config with this list of agent types, the rest as `over` gives it */
+export const withTypes = (agentTypes: readonly string[], over: Partial<Config> = {}): Config => config({ ...over, agentTypes: [...agentTypes] })
+
+/** the lines of one helper */
+export const ofHelper = (logs: readonly LogRecord[], id: string): LogRecord[] => logs.filter(line => line.helper === id)
+
+// names of agent types: the default one and others, the engine's type of a teammate spawned as none, names that
+// differ from them by case only, names of an object's own properties, names outside ASCII, names with spaces
+// around or inside, and empty.
+export const AGENT_TYPE_NAMES = [
+  'general-purpose',
+  'General-Purpose',
+  'GENERAL-PURPOSE',
+  'Explore',
+  'explore',
+  'EXPLORE',
+  'Plan',
+  'code-reviewer',
+  'statusline-setup',
+  'fork',
+  'teammate',
+  '__proto__',
+  'constructor',
+  'toString',
+  'hasOwnProperty',
+  'valueOf',
+  'Ébauche',
+  'ébauche',
+  'エージェント',
+  'агент',
+  'Агент',
+  ' Explore',
+  'Explore ',
+  'my agent',
+  '',
+] as const
+
+export const PROPERTY_NAMES: readonly string[] = ['__proto__', 'constructor', 'toString', 'hasOwnProperty', 'valueOf']
+
+/** a list of agent types for `config.agentTypes`: general-purpose among some others, in any order, at times a repeat */
+export function agentTypeList(r: Random): string[] {
+  const out = ['general-purpose']
+  const n = r.int(5)
+  for (let i = 0; i < n; i++) out.push(r.pick(AGENT_TYPE_NAMES.filter(name => name !== '')))
+  // general-purpose at any place in the list
+  const at = r.int(out.length)
+  ;[out[0], out[at]] = [out[at]!, out[0]!]
+  return out
+}
+
+/** a helper's type: one of the list's, one of the other names, or none */
+export function agentTypeOf(r: Random, listed: readonly string[]): string | undefined {
+  const roll = r.next()
+  if (roll < 0.15) return undefined
+  if (roll < 0.5) return r.pick(listed)
+  return r.pick(AGENT_TYPE_NAMES)
+}
+
+/**
+ * the shape of a helper's row, besides its type: its kind (a subagent or a teammate: both are helpers), whether it
+ * is running or waiting, its nesting (top-level, under a parent the list does not hold, or under a top-level helper
+ * of the list), and a tool call in progress. a nesting stays below every depth limit the tests use, unless a test
+ * says otherwise.
+ */
+export type RowShape = {
+  kind: AgentView['kind']
+  status: 'running' | 'waiting'
+  nesting: 'top-level' | 'under a parent outside the list' | 'under a helper'
+  pendingTool?: PendingTool
+}
+
+const TOOL_NAMES = ['Bash', 'Read', 'Agent', 'WebFetch', 'mcp__notes__search'] as const
+
+/** a tool call in progress: a name, at times a time limit, at times a background flag */
+export function pendingToolOf(r: Random): PendingTool {
+  const tool: PendingTool = { name: r.pick(TOOL_NAMES) }
+  if (r.chance(0.6)) tool.timeoutMs = r.pick([1, 120_000, 600_000])
+  if (r.chance(0.6)) tool.background = r.chance(0.5)
+  return tool
+}
+
+export function rowShapeOf(r: Random): RowShape {
+  const shape: RowShape = {
+    kind: r.chance(0.6) ? 'local_agent' : 'in_process_teammate',
+    status: r.chance(0.5) ? 'running' : 'waiting',
+    nesting: r.pick(['top-level', 'top-level', 'under a parent outside the list', 'under a helper'] as const),
+  }
+  if (r.chance(0.4)) shape.pendingTool = pendingToolOf(r)
+  return shape
+}
+
+/** the names of a shape, for the tests' checks that their cases covered every kind of row */
+export function shapeKinds(shape: RowShape): string[] {
+  return [
+    shape.kind === 'local_agent' ? 'a subagent' : 'a teammate',
+    shape.status,
+    shape.nesting,
+    shape.pendingTool === undefined ? 'no tool in progress' : 'a tool in progress',
+  ]
+}
+
+export const ALL_SHAPE_KINDS = [
+  'a subagent',
+  'a teammate',
+  'running',
+  'waiting',
+  'top-level',
+  'under a parent outside the list',
+  'under a helper',
+  'no tool in progress',
+  'a tool in progress',
+]
+
+/** the fields of a stop line for a helper's tool call in progress (docs/design.md, "The log") */
+export function toolFields(tool: PendingTool | undefined): Partial<LogRecord> {
+  if (tool === undefined) return {}
+  return {
+    pendingTool: tool.name,
+    ...(tool.timeoutMs === undefined ? {} : { pendingTimeoutMs: tool.timeoutMs }),
+    ...(tool.background === undefined ? {} : { pendingBackground: tool.background }),
+  }
+}
+
+/** a stop line of rule 6, as the design gives it */
+export function agentTypeLine(l: {
+  id: string
+  at: number
+  gen: number
+  agentType: string
+  spent?: number
+  model?: string
+  tool?: PendingTool
+}): LogRecord {
+  return {
+    v: 1,
+    at: l.at,
+    event: 'stop',
+    session: SESSION,
+    helper: l.id,
+    gen: l.gen,
+    model: l.model ?? MODEL,
+    ttl: '5m',
+    reason: 'agent-type',
+    spent: l.spent ?? 0,
+    ...toolFields(l.tool),
+    agentType: l.agentType,
+  }
 }

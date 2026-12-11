@@ -49,7 +49,7 @@ export const BASH_USE: TurnStepToolUse = { name: 'Bash', input: { command: 'ls' 
 // taken as the engine's whole type, so a new member does not break it.
 type AgentFixture = Pick<
   AgentInfo,
-  | 'id' | 'description' | 'type' | 'status' | 'parentId' | 'spawnedBy' | 'kind' | 'taskStatus' | 'label'
+  | 'id' | 'description' | 'type' | 'status' | 'parentId' | 'spawnedBy' | 'teammateId' | 'name' | 'kind' | 'taskStatus' | 'label'
   | 'startTime' | 'cwd' | 'model' | 'tokenCount' | 'tokenSamples' | 'lastRequest' | 'hasRow'
 >
 
@@ -58,15 +58,29 @@ export type Row = {
   // the last request's start; none: the agent made no request yet.
   at?: number | null
   ttl?: '5m' | '1h' | null
-  effort?: 'low' | 'medium' | 'high' | 'xhigh' | 'max'
+  // the last request's effort; null: none (the agent takes the session's).
+  effort?: 'low' | 'medium' | 'high' | 'xhigh' | 'max' | null
   parentId?: string
   spawnedBy?: string
   type?: string
+  // the kind of task: local_agent (a subagent) when not given, or
+  // in_process_teammate (a teammate).
+  kind?: AgentInfo['kind']
+  // a teammate's address in its team, and the name SendMessage addresses an
+  // agent by; left out when not given.
+  teammateId?: string
+  name?: string
+  // the task's own status, as the engine stores it; when not given, the
+  // status for an ended agent, else running.
+  taskStatus?: AgentInfo['taskStatus']
 }
 
 // one row of $.agent.list(): a helper, by default waiting on the five-minute
 // cache, its last request at T0, at effort high.
-export function row(id: string, { status = 'waiting', at = T0, ttl = '5m', effort = 'high', parentId, spawnedBy, type = 'general-purpose' }: Row = {}): AgentInfo {
+export function row(
+  id: string,
+  { status = 'waiting', at = T0, ttl = '5m', effort = 'high', parentId, spawnedBy, type = 'general-purpose', kind = 'local_agent', teammateId, name, taskStatus }: Row = {},
+): AgentInfo {
   const isEnded = status === 'completed' || status === 'failed' || status === 'killed'
   return {
     id,
@@ -75,15 +89,17 @@ export function row(id: string, { status = 'waiting', at = T0, ttl = '5m', effor
     status,
     ...(parentId === undefined ? {} : { parentId }),
     ...(spawnedBy === undefined ? {} : { spawnedBy }),
-    kind: 'local_agent',
-    taskStatus: isEnded ? status : 'running',
+    ...(teammateId === undefined ? {} : { teammateId }),
+    ...(name === undefined ? {} : { name }),
+    kind,
+    taskStatus: taskStatus ?? (isEnded ? status : 'running'),
     label: `work of ${id}`,
     startTime: T0 - 600_000,
     cwd: '/projects/demo',
     model: OPUS,
     tokenCount: 100_000,
     tokenSamples: [],
-    ...(at === null ? {} : { lastRequest: { at, model: OPUS, effort, ...(ttl === null ? {} : { cacheTtl: ttl }) } }),
+    ...(at === null ? {} : { lastRequest: { at, model: OPUS, ...(effort === null ? {} : { effort }), ...(ttl === null ? {} : { cacheTtl: ttl }) } }),
     hasRow: true,
   } satisfies AgentFixture as AgentInfo
 }
@@ -576,6 +592,50 @@ export function optionText(r: Random): string {
   for (let i = 0; i < n; i++) {
     const roll = r.next()
     const name = roll < 0.15 ? '' : roll < 0.3 && items.length > 0 ? r.pick(items).trim() : r.pick(OPTION_NAMES)
+    items.push(`${pad()}${name}${pad()}`)
+  }
+  return items.join(',')
+}
+
+// the white space a user can type or paste around a name, each that trimming
+// removes: the tab, the line tabulation, the form feed, the space, the
+// no-break space, the other spaces of Unicode's class Zs (the ogham space
+// mark, the en quad to the hair space, the narrow no-break space, the medium
+// mathematical space, the ideographic space), the zero width no-break space,
+// and the line breaks: line feed, carriage return, line and paragraph
+// separators.
+export const WHITE_SPACE = [
+  '\t', '\v', '\f', ' ', '\u00a0', '\u1680',
+  '\u2000', '\u2001', '\u2002', '\u2003', '\u2004', '\u2005', '\u2006', '\u2007', '\u2008', '\u2009', '\u200a',
+  '\u202f', '\u205f', '\u3000', '\ufeff',
+  '\n', '\r', '\u2028', '\u2029',
+] as const
+
+// characters that are no comma: the design splits the text at commas only,
+// so each of these stays inside a name. a line break, a tab, a semicolon,
+// a bar, a slash, and the ideographic and full-width commas of CJK text.
+export const NOT_COMMAS = ['\n', '\r\n', '\t', ';', '|', '/', '\u3001', '\uff0c'] as const
+
+// an option text as a user could type or write it in the settings file:
+// names, empty names and repeats, with any white space around a name, and
+// white space or a character that is no comma inside one.
+export function widerOptionText(r: Random): string {
+  const pad = (): string => {
+    const n = r.pick([0, 0, 1, 1, 2])
+    let out = ''
+    for (let i = 0; i < n; i++) out += r.pick(WHITE_SPACE)
+    return out
+  }
+  const word = (): string => {
+    if (!r.chance(0.25)) return r.pick(OPTION_NAMES)
+    // two names joined by white space or a character that is no comma
+    return `${r.pick(OPTION_NAMES)}${r.chance(0.5) ? r.pick(WHITE_SPACE) : r.pick(NOT_COMMAS)}${r.pick(OPTION_NAMES)}`
+  }
+  const items: string[] = []
+  const n = 1 + r.int(5)
+  for (let i = 0; i < n; i++) {
+    const roll = r.next()
+    const name = roll < 0.15 ? '' : roll < 0.3 && items.length > 0 ? r.pick(items).trim() : word()
     items.push(`${pad()}${name}${pad()}`)
   }
   return items.join(',')
