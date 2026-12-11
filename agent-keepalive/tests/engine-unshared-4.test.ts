@@ -85,7 +85,7 @@ test('U28-r4-1b: a held reuse learned after another session\'s saved mark drops 
   // another session's two zero-read results (280 s and 292 s): its mark, saved
   const stored = w.store.get('calibration') as { pingAfterMs: number; delays: number[]; lateness: number[] } | undefined
   const base = stored ?? { pingAfterMs: 270_000, delays: [], lateness: [] }
-  w.store.set('calibration', { ...base, unshared: [{ type: 'general-purpose', seen: [{ id: 'remote-z', at: T0 + 280 * SECOND, zero: true }, { id: 'remote-a', at: T0 + 292 * SECOND, zero: true }] }] })
+  w.store.set('calibration', { ...base, unshared: [{ project: '/projects/demo', type: 'general-purpose', seen: [{ id: 'remote-z', at: T0 + 280 * SECOND, zero: true }, { id: 'remote-a', at: T0 + 292 * SECOND, zero: true }] }] })
   // b's spawn answers at 293 s: the import, then its held step and result
   await at(w, 294 * SECOND)
   // Inspect the reuse before its report and the next tick.
@@ -113,7 +113,7 @@ class ReadFault extends Map<string, unknown> {
     return super.get(key)
   }
 }
-const marked = [{ type: 'x', seen: [{ id: 'remote-1', at: T0, zero: true }, { id: 'remote-2', at: T0, zero: true }] }]
+const marked = [{ project: '/projects/demo', type: 'x', seen: [{ id: 'remote-1', at: T0, zero: true }, { id: 'remote-2', at: T0, zero: true }] }]
 const steady = () => calibration({ lateness: Array(20).fill(0), unshared: marked })
 
 acrossReload('failed session-start store read preserves resumed observations', {},
@@ -151,22 +151,22 @@ for (const field of ['pingAfterMs', 'unshared'] as const) test(`save repairs sta
   const w = await session($, on, { store: { calibration: steady() } })
   await at(w, 5000)
   const stored = w.store.get('calibration') as ReturnType<typeof steady>
-  w.store.set('calibration', { ...stored, [field]: field === 'pingAfterMs' ? 280000 : [{ type: 'x', seen: [{ id: 'remote-1', at: T0, zero: true }] }] })
+  w.store.set('calibration', { ...stored, [field]: field === 'pingAfterMs' ? 280000 : [{ project: '/projects/demo', type: 'x', seen: [{ id: 'remote-1', at: T0, zero: true }] }] })
   const count = w.storeSets.length
   await at(w, 10000)
   expect(w.storeSets.length).toBeGreaterThan(count)
   expect(w.store.get('calibration')).toEqual(stored)
 })
 
-test('tick expires individual observations and stored marks emit no calibrate line', async ($, on) => {
+test('tick expires individual observations and stored marks emit tick transitions', async ($, on) => {
   const forget = 2592000000
-  const entries = [{ type: 'x', seen: [{ id: 'older', at: T0 - forget + 5000, zero: true }, { id: 'newer', at: T0, zero: true }] }]
+  const entries = [{ project: '/projects/demo', type: 'x', seen: [{ id: 'older', at: T0 - forget + 5000, zero: true }, { id: 'newer', at: T0, zero: true }] }]
   const w = await session($, on, { storedCalibration: calibration({ unshared: entries }) })
   await at(w, 5000)
   expect((coreState(w) as CoreState).calibration.unshared).toEqual(entries)
   await at(w, 10000)
-  expect((coreState(w) as CoreState).calibration.unshared).toEqual([{ type: 'x', seen: [entries[0]!.seen[1]!] }])
-  expect(logOf(w, SESSION).filter(l => l.event === 'calibrate' && l.reason === 'unshared')).toEqual([])
+  expect((coreState(w) as CoreState).calibration.unshared).toEqual([{ project: '/projects/demo', type: 'x', seen: [entries[0]!.seen[1]!] }])
+  expect(logOf(w, SESSION).filter(l => l.event === 'calibrate' && l.agentType === 'x').map(l => [l.at, l.reason])).toEqual([[T0 + 5000, 'unshared'], [T0 + 10000, 'unshared-end']])
 })
 
 for (const kind of ['handed', 'held'] as const) acrossReload(`one result delivered twice through ${kind} events counts once`, {},
@@ -210,7 +210,7 @@ import type { Calibration } from '../types'
 
 test('U28-1 reuse reset must persist for the next session', async ($, on) => {
   const w = await session($, on, { agents: [row('a', { type: 'general-purpose' })], storedCalibration: calibration({
-    unshared: [{ type: 'general-purpose', seen: [{ id: 'seed', at: T0, zero: true }] }],
+    unshared: [{ project: '/projects/demo', type: 'general-purpose', seen: [{ id: 'seed', at: T0, zero: true }] }],
   }) })
   await at(w, 275000)
   await runPing($, w, pingOf(w, 'a'), 0)
@@ -226,7 +226,7 @@ test('U28-1 reuse reset must persist for the next session', async ($, on) => {
 acrossReload('failed start read leaves even boundary-aged resumed observations unchanged', {},
   async ($, on, kept) => {
     const store = new ReadFault()
-    const entries = [{ type: 'x', seen: [{ id: 'boundary', at: T0 - 2592000000, zero: true }] }]
+    const entries = [{ project: '/projects/demo', type: 'x', seen: [{ id: 'boundary', at: T0 - 2592000000, zero: true }] }]
     store.set('calibration', calibration({ unshared: entries }))
     kept.store = store
     const w = await session($, on, { kept })

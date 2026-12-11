@@ -10,18 +10,18 @@ const typed = (id: string, at: number, type: string | undefined): AgentView => (
 
 // frozen interface: "Each function returns a new state and leaves its input unchanged."
 test('probe: mergeUnshared leaves both lists unchanged', () => {
-  const own: UnsharedEntry[] = [{ type: 'x', seen: [{ id: 'seed0', at: T0, zero: true }] }, { type: 'y', seen: [{ id: 'seed0', at: T0, zero: false }] }]
-  const other: UnsharedEntry[] = [{ type: 'x', seen: [{ id: 'seed0', at: T0, zero: true }, { id: 'seed1', at: T0, zero: true }] }, { type: 'y', seen: [{ id: 'old0', at: T0 - 1, zero: true }, { id: 'old1', at: T0 - 1, zero: true }] }]
+  const own: UnsharedEntry[] = [{ project: '/projects/demo', type: 'x', seen: [{ id: 'seed0', at: T0, zero: true }] }, { project: '/projects/demo', type: 'y', seen: [{ id: 'seed0', at: T0, zero: false }] }]
+  const other: UnsharedEntry[] = [{ project: '/projects/demo', type: 'x', seen: [{ id: 'seed0', at: T0, zero: true }, { id: 'seed1', at: T0, zero: true }] }, { project: '/projects/demo', type: 'y', seen: [{ id: 'old0', at: T0 - 1, zero: true }, { id: 'old1', at: T0 - 1, zero: true }] }]
   const before = JSON.stringify([own, other])
   const merged = mergeUnshared(own, other, { now: T0, config: config() })
-  expect(merged).toEqual([{ type: 'x', seen: [{ id: 'seed0', at: T0, zero: true }, { id: 'seed1', at: T0, zero: true }] }, { type: 'y', seen: [{ id: 'old1', at: T0 - 1, zero: true }, { id: 'seed0', at: T0, zero: false }] }])
+  expect(merged).toEqual([{ project: '/projects/demo', type: 'x', seen: [{ id: 'seed0', at: T0, zero: true }, { id: 'seed1', at: T0, zero: true }] }, { project: '/projects/demo', type: 'y', seen: [{ id: 'old1', at: T0 - 1, zero: true }, { id: 'seed0', at: T0, zero: false }] }])
   expect(JSON.stringify([own, other])).toBe(before)
 })
 
 // status line: a helper whose type has a count but no mark is eligible, and counts when warm
 test('probe: warmCount counts a warm helper whose type has a count and no mark', () => {
   const r = wholePing(fresh(), T0 + DUE, [typed('a', T0, 'x')], 'p1', T0 + DUE + 1_000, REUSED)
-  const counted = { ...r.state, calibration: { ...r.state.calibration, unshared: [{ type: 'x', seen: [{ id: 'seed0', at: T0 + DUE + 1_000, zero: true }] }] } }
+  const counted = { ...r.state, calibration: { ...r.state.calibration, unshared: [{ project: '/projects/demo', type: 'x', seen: [{ id: 'seed0', at: T0 + DUE + 1_000, zero: true }] }] } }
   expect(warmCount(counted, { now: T0 + DUE + 10_000, agents: [typed('a', T0, 'x')], config: config() })).toBe(1)
 })
 
@@ -29,7 +29,7 @@ test('probe: warmCount counts a warm helper whose type has a count and no mark',
 // count back to 0 ... and dates the entry by its result."
 test('probe: a reused ping of a type with no entry yet gives it an entry with count 0', () => {
   const r = wholePing(fresh(), T0 + DUE, [typed('a', T0, 'x')], 'p1', T0 + DUE + 1_000, REUSED)
-  expect(r.state.calibration.unshared).toEqual([{ type: 'x', seen: [{ id: 'p1', at: T0 + DUE + 2_000, zero: false }] }])
+  expect(r.state.calibration.unshared).toEqual([{ project: '/projects/demo', type: 'x', seen: [{ id: 'p1', at: T0 + DUE + 2_000, zero: false }] }])
 })
 
 // probe U28-s2 of the third open search of #28 (candidate 6a88620), the core
@@ -58,12 +58,12 @@ test('U28-s2: a superseded ping of the type that reused the prefix breaks the ro
 })
 
 test('merge sorts types and forgets expired resets', () => {
- expect(mergeUnshared([{ type: 'z', seen: [{ id: 'seed0', at: T0, zero: false }] },{ type: 'a', seen: [{ id: 'seed0', at: T0, zero: true }] }],undefined,{now:T0,config:config()}).map(e=>e.type)).toEqual(['a','z'])
- expect(mergeUnshared([{ type: 'x', seen: [{ id: 'seed0', at: T0, zero: false }] }],undefined,{now:T0+config().unsharedForgetMs+1,config:config()})).toEqual([])
+ expect(mergeUnshared([{ project: '/projects/demo', type: 'z', seen: [{ id: 'seed0', at: T0, zero: false }] },{ project: '/projects/demo', type: 'a', seen: [{ id: 'seed0', at: T0, zero: true }] }],undefined,{now:T0,config:config()}).map(e=>e.type)).toEqual(['a','z'])
+ expect(mergeUnshared([{ project: '/projects/demo', type: 'x', seen: [{ id: 'seed0', at: T0, zero: false }] }],undefined,{now:T0+config().unsharedForgetMs+1,config:config()})).toEqual([])
 })
 test('reused ping resets after its helper leaves the list', () => {
  const l=launchOne(fresh(),T0+DUE,[typed('a',T0,'x')],'p')
  const t=tickAt(l.state,T0+DUE+100,[])
  const m=measure(t.state,'p',T0+DUE+1000,REUSED)
- expect(m.state.calibration.unshared).toEqual([{ type: 'x', seen: [{ id: 'p', at: T0+DUE+2000, zero: false }] }])
+ expect(m.state.calibration.unshared).toEqual([{ project: '/projects/demo', type: 'x', seen: [{ id: 'p', at: T0+DUE+2000, zero: false }] }])
 })

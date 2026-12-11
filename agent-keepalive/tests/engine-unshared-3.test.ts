@@ -151,7 +151,7 @@ class FailingStore extends Map<string, unknown> {
 }
 
 test('probe: a failed read of the store at a tick leaves the session\'s marks as they were', async ($, on) => {
-  const marked = [{ type: 'x', seen: [{ id: 'seed0', at: 1_000_000, zero: true }, { id: 'seed1', at: 1_000_000, zero: true }] }]
+  const marked = [{ project: '/projects/demo', type: 'x', seen: [{ id: 'seed0', at: 1_000_000, zero: true }, { id: 'seed1', at: 1_000_000, zero: true }] }]
   const store = new FailingStore()
   const kept: Kept = { state: new Map(), files: new Map(), store, agents: [], now: null, minted: 0 }
   const w = await session($, on, { agents: [row('a', { type: 'x' })], kept, store: { calibration: { pingAfterMs: 270000, delays: [], lateness: [], unshared: marked } } })
@@ -192,26 +192,26 @@ test('U28-r2-1 actual hooks retain a false mark after delayed reuse',async($,on)
 })
 acrossReload('U28-r2-3 resumed nonempty observations adopt a newer stored mark',{},
  async($,on,kept)=>{
-  const cal={pingAfterMs:270000,delays:[],lateness:[],unshared:[{ type: 'x', seen: [{ id: 'seed0', at: T0, zero: false }] }]}
+  const cal={pingAfterMs:270000,delays:[],lateness:[],unshared:[{ project: '/projects/demo', type: 'x', seen: [{ id: 'seed0', at: T0, zero: false }] }]}
   const w=await session($,on,{kept,storedCalibration:cal})
-  w.store.set('calibration',{...cal,unshared:[{ type: 'x', seen: [{ id: 'new0', at: T0+1, zero: true }, { id: 'seed1', at: T0+1, zero: true }] }]})
+  w.store.set('calibration',{...cal,unshared:[{ project: '/projects/demo', type: 'x', seen: [{ id: 'new0', at: T0+1, zero: true }, { id: 'seed1', at: T0+1, zero: true }] }]})
   return w
  },async($,on,kept)=>{
   const w=await session($,on,{kept})
-  expect((coreState(w) as any).calibration.unshared).toEqual([{ type: 'x', seen: [{ id: 'new0', at: T0+1, zero: true }, { id: 'seed1', at: T0+1, zero: true }] }])
+  expect((coreState(w) as any).calibration.unshared).toEqual([{ project: '/projects/demo', type: 'x', seen: [{ id: 'new0', at: T0+1, zero: true }, { id: 'seed1', at: T0+1, zero: true }] }])
  })
 
 test('U28-r2-2 a concurrent stale store write is repaired on subsequent ticks', async ($,on)=>{
-  const own={ type: 'x', seen: [{ id: 'seed0', at: T0, zero: true }, { id: 'seed1', at: T0, zero: true }] }
+  const own={ project: '/projects/demo', type: 'x', seen: [{ id: 'seed0', at: T0, zero: true }, { id: 'seed1', at: T0, zero: true }] }
   const stable=(unshared:any[])=>calibration({lateness:Array(20).fill(0),unshared})
   const w=await session($,on,{agents:[],storedCalibration:stable([own])})
   await at(w,5000)
   // A second session's read-modify-write began before this mark was saved,
   // and its delayed set lands now with only its own type.
-  w.store.set('calibration',stable([{ type: 'y', seen: [{ id: 'seed0', at: T0+1, zero: false }] }]))
+  w.store.set('calibration',stable([{ project: '/projects/demo', type: 'y', seen: [{ id: 'seed0', at: T0+1, zero: false }] }]))
   await at(w,10000) // union changes locally and is written
   // Another outstanding write, made from the same earlier snapshot, lands.
-  w.store.set('calibration',stable([{ type: 'y', seen: [{ id: 'seed0', at: T0+1, zero: false }] }]))
+  w.store.set('calibration',stable([{ project: '/projects/demo', type: 'y', seen: [{ id: 'seed0', at: T0+1, zero: false }] }]))
   await at(w,15000)
   await at(w,20000)
   expect((coreState(w) as any).calibration.unshared.some((e:any)=>e.type==='x')).toBe(true)
@@ -221,7 +221,7 @@ test('U28-r2-2 a concurrent stale store write is repaired on subsequent ticks', 
 
 
 test('same entries in opposite session orders converge without repeated writes', async ($,on) => {
- const x={ type: 'x', seen: [{ id: 'seed0', at: T0, zero: true }] },y={ type: 'y', seen: [{ id: 'seed0', at: T0, zero: false }] }
+ const x={ project: '/projects/demo', type: 'x', seen: [{ id: 'seed0', at: T0, zero: true }] },y={ project: '/projects/demo', type: 'y', seen: [{ id: 'seed0', at: T0, zero: false }] }
  const cal=calibration({lateness:Array(20).fill(0),unshared:[x,y]})
  const w=await session($,on,{storedCalibration:cal})
  await at(w,5000)

@@ -47,7 +47,7 @@ export const calibration = (over: Partial<Calibration> = {}): Calibration => ({
   ...over,
 })
 
-export const fresh = (cal?: Calibration, cfg: Config = DEFAULT_CONFIG): CoreState => initialState(SESSION, cal, cfg)
+export const fresh = (cal?: Calibration, cfg: Config = DEFAULT_CONFIG): CoreState => ({ ...initialState(SESSION, cal, cfg), project: '/projects/demo' })
 
 export type HelperOptions = {
   status?: AgentStatus
@@ -190,22 +190,24 @@ export function near(received: number | undefined, expected: number): void {
 
 // Independent observation oracle and deterministic generator shared by property tests.
 export function unsharedReference(lists: unknown[], now: number, cfg: Config): UnsharedEntry[] {
-  const facts: { type: string; observation: UnsharedObservation }[] = []
+  const facts: { project: string; type: string; observation: UnsharedObservation }[] = []
   for (const list of lists) {
     if (!Array.isArray(list)) continue
     for (const entry of list) {
-      if (entry === null || typeof entry !== 'object' || typeof entry.type !== 'string' || !Array.isArray(entry.seen)) continue
+      if (entry === null || typeof entry !== 'object' || typeof entry.project !== 'string' || typeof entry.type !== 'string' || !Array.isArray(entry.seen)) continue
       for (const o of entry.seen) {
         if (o === null || typeof o !== 'object' || typeof o.id !== 'string' || o.id.length === 0 || typeof o.at !== 'number' || !Number.isFinite(o.at) || typeof o.zero !== 'boolean') continue
         if (o.at < now - cfg.unsharedForgetMs) continue
-        if (!facts.some(f => f.type === entry.type && f.observation.id === o.id)) facts.push({ type: entry.type, observation: { id: o.id, at: o.at, zero: o.zero } })
+        if (!facts.some(f => f.project === entry.project && f.type === entry.type && f.observation.id === o.id)) facts.push({ project: entry.project, type: entry.type, observation: { id: o.id, at: o.at, zero: o.zero } })
       }
     }
   }
-  return [...new Set(facts.map(f => f.type))].sort().map(type => {
-    const observations = facts.filter(f => f.type === type).map(f => f.observation)
+  const keys = facts.map(f => [f.project, f.type] as const).filter((key, i, all) => all.findIndex(k => k[0] === key[0] && k[1] === key[1]) === i)
+  keys.sort((a, b) => a[0] < b[0] ? -1 : a[0] > b[0] ? 1 : a[1] < b[1] ? -1 : a[1] > b[1] ? 1 : 0)
+  return keys.map(([project, type]) => {
+    const observations = facts.filter(f => f.project === project && f.type === type).map(f => f.observation)
     observations.sort((a, b) => a.at === b.at ? (a.id === b.id ? 0 : a.id < b.id ? -1 : 1) : a.at < b.at ? -1 : 1)
-    return { type, seen: observations.slice(Math.max(0, observations.length - cfg.maxUnsharedPings)) }
+    return { project, type, seen: observations.slice(Math.max(0, observations.length - cfg.maxUnsharedPings)) }
   })
 }
 export function unsharedRandom(seed: number) {

@@ -137,6 +137,12 @@ export type World = {
   // the session id $.session.id() answers; a test may change it, as a /clear
   // does.
   sessionId: string
+  // The project root, and callbacks for the tick read-order checks.
+  project: string
+  isRootBroken: boolean
+  onRoot?: () => void
+  onLimits?: () => void
+  onStoreGet?: () => void
   // $.session.id() fails while this is set.
   isSessionIdBroken: boolean
   // the plugin's writes of $.state that the engine refused (a version that
@@ -263,6 +269,8 @@ export async function session($: Engine, on: On, options: Options = {}): Promise
     minted: isReload ? kept.minted : 0,
     sessionId: options.sessionId ?? SESSION,
     isSessionIdBroken: false,
+    project: '/projects/demo',
+    isRootBroken: false,
     stateRefusals: [],
     onCleanup: options.onCleanup,
   }
@@ -276,6 +284,11 @@ export async function session($: Engine, on: On, options: Options = {}): Promise
     if (w.isSessionIdBroken) throw new Error('the session id is not available in the test')
     return { value: w.sessionId }
   })
+  on('session.root', () => {
+    w.onRoot?.()
+    if (w.isRootBroken) throw new Error('root unavailable')
+    return { value: w.project }
+  })
   on('session.start', (_$, e) => ({ cwd: e.cwd }))
   on('session.end', (_$, e) => ({ sessionId: e.sessionId }))
   on('process.hookEnv', () => ({ value: { CLAUDE_PLUGIN_DATA: DATA, CLAUDE_CODE_SESSION_ID: w.sessionId } }))
@@ -283,7 +296,7 @@ export async function session($: Engine, on: On, options: Options = {}): Promise
     w.onList?.()
     return { value: w.agents.map(one => ({ ...one })) }
   })
-  on('agent.limits', () => ({ value: { concurrent: 20, depth: options.depth ?? DEPTH, isBackgroundEnabled: true } }))
+  on('agent.limits', () => { w.onLimits?.(); return { value: { concurrent: 20, depth: options.depth ?? DEPTH, isBackgroundEnabled: true } } })
   // the engine starts the fork, lists it, and answers its id; or refuses it.
   // the kit hands a plugin's $.agent.spawn to this hook in the Agent tool's
   // own shape (subagent_type) and reads the started agent's id from the
@@ -378,7 +391,7 @@ export async function session($: Engine, on: On, options: Options = {}): Promise
     if (names.size === 0 && !isThere(w, e.path)) throw new Error(`ENOENT: no such file or directory, scandir '${e.path}'`)
     return { value: [...names].map(([name, kind]) => ({ name, kind, size: 0, mtimeMs: T0, isLink: false })) } as never
   })
-  on('store.get', (_$, e) => ({ value: w.store.has(e.key) ? w.store.get(e.key) : options.storedCalibration }))
+  on('store.get', (_$, e) => { w.onStoreGet?.(); return { value: w.store.has(e.key) ? w.store.get(e.key) : options.storedCalibration } })
   on('store.set', (_$, e) => {
     const value = JSON.parse(JSON.stringify(e.value)) as unknown
     w.store.set(e.key, value)

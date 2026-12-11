@@ -3,7 +3,7 @@ import { at, row, session, coreState, runPing, pingOf, endSession, T0 } from './
 import type { CoreState } from '../types'
 
 test('stored marks survive session start and row types prevent launches', async ($, on) => {
-  const unshared = [{ type: 'restricted', seen: [{ id: 'seed0', at: 1000000, zero: true }, { id: 'seed1', at: 1000000, zero: true }] }]
+  const unshared = [{ project: '/projects/demo', type: 'restricted', seen: [{ id: 'seed0', at: 1000000, zero: true }, { id: 'seed1', at: 1000000, zero: true }] }]
   const w = await session($, on, { agents: [row('a', { type: 'restricted' })], storedCalibration: { pingAfterMs: 270000, delays: [], lateness: [], unshared } })
   await at(w, 275000)
   expect(w.spawns).toEqual([])
@@ -11,10 +11,10 @@ test('stored marks survive session start and row types prevent launches', async 
   expect(w.storeSets.at(-1)?.value).toMatchObject({ unshared })
 })
 test('store merges counts and marks by type beside the earlier ping time', async ($, on) => {
-  const w = await session($, on, { storedCalibration: { pingAfterMs: 270000, delays: [], lateness: [], unshared: [{ type: 'same', seen: [{ id: 'seed0', at: 1000000, zero: true }] }] } })
-  w.store.set('calibration', { pingAfterMs: 250000, delays: [], lateness: [], unshared: [{ type: 'same', seen: [{ id: 'seed0', at: 1000000, zero: true }, { id: 'seed1', at: 1000000, zero: true }] }, { type: 'other', seen: [{ id: 'seed0', at: 1000000, zero: true }] }] })
+  const w = await session($, on, { storedCalibration: { pingAfterMs: 270000, delays: [], lateness: [], unshared: [{ project: '/projects/demo', type: 'same', seen: [{ id: 'seed0', at: 1000000, zero: true }] }] } })
+  w.store.set('calibration', { pingAfterMs: 250000, delays: [], lateness: [], unshared: [{ project: '/projects/demo', type: 'same', seen: [{ id: 'seed0', at: 1000000, zero: true }, { id: 'seed1', at: 1000000, zero: true }] }, { project: '/projects/demo', type: 'other', seen: [{ id: 'seed0', at: 1000000, zero: true }] }] })
   await at(w, 15000)
-  expect(w.storeSets.at(-1)?.value).toMatchObject({ pingAfterMs: 250000, unshared: [{ type: 'other', seen: [{ id: 'seed0', at: 1000000, zero: true }] }, { type: 'same', seen: [{ id: 'seed0', at: 1000000, zero: true }, { id: 'seed1', at: 1000000, zero: true }] }] })
+  expect(w.storeSets.at(-1)?.value).toMatchObject({ pingAfterMs: 250000, unshared: [{ project: '/projects/demo', type: 'other', seen: [{ id: 'seed0', at: 1000000, zero: true }] }, { project: '/projects/demo', type: 'same', seen: [{ id: 'seed0', at: 1000000, zero: true }, { id: 'seed1', at: 1000000, zero: true }] }] })
 })
 
 test('learned counts and marks persist and a new session starts with them', async ($, on) => {

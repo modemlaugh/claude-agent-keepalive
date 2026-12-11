@@ -12,8 +12,8 @@ class Store extends Map<string, unknown> {
 const rnd = unsharedRandom(59302)
 const names = ['', ' x', 'x ', 'x y', 'X', 'x', '雪', 'é', '__proto__']
 function lists(n: number): [UnsharedEntry[], UnsharedEntry[]] {
-  const pool = names.map(type => ({ type, seen: Array.from({ length: 6 }, (_, i) => ({ id: `${n}-${i}`, at: T0 - 100 + Math.floor(rnd() * 90), zero: i % 2 === 0 })) }))
-  return [0, 1].map(side => pool.map(e => ({ type: e.type, seen: e.seen.filter((_, i) => i % 3 === side || i % 3 === 2) }))) as [UnsharedEntry[], UnsharedEntry[]]
+  const pool = names.map(type => ({ project: '/projects/demo', type, seen: Array.from({ length: 6 }, (_, i) => ({ id: `${n}-${i}`, at: T0 - 100 + Math.floor(rnd() * 90), zero: i % 2 === 0 })) }))
+  return [0, 1].map(side => pool.map(e => ({ project: '/projects/demo', type: e.type, seen: e.seen.filter((_, i) => i % 3 === side || i % 3 === 2) }))) as [UnsharedEntry[], UnsharedEntry[]]
 }
 for (let n = 0; n < 24; n++) {
   const [local, remote] = lists(n)
@@ -34,7 +34,7 @@ for (let n = 0; n < 24; n++) {
     w.store.set('calibration', calibration({ unshared: foreign }))
     await step($, pingOf(w, 'h'), 0)
     const after = own(w)
-    expect(after).toEqual(unsharedReference([before, [{ type: 'general-purpose', seen: [{ id: pingOf(w, 'h'), at: w.clock.now(), zero: false }] }]], w.clock.now(), DEFAULT_CONFIG))
+    expect(after).toEqual(unsharedReference([before, [{ project: '/projects/demo', type: 'general-purpose', seen: [{ id: pingOf(w, 'h'), at: w.clock.now(), zero: false }] }]], w.clock.now(), DEFAULT_CONFIG))
     expect((w.store.get('calibration') as CoreState['calibration']).unshared).toEqual(unsharedReference([after, foreign], w.clock.now(), DEFAULT_CONFIG))
   })
 }

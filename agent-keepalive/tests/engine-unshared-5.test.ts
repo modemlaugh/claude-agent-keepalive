@@ -3,7 +3,7 @@ import type { Calibration, CoreState, UnsharedEntry } from '../types'
 import { calibration } from './core-fixtures'
 import { acrossReload, session, at, row, step, pingOf, coreState, report, T0, statusLine } from './engine-harness'
 
-const entries = (type: string, id: string, at = T0): UnsharedEntry[] => [{ type, seen: [{ id, at, zero: true }] }]
+const entries = (type: string, id: string, at = T0): UnsharedEntry[] => [{ project: '/projects/demo', type, seen: [{ id, at, zero: true }] }]
 const own = (w: Parameters<typeof coreState>[0]) => (coreState(w) as CoreState).calibration.unshared ?? []
 
 for (const variant of ['empty', 'older', 'other-type'] as const) acrossReload(`start retains resumed facts against ${variant} store`, {},
@@ -25,7 +25,7 @@ for (const variant of ['empty', 'older', 'other-type'] as const) acrossReload(`s
   },
 )
 
-const malformed: unknown[] = [null, {}, 'list', 7, [null], [{ type: 7, seen: [] }], [{ type: 'x', seen: 'not-array' }], [{ type: 'x', seen: [{ id: 'a', at: '1000000', zero: true }] }], [{ type: 'x', seen: [{ id: 'a', at: T0, zero: 0 }] }]]
+const malformed: unknown[] = [null, {}, 'list', 7, [null], [{ project: '/projects/demo', type: 7, seen: [] }], [{ project: '/projects/demo', type: 'x', seen: 'not-array' }], [{ project: '/projects/demo', type: 'x', seen: [{ id: 'a', at: '1000000', zero: true }] }], [{ project: '/projects/demo', type: 'x', seen: [{ id: 'a', at: T0, zero: 0 }] }]]
 for (const [i, bad] of malformed.entries()) test(`startup sanitizes stored value ${i} before the first tick`, async ($, on) => {
   const w = await session($, on, { storedCalibration: calibration({ unshared: bad as never }) })
   expect((coreState(w) as CoreState).calibration.unshared).toEqual([])
@@ -56,7 +56,7 @@ test('between ticks result, start, report and spawn answer do not import stored 
   const kept = { state: new Map(), files: new Map(), store, agents: [], now: null, minted: 0 }
   const w = await session($, on, { kept, agents: [row('h')], spawnAnswerMs: 2000 })
   await at(w, 271000)
-  const remote = [{ type: 'remote', seen: [{ id: 'r1', at: T0, zero: true }, { id: 'r2', at: T0 + 1, zero: true }] }]
+  const remote = [{ project: '/projects/demo', type: 'remote', seen: [{ id: 'r1', at: T0, zero: true }, { id: 'r2', at: T0 + 1, zero: true }] }]
   store.set('calibration', calibration({ unshared: remote }))
   const coreWrites = () => w.stateSets.filter(s => s.key === 'core').length
   let reads = store.reads, writes = coreWrites()

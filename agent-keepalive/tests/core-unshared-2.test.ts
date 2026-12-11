@@ -48,7 +48,7 @@ test('probe: a first-step result at the deadline counts nothing', () => {
 test('probe: two zero-read pings of one type in one session mark it; a third helper of it gets one stop line and no ping', () => {
   const r1 = wholePing(fresh(), T0 + DUE, [typed('a', T0, 'x')], 'p1', T0 + DUE + 1_000, REWRITTEN)
   const r2 = wholePing(r1.state, T0 + DUE + 10_000, [typed('a', T0, 'x'), typed('b', T0 + 10_000, 'x')], 'p2', T0 + DUE + 11_000, REWRITTEN)
-  expect(r2.state.calibration.unshared).toEqual([{ type: 'x', seen: [{ id: 'p1', at: T0 + DUE + 2_000, zero: true }, { id: 'p2', at: T0 + DUE + 12_000, zero: true }] }])
+  expect(r2.state.calibration.unshared).toEqual([{ project: '/projects/demo', type: 'x', seen: [{ id: 'p1', at: T0 + DUE + 2_000, zero: true }, { id: 'p2', at: T0 + DUE + 12_000, zero: true }] }])
   const t = tickAt(r2.state, T0 + DUE + 15_000, [typed('c', T0 + 15_000, 'x')])
   expect(lines(t.logs, 'stop', 'unshared')).toHaveLength(1)
   const t2 = tickAt(t.state, T0 + DUE + 15_000 + 10_000, [typed('c', T0 + 15_000, 'x')])
@@ -59,19 +59,19 @@ test('probe: a reused ping between two zero-read pings: no mark', () => {
   const r1 = wholePing(fresh(), T0 + DUE, [typed('a', T0, 'x')], 'p1', T0 + DUE + 1_000, REWRITTEN)
   const r2 = wholePing(r1.state, T0 + DUE + 10_000, [typed('a', T0, 'x'), typed('b', T0 + 10_000, 'x')], 'p2', T0 + DUE + 11_000, REUSED)
   const r3 = wholePing(r2.state, T0 + DUE + 20_000, [typed('a', T0, 'x'), typed('b', T0 + 10_000, 'x'), typed('c', T0 + 20_000, 'x')], 'p3', T0 + DUE + 21_000, REWRITTEN)
-  expect(r3.state.calibration.unshared).toEqual([{ type: 'x', seen: [{ id: 'p2', at: T0 + DUE + 12_000, zero: false }, { id: 'p3', at: T0 + DUE + 22_000, zero: true }] }])
+  expect(r3.state.calibration.unshared).toEqual([{ project: '/projects/demo', type: 'x', seen: [{ id: 'p2', at: T0 + DUE + 12_000, zero: false }, { id: 'p3', at: T0 + DUE + 22_000, zero: true }] }])
 })
 
 test('probe: warmCount leaves out a warm helper whose type is marked', () => {
   const r = wholePing(fresh(), T0 + DUE, [typed('a', T0, 'x')], 'p1', T0 + DUE + 1_000, REUSED)
   const rows = [typed('a', T0, 'x')]
   expect(warmCount(r.state, { now: T0 + DUE + 10_000, agents: rows, config: config() })).toBe(1)
-  const marked = { ...r.state, calibration: { ...r.state.calibration, unshared: [{ type: 'x', seen: [{ id: 'seed0', at: T0, zero: true }, { id: 'seed1', at: T0, zero: true }] }] } }
+  const marked = { ...r.state, calibration: { ...r.state.calibration, unshared: [{ project: '/projects/demo', type: 'x', seen: [{ id: 'seed0', at: T0, zero: true }, { id: 'seed1', at: T0, zero: true }] }] } }
   expect(warmCount(marked, { now: T0 + DUE + 10_000, agents: rows, config: config() })).toBe(0)
 })
 
 test('probe: a mark expires with the default config after 30 days and not before', () => {
-  const cal = calibration({ unshared: [{ type: 'x', seen: [{ id: 'seed0', at: T0, zero: true }, { id: 'seed1', at: T0, zero: true }] }] })
+  const cal = calibration({ unshared: [{ project: '/projects/demo', type: 'x', seen: [{ id: 'seed0', at: T0, zero: true }, { id: 'seed1', at: T0, zero: true }] }] })
   const row = typed('a', T0 + 2_592_000_000, 'x')
   const kept = tickAt(fresh(cal), T0 + 2_592_000_000, [row])
   expect(kept.state.calibration.unshared).toHaveLength(1)
@@ -93,8 +93,9 @@ test('probe: three zero-read pings of one type launched on one tick: one mark, d
     state = m.state
     logs.push(...m.logs)
   }
-  expect(state.calibration.unshared).toEqual([{ type: 'x', seen: [{ id: 'p1', at: T0 + DUE + 3_000, zero: true }, { id: 'p2', at: T0 + DUE + 4_000, zero: true }] }])
-  expect(lines(logs, 'calibrate', 'unshared')).toHaveLength(1)
+  expect(state.calibration.unshared).toEqual([{ project: '/projects/demo', type: 'x', seen: [{ id: 'p1', at: T0 + DUE + 3_000, zero: true }, { id: 'p2', at: T0 + DUE + 4_000, zero: true }] }])
+  expect(lines(logs, 'calibrate', 'unshared')).toHaveLength(0)
+  expect(lines(tickAt(state, T0 + DUE + 5000, rows).logs, 'calibrate', 'unshared')).toHaveLength(1)
 })
 
 test('probe: the helper whose own zero-read ping marked its type (its generation suspended) logs one stop line unshared', () => {
@@ -108,12 +109,12 @@ test('probe: the helper whose own zero-read ping marked its type (its generation
 })
 
 const merge = (a: unknown, b: unknown, now = T0) => core.mergeUnshared(a as never, b as never, { now, config: config() })
-const entry = { type: 'x', seen: [{ id: 'seed0', at: T0, zero: true }, { id: 'seed1', at: T0, zero: true }] }
+const entry = { project: '/projects/demo', type: 'x', seen: [{ id: 'seed0', at: T0, zero: true }, { id: 'seed1', at: T0, zero: true }] }
 
 test('missing lists preserve the other list and expiry includes unmarked entries', () => {
   expect(merge(undefined, [entry])).toEqual([entry])
   expect(merge([entry], {})).toEqual([entry])
-  expect(merge([{ type: 'x', seen: [{ id: 'seed0', at: T0, zero: true }] }], [], T0 + 2592000001)).toEqual([])
+  expect(merge([{ project: '/projects/demo', type: 'x', seen: [{ id: 'seed0', at: T0, zero: true }] }], [], T0 + 2592000001)).toEqual([])
   expect(merge([entry], [], T0 + 2592000000)).toEqual([entry])
 })
 for (const bad of [null, {}, { ...entry, type: 3 }]) {
@@ -126,11 +127,11 @@ test('reuse drops an existing mark and dates the reset by result time', () => {
   t.launches.forEach((l, i) => { state = launched(state, { key: l.key, pingId: `p${i}`, at: T0 + DUE, config: config() }).state })
   state = measure(state, 'p0', T0 + DUE + 1000, REWRITTEN).state
   const marked = measure(state, 'p1', T0 + DUE + 2000, REWRITTEN)
-  const line = lines(marked.logs, 'calibrate', 'unshared')[0]!
+  const line = lines(tickAt(marked.state, T0 + DUE + 3500, rows).logs, 'calibrate', 'unshared')[0]!
   expect(line.pingAfterMs).toBe(marked.state.calibration.pingAfterMs)
   expect(line.fromMs).toBe(line.pingAfterMs)
   state = measure(marked.state, 'p2', T0 + DUE + 3000, REUSED).state
-  expect(state.calibration.unshared).toEqual([{ type: 'x', seen: [{ id: 'p1', at: T0 + DUE + 3000, zero: true }, { id: 'p2', at: T0 + DUE + 4000, zero: false }] }])
+  expect(state.calibration.unshared).toEqual([{ project: '/projects/demo', type: 'x', seen: [{ id: 'p1', at: T0 + DUE + 3000, zero: true }, { id: 'p2', at: T0 + DUE + 4000, zero: false }] }])
 })
 for (const delay of [25000, 25001]) test(`late boundary ${delay}`, () => {
   const r = wholePing(fresh(), T0 + DUE, [typed('a', T0, 'x')], 'p', T0 + DUE + delay, REWRITTEN)
@@ -138,7 +139,7 @@ for (const delay of [25000, 25001]) test(`late boundary ${delay}`, () => {
 })
 
 test('tick forgets unmarked observations strictly after their latest change', () => {
-  const state = fresh(calibration({ unshared: [{ type: 'x', seen: [{ id: 'seed0', at: T0, zero: true }] }] }))
+  const state = fresh(calibration({ unshared: [{ project: '/projects/demo', type: 'x', seen: [{ id: 'seed0', at: T0, zero: true }] }] }))
   expect(tickAt(state, T0 + 2592000000, []).state.calibration.unshared).toHaveLength(1)
   expect(tickAt(state, T0 + 2592000001, []).state.calibration.unshared).toEqual([])
 })

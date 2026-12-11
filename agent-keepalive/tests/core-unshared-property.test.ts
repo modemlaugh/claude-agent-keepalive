@@ -1,5 +1,6 @@
 import { test, expect } from 'claude-code/testing'
 import { DEFAULT_CONFIG, mergeUnshared } from '../hooks/core'
+import { unsharedReference } from './core-fixtures'
 
 test('observation join laws and oracle across expiry, seed 11, 4000 schedules', () => {
   const config = DEFAULT_CONFIG
@@ -7,21 +8,13 @@ test('observation join laws and oracle across expiry, seed 11, 4000 schedules', 
   let seed = 11
   const rnd = () => { seed = (Math.imul(seed, 1664525) + 1013904223) >>> 0; return seed / 4294967296 }
   const m = (a: any, b: any) => mergeUnshared(a, b, { now, config })
-  const oracle = (lists: any[]) => {
-    const types = new Map<string, Map<string, any>>()
-    for (const list of lists) for (const e of list) for (const o of e.seen) {
-      if (now - o.at > config.unsharedForgetMs) continue
-      if (!types.has(e.type)) types.set(e.type, new Map())
-      types.get(e.type)!.set(o.id, o)
-    }
-    return [...types].sort(([a], [b]) => a < b ? -1 : a > b ? 1 : 0).map(([type, obs]) => ({ type, seen: [...obs.values()].sort((a, b) => a.at - b.at || (a.id < b.id ? -1 : a.id > b.id ? 1 : 0)).slice(-config.maxUnsharedPings) }))
-  }
-  const old = [{ type: 'x', seen: [{ id: 'old-zero', at: 99, zero: true }] }]
-  const fresh = [{ type: 'x', seen: [{ id: 'fresh-zero', at: now, zero: true }] }]
+  const oracle = (lists: any[]) => unsharedReference(lists, now, config)
+  const old = [{ project: '/projects/demo', type: 'x', seen: [{ id: 'old-zero', at: 99, zero: true }] }]
+  const fresh = [{ project: '/projects/demo', type: 'x', seen: [{ id: 'fresh-zero', at: now, zero: true }] }]
   expect(m(m(old, []), fresh)).toEqual(m(old, m([], fresh)))
   for (let schedule = 0; schedule < 4000; schedule++) {
     const pool = Array.from({ length: 12 }, (_, i) => ({ id: `p${i}`, at: [99, 100, 101, now][Math.floor(rnd() * 4)], zero: rnd() < .6 }))
-    const list = () => ['a', 'z'].map(type => ({ type, seen: pool.filter(() => rnd() < .35) }))
+    const list = () => ['a', 'z'].map(type => ({ project: '/projects/demo', type, seen: pool.filter(() => rnd() < .35) }))
     const a = list(), b = list(), c = list()
     const before = JSON.stringify([a, b, c])
     const check = (actual: unknown, expected: unknown, rule: string) => {
@@ -60,7 +53,7 @@ test('core deliveries and random session joins match result oracle, seed 28, 200
         spent: 0, pings: 0, launchFailures: 0, warm: false, logged: [],
       }
       state.pings.k = {
-        key: 'k', helperId: 'h', pingId: id, type, gen: T0, base: T0,
+        project: '/projects/demo', key: 'k', helperId: 'h', pingId: id, type, gen: T0, base: T0,
         launchAt: T0 + DUE, requestAt, latenessMs: 0, measured: false, logged: false,
       }
       state.calibration.unshared = sessions[slot]!
@@ -79,13 +72,13 @@ test('core deliveries and random session joins match result oracle, seed 28, 200
     const order = [0, 1, 2].sort(() => rnd() - .5)
     let joined: UnsharedEntry[] = []
     for (const slot of order) joined = mergeUnshared(joined, sessions[slot], { now, config: cfg })
-    const oracle = [...expected].sort(([a], [b]) => a < b ? -1 : 1).map(([type, obs]) => ({ type, seen: obs.sort((a, b) => a.at - b.at || a.id.localeCompare(b.id)).slice(-cfg.maxUnsharedPings) }))
+    const oracle = [...expected].sort(([a], [b]) => a < b ? -1 : 1).map(([type, obs]) => ({ project: '/projects/demo', type, seen: obs.sort((a, b) => a.at - b.at || a.id.localeCompare(b.id)).slice(-cfg.maxUnsharedPings) }))
     expect(joined, `seed 28 schedule ${schedule}`).toEqual(oracle)
     for (const entry of oracle) {
       const marked = entry.seen.length === cfg.maxUnsharedPings && entry.seen.every(o => o.zero)
       const state = fresh({ pingAfterMs: DUE, delays: [], lateness: [], unshared: joined }, cfg)
       const t = tickAt(state, now, [{ ...helper('next', now), type: entry.type }], cfg)
-      expect(t.logs.some(l => l.reason === 'unshared'), `seed 28 schedule ${schedule} mark`).toBe(marked)
+      expect(t.logs.some(l => l.event === 'stop' && l.reason === 'unshared'), `seed 28 schedule ${schedule} mark`).toBe(marked)
       const latest = entry.seen.at(-1)!.at
       expect(mergeUnshared([entry], [], { now: latest + cfg.unsharedForgetMs, config: cfg })).toHaveLength(1)
       expect(mergeUnshared([entry], [], { now: latest + cfg.unsharedForgetMs + 1, config: cfg })).toEqual([])
