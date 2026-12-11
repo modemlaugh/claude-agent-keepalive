@@ -57,6 +57,8 @@ export type HelperOptions = {
   effort?: string | number
   pendingTool?: PendingTool
   model?: string
+  /** the helper's agent type (`AgentView.type`); left out when not given */
+  type?: string
 }
 
 /** a helper row of the agent list. `at` is its `lastRequest.at`; `null` gives it no `lastRequest`. */
@@ -65,6 +67,7 @@ export function helper(id: string, at: number | null, opts: HelperOptions = {}):
   const row: AgentView = { id, status: opts.status ?? 'running', kind: 'local_agent', model, own: false }
   if (opts.parentId !== undefined) row.parentId = opts.parentId
   if (opts.pendingTool !== undefined) row.pendingTool = opts.pendingTool
+  if (opts.type !== undefined) row.type = opts.type
   if (at !== null) {
     const lastRequest: NonNullable<AgentView['lastRequest']> = { at, model }
     const ttl = opts.ttl === undefined ? '5m' : opts.ttl
@@ -181,6 +184,46 @@ export function one<T>(xs: readonly T[]): T {
 
 /** a plain JSON copy, as a reload would read it back */
 export const copy = <T>(x: T): T => JSON.parse(JSON.stringify(x)) as T
+
+/** a seeded generator (mulberry32): the same seed gives the same values in every run */
+export type Random = {
+  /** a number in [0, 1) */
+  next: () => number
+  /** an integer in [0, n) */
+  int: (n: number) => number
+  pick: <T>(xs: readonly T[]) => T
+  chance: (p: number) => boolean
+}
+
+export function seeded(seed: number): Random {
+  let a = seed >>> 0
+  const next = (): number => {
+    a = (a + 0x6d2b79f5) >>> 0
+    let t = a
+    t = Math.imul(t ^ (t >>> 15), t | 1)
+    t ^= t + Math.imul(t ^ (t >>> 7), t | 61)
+    return ((t ^ (t >>> 14)) >>> 0) / 4294967296
+  }
+  const int = (n: number): number => Math.floor(next() * n)
+  return { next, int, pick: xs => xs[int(xs.length)]!, chance: p => next() < p }
+}
+
+/**
+ * `count` cases made from one seeded generator, each checked in turn. a failure names the seed, the
+ * case's index and the case itself, so the same run gives it again.
+ */
+export function forCases<C>(seed: number, count: number, make: (r: Random, i: number) => C, check: (c: C, i: number) => void): void {
+  const r = seeded(seed)
+  for (let i = 0; i < count; i++) {
+    const c = make(r, i)
+    try {
+      check(c, i)
+    } catch (err) {
+      const message = err instanceof Error ? err.message : String(err)
+      throw new Error(`seed ${seed}, case ${i} of ${count}: ${JSON.stringify(c)}\n${message}`)
+    }
+  }
+}
 
 /** numbers equal up to floating-point rounding */
 export function near(received: number | undefined, expected: number): void {

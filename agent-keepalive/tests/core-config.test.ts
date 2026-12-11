@@ -19,6 +19,7 @@ test('the default config holds the values of the design table', () => {
     backoffBaseMs: 30000,
     backoffMaxMs: 600000,
     maxLaunchFailures: 2,
+    agentTypes: ['general-purpose'],
   })
 })
 

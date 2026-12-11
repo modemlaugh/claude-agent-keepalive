@@ -5,6 +5,7 @@ import { mock, test } from 'claude-code/testing'
 import type { Engine, MockClock, TestOptions } from 'claude-code/testing'
 import type { AgentInfo, AgentReportResult, AgentStatus, On, TurnStepResult, TurnStepToolUse, TurnUsage } from 'claude-code'
 import type { Calibration, LogRecord } from '../types'
+import type { Random } from './core-fixtures'
 
 export const PLUGIN = 'agent-keepalive'
 export const SESSION = 'session-1'
@@ -211,8 +212,21 @@ export function acrossReload(
   before: ($: Engine, on: On, kept: Kept) => Promise<World>,
   after: ($: Engine, on: On, kept: Kept) => Promise<unknown>,
 ) {
+  acrossReloadWithOptions(name, options, options, before, after)
+}
+
+// the same, with the plugin's options changed at the reload, as a change in
+// /config reloads the hooks module with the new options: `optionsBefore` up to
+// the reload, `optionsAfter` from it.
+export function acrossReloadWithOptions(
+  name: string,
+  optionsBefore: TestOptions,
+  optionsAfter: TestOptions,
+  before: ($: Engine, on: On, kept: Kept) => Promise<World>,
+  after: ($: Engine, on: On, kept: Kept) => Promise<unknown>,
+) {
   let handed: Kept | null = null
-  test(`${name} (until the reload)`, options, async ($, on) => {
+  test(`${name} (until the reload)`, optionsBefore, async ($, on) => {
     const kept: Kept = { state: new Map(), files: new Map(), store: new Map(), agents: [], now: null, minted: 0 }
     const w = await before($, on, kept)
     kept.now = w.clock.now()
@@ -220,7 +234,7 @@ export function acrossReload(
     kept.minted = w.minted
     handed = kept
   })
-  test(name, options, async ($, on) => {
+  test(name, optionsAfter, async ($, on) => {
     const kept = handed
     handed = null
     if (kept === null) throw new Error('acrossReload: the test until the reload did not finish, so nothing was kept')
@@ -521,6 +535,50 @@ export function logOf(w: World, sessionId: string): LogRecord[] {
     .split('\n')
     .filter(line => line.trim() !== '')
     .map(line => JSON.parse(line) as LogRecord)
+}
+
+// the agent types that the plugin's option agentTypes names, by the rule of
+// docs/design.md, "Agent types": the text split at commas, each name trimmed,
+// empty names and repeats dropped; a value that is not a string names none.
+export function optionNames(value: unknown): string[] {
+  if (typeof value !== 'string') return []
+  const names: string[] = []
+  for (const piece of value.split(',')) {
+    const name = piece.trim()
+    if (name !== '' && !names.includes(name)) names.push(name)
+  }
+  return names
+}
+
+// names a user could write in the option: agent types, one that differs from
+// another by case only, names of an object's own properties, names outside
+// ASCII, a name with a space inside.
+export const OPTION_NAMES = [
+  'Explore',
+  'explore',
+  'Plan',
+  'code-reviewer',
+  'my agent',
+  'general-purpose',
+  'Ébauche',
+  'エージェント',
+  '__proto__',
+  'toString',
+  'constructor',
+] as const
+
+// an option text: names, empty names and repeats, with spaces around and
+// inside the list.
+export function optionText(r: Random): string {
+  const pad = () => r.pick(['', '', '', ' ', '  '])
+  const items: string[] = []
+  const n = 1 + r.int(5)
+  for (let i = 0; i < n; i++) {
+    const roll = r.next()
+    const name = roll < 0.15 ? '' : roll < 0.3 && items.length > 0 ? r.pick(items).trim() : r.pick(OPTION_NAMES)
+    items.push(`${pad()}${name}${pad()}`)
+  }
+  return items.join(',')
 }
 
 // the session ends as the engine raises it: for `clear` (a /clear) and `resume`
