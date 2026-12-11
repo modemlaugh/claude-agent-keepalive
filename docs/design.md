@@ -190,7 +190,15 @@ later, and never below `pingAfterMinMs`. It is stored across sessions.
     helper started before a change of project can run the other project's
     agent definition under the same name, so its pings say nothing about the
     project the session is in now. A helper first seen while the core had no
-    project adds none.
+    project adds none. The core first sees a helper at the first tick that
+    lists it (not ended), with or without a request. A helper listed before
+    its first request has no state yet, so the core keeps the project of that
+    first sighting apart (`CoreState.firstSeen`, by helper id; `null` when the
+    core had no project), and the helper's first generation takes it from
+    there. An entry of `firstSeen` is dropped when its helper gets its state,
+    and by the rule that drops a helper's state (the helper ended or left the
+    list). A resumed `firstSeen` that is not an object counts as empty, and
+    an entry that is neither a string nor `null` counts as missing.
   - A ping of the current generation whose agent type and project are known,
     whose outcome is `rewritten` but not a confirmed miss, and whose usage
     reads nothing (`R == 0`), adds an observation with `zero: true`.
@@ -649,6 +657,9 @@ and the helper's `project`, at the ping's launch);
 `CoreState.project?: string` (the latest project the wiring read);
 `CoreState.unsharedMarked?: string[]` (the types marked for the core's
 project at its last tick, in name order);
+`CoreState.firstSeen?: Record<string, string | null>` (for each listed
+helper that has no state yet, the core's project when it first saw it,
+`null` for none);
 `UnsharedObservation = { id: string; at: number; zero: boolean }`;
 `UnsharedEntry = { project: string; type: string; seen: UnsharedObservation[] }`;
 `Calibration.unshared?: UnsharedEntry[]`;
