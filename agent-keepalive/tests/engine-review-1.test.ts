@@ -162,7 +162,7 @@ describe('C1 the wiring writes $.state only on the version it last read or wrote
 
 describe('C2 the stored calibration never moves later', () => {
   test("another session's earlier ping time, stored after this session read the store, is not written over", async ($, on) => {
-    const w = await session($, on, { agents: [row('helper-a')] })
+    const w = await session($, on, { helpersAfterFirstTick: true, agents: [row('helper-a')] })
     await at(w, 274 * SECOND)
     // a session beside this one stores what it learned.
     w.store.set('calibration', { pingAfterMs: 240_000, delays: [], lateness: [] })

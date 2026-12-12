@@ -22,7 +22,7 @@ test('R3P1 handed passed id and ended ping must prevent another request before t
 })
 
 test('R3P2 result handed over during report commit must retain the real reused outcome', async ($, on) => {
-  const w = await session($, on, {agents:[row('helper-a')]})
+  const w = await session($, on, { helpersAfterFirstTick: true, agents:[row('helper-a')]})
   await at(w, 274*SECOND)
   hand(w, [started(271)])
   let injected = false

@@ -63,6 +63,8 @@ The core takes them as a `Config` object. The wiring passes `DEFAULT_CONFIG`.
 | `backoffBaseMs` | 30000 | the first back-off after a failure |
 | `backoffMaxMs` | 600000 | the longest back-off |
 | `maxLaunchFailures` | 2 | launch failures in a row after which a helper is never pinged again |
+| `maxUnsharedPings` | 2 | pings in a row of one agent type in one project that read none of the cache in time, after which that type gets no pings in that project; also how many of an entry's latest observations are kept |
+| `unsharedForgetMs` | 2592000000 | how long an unshared observation is kept after its time (30 days) |
 
 ## Eligibility
 
@@ -78,10 +80,14 @@ On each tick, a helper is eligible when all of these hold:
 5. It has no permanent mark: `server-tools` (a ping of it ran a server-side
    tool, which tool hooks cannot refuse) or `unforkable` (its launches failed
    `maxLaunchFailures` times in a row).
+6. Its agent type (`AgentView.type`) is not marked unshared for the
+   session's project in the calibration (Calibration, "Unshared agent
+   types"). A helper with no known type, or a session with no known project,
+   is not held by this rule.
 
 A helper that is not eligible gets no ping. Rules 1 to 3 are silent: such a
-helper is not waiting in a way the plugin covers. Rules 4 and 5 log one `stop`
-line per generation.
+helper is not waiting in a way the plugin covers. Rules 4 to 6 log one `stop`
+line per generation (rule 6 with reason `unshared`).
 
 An ended helper (`completed`, `failed`, `killed`), or one gone from the list,
 has its state dropped. An `idle` helper keeps its state, but is not eligible.
@@ -102,9 +108,10 @@ For each helper in the list with a `lastRequest`, at each tick:
   flight is **superseded**: it runs to its end and is logged, and its result
   changes no state of the helper's generation (base, warm flag, spend, mark).
   Its delay, a confirmed miss and a failure still feed calibration and the
-  back-off, and the facts it shows about the helper itself still count: a
-  launch failure toward `maxLaunchFailures`, a server-side tool toward the
-  `server-tools` mark.
+  back-off, a `reused` outcome still adds its agent type's `zero: false`
+  observation (Calibration, "Unshared agent types"), and the facts it shows
+  about the helper itself still count: a launch failure toward
+  `maxLaunchFailures`, a server-side tool toward the `server-tools` mark.
 
 ## The ping time
 
@@ -154,6 +161,113 @@ later, and never below `pingAfterMinMs`. It is stored across sessions.
   confirmed late ping: set
   `pingAfterMs = max(pingAfterMs - missStepMs, pingAfterMinMs)` and log a
   `calibrate` line with reason `miss`.
+- **Unshared agent types.** A fork of a helper whose agent type restricts its
+  tools shares none of the helper's cache: on Claude Code 2.1.332 the fork's
+  request reads none of it (seen in the live pilot; the request is larger
+  than the helper's prefix, and the cause is not known). What the pings show
+  is kept per project and agent type: two projects can define different
+  agents under one name, and the results of one must not stop the pings of
+  the other.
+  - **The project** is the session's project root, as `$.session.root()`
+    gives it (an absolute path, kept as given). The wiring reads it at each
+    tick, since `/cd` or a worktree move can change it during a session (a
+    shell `cd` does not); a failed read keeps the project the core has. The
+    core keeps the latest one (`CoreState.project`). Until a read succeeds
+    the core has no project: rule 6 holds no helper, and no ping adds an
+    observation.
+  - Each project and agent type that a ping has judged has one entry,
+    `{ project, type, seen }`: its latest observations, at most
+    `maxUnsharedPings` of them. An observation is one ping's first-step
+    result, `{ id, at, zero }`: the ping's agent id, the time of its
+    first-step result (the `at` that `stepFinished` gets), and whether it
+    read nothing. A ping keeps its helper's agent type and the core's project
+    from its launch (`PingState.type`, `PingState.project`), and its
+    observation goes to the entry of that project and type.
+  - The core also keeps, for each helper, the project it had when it first
+    saw the helper (`HelperState.project`, kept across the helper's
+    generations), and a ping keeps that one too (`PingState.helperProject`).
+    A ping adds an observation only when that project is the ping's own: a
+    helper started before a change of project can run the other project's
+    agent definition under the same name, so its pings say nothing about the
+    project the session is in now. A helper first seen while the core had no
+    project adds none. The core first sees a helper at the first tick that
+    lists it (not ended), with or without a request. A helper listed before
+    its first request has no state yet, so the core keeps the project of that
+    first sighting apart (`CoreState.firstSeen`, by helper id; `null` when the
+    core had no project), and the helper's first generation takes it from
+    there. An entry of `firstSeen` is dropped when its helper gets its state,
+    and by the rule that drops a helper's state (the helper ended or left the
+    list). A resumed `firstSeen` that is not an object counts as empty, and
+    an entry that is neither a string nor `null` counts as missing.
+    A copy of the plugin cannot know where the helpers listed at its own
+    first tick started. A copy that resumed a saved state (a reload) can
+    have lost a first sighting: the copy it replaced can have recorded one
+    at a tick whose `$.state` write was refused, and a replaced copy writes
+    no core state (Edge cases). A copy that starts afresh in a running session
+    takes over helpers whose first sighting it never had: after a reload
+    that finds a state of the old session id (after `/clear` or an
+    in-process resume, before the old copy took the new id) or no state
+    (the host reset the session's state), and when the plugin is enabled
+    while helpers run. So at the first tick that a copy runs (`firstTick`
+    in the tick's input), whatever started the copy, a helper that the core
+    first sees there is recorded with no project (`null`), as one first
+    seen while the core had no project. At a session's start this concerns
+    only a helper listed at the copy's first tick: the first run of its
+    `tickMs` timer that reaches the core's tick. A run that the wiring ends
+    before the core's tick (a failed read, for example) does not count.
+  - A ping of the current generation whose agent type and project are known,
+    whose outcome is `rewritten` but not a confirmed miss, and whose usage
+    reads nothing (`R == 0`), adds an observation with `zero: true`.
+  - A `reused` ping of a known agent type and project adds an observation
+    with `zero: false`: a ping of any generation, also one whose helper has
+    left the list. A `reused` ping shows that the type shares the cache,
+    whatever became of its helper; a zero-read ping counts only in the
+    current generation, since outside it its cause is less clear.
+  - No other outcome adds an observation. An observation whose `id` the
+    entry already holds changes nothing: one result counts once, however
+    many ways it reaches the core.
+  - An entry keeps its latest `maxUnsharedPings` observations in the order
+    of their `at`, ties broken by `id`; an older one is dropped. "In a row"
+    is this order, the one every session shares.
+  - A type is marked for a project while the entry of that project and type
+    holds `maxUnsharedPings` observations and each of them read nothing. The
+    mark is derived from the observations, never stored, so a later
+    `zero: false` observation, learned in any order and in any session, ends
+    it.
+  - **The log lines follow this session's pinging.** At each tick, after
+    the expiry below, the core compares the types marked for its project
+    with the types marked at its last tick (`CoreState.unsharedMarked`, in
+    name order). For each type newly marked (the session stops pinging it),
+    it logs a `calibrate` line with reason `unshared`; for each type no
+    longer marked (the session pings it again), a `calibrate` line with
+    reason `unshared-end`. Each line names the type (`agentType`), its `at`
+    is the tick's time, and, as the ping time does not change, its
+    `pingAfterMs` and `fromMs` are both the ping time in force. The lines
+    come in the order of the types' names. Then `unsharedMarked` becomes the
+    types marked now. The cause does not matter: this session's results,
+    observations merged from the store, expiry, or a change of project. A
+    mark that forms and ends between two ticks logs nothing, and no line is
+    logged when a result reaches the core. A new session's core starts with
+    no type marked, so its first tick with a project logs a line for each
+    type already marked for that project; so does the first tick after the
+    session id changes within one process (Edge cases). A reload resumes
+    `unsharedMarked` with the state, so no line repeats; a resumed
+    `unsharedMarked` that is not a list of strings counts as empty.
+  - An observation more than `unsharedForgetMs` before the tick's time is
+    dropped at that tick, and an entry left with none is dropped. A marked
+    type gets no pings, so it is tried again `unsharedForgetMs` after the
+    older of its zero-read observations.
+  - The entries are kept in the calibration, so they last across sessions,
+    and the sessions that share the store merge them with `mergeUnshared`
+    (the wiring's calibration lines): per project and type, the union of
+    the two entries' observations by `id`, of which the latest
+    `maxUnsharedPings` are kept. The entries of other projects stay in the
+    store and in the core's calibration as the merges leave them, and expire
+    by the same rule; only the entries of the core's project act on its
+    pings and its lines. Expired observations are dropped one by one before
+    the union, never a whole entry by its latest observation, so at one
+    `now` the merge is commutative, associative and idempotent: the order in
+    which sessions learn results and merge them does not change the answer.
 
 ## A ping's life
 
@@ -211,7 +325,9 @@ What each does, for a ping of the current generation:
 - `rewritten` that is a confirmed miss (Calibration): move the ping time.
   The ping wrote the prefix again, so the base becomes its first-step time.
 - Any other `rewritten` or `partly` with `W >= 0.1 * P`: a large write with
-  no known cause. Mark the generation `suspended`, log a `stop` line.
+  no known cause. Mark the generation `suspended`, log a `stop` line. A
+  `rewritten` one that read nothing (`R == 0`) also counts toward the
+  unshared mark of its agent type in its project (Calibration).
 - `uncached`, `unknown`, or `partly` with a small write: no change to the
   base.
 - `failed`: start or double the back-off. A launch failure also counts
@@ -263,10 +379,11 @@ Each line is a `LogRecord`:
 | `pendingTool`, `pendingTimeoutMs`, `pendingBackground` | `ping`, `stop`, `skip` | the helper's tool call in progress (for a `ping` line, when the ping launched): its name, its time limit, its background flag |
 | `pingAfterMs` | `ping`, `calibrate` | the ping time in force; for `calibrate`, the new value |
 | `fromMs` | `calibrate` | the old ping time |
+| `agentType` | `calibrate` with reason `unshared` or `unshared-end` | the agent type that the session stops pinging (`unshared`) or pings again (`unshared-end`) |
 
 Reason codes: `cold`, `exhausted`, `suspended`, `server-tools`,
-`unforkable`, `depth` (stops); `no-slot`, `backoff` (skips); `miss`, `delay`
-(calibrate); `launch-denied`, `launch-error`, `deadline`, `ended-early`
+`unforkable`, `depth`, `unshared` (stops); `no-slot`, `backoff` (skips);
+`miss`, `delay`, `unshared`, `unshared-end` (calibrate); `launch-denied`, `launch-error`, `deadline`, `ended-early`
 (failed pings).
 
 A `stop` or `skip` line is written once per helper, generation and reason. A
@@ -280,7 +397,9 @@ The core's whole state (`CoreState`) is plain JSON. The wiring keeps it in
 generations, spend and pings in flight, and still owns and consumes those
 pings. The calibration (`Calibration`) is also kept in `$.store`, across
 sessions. A state from another session id is not resumed. Nothing else
-survives a reload.
+survives a reload. At the first tick that a copy runs, resumed or fresh,
+the wiring passes `firstTick` to the core's tick (Calibration, "Unshared
+agent types").
 
 ## Edge cases
 
@@ -399,13 +518,18 @@ Only the first that applies is logged on that tick.
   in-process resume, `session.end` fires with the old id and no
   `session.start` follows. The wiring then keeps its core state, its pings in
   flight and their ownership; it sets the state's `session` to the new id
-  (`$.session.id()`), writes later log lines to the new id's file, reads the
+  (`$.session.id()`), clears the state's `unsharedMarked` (so the next tick
+  logs, in the new id's file, a line for each type marked for the project:
+  Calibration, "Unshared agent types"), writes later log lines to the new
+  id's file, reads the
   version of `$.state` again, and saves the state on that version (the host
   may have reset the session's state at the change). The wiring also compares
   `$.session.id()` with the state's `session` at each tick and does the same
   on a difference.
 - A spawn result with neither `agentId` nor `deny` is a failed launch with
   reason `launch-error`.
+- Each row's agent type (`AgentInfo.type`, the spawn's `subagentType`) is
+  passed to the core as `AgentView.type`.
 - The effort of a ping is not kept across a reload: a first step that comes
   after a reload passes with the engine's own effort.
 - A held first step (its agent's id not yet mapped) takes the effort of the
@@ -444,8 +568,13 @@ Only the first that applies is logged on that tick.
   refused write reads what stands, also within one hook). When no core state
   stands (the host cleared the session's state), it saves its state again.
   Otherwise another copy holds the state, and this copy is replaced: from
-  then on it writes no log line and no core state, launches nothing, stops
-  nothing and does not tick. It still enforces steps 3 to 5 of a ping's life
+  then on it writes no log line, no core state and no calibration to the
+  store, launches nothing, stops nothing and does not tick. (What it learned
+  reaches the copy that holds the state as the events it hands over; a
+  result that reaches a core twice counts once in any case, by its
+  observation's `id`.) A copy learns that it is replaced at a save, before
+  that save's write of the calibration, and writes none. It still enforces
+  steps 3 to 5 of a ping's life
   for the events that reach it, and it adds each event of an owned agent that
   reaches it (a spawn's answer, a step's start or result, a report) to the
   held events in `$.state` (a conditional write on their version, read again
@@ -474,10 +603,31 @@ Only the first that applies is logged on that tick.
   ping's held events, by time, before any of them is delivered.
 - The stored calibration never moves later. Before each write of the
   calibration, the wiring reads the stored one and writes the session's
-  calibration with the earlier of the two ping times. Only the ping time is
-  merged; the samples written are the session's own. A running session does
-  not adopt another session's ping time: the next session starts from the
-  stored one.
+  calibration with the earlier of the two ping times, and the unshared
+  entries merged by the core's `mergeUnshared`. The samples written are the
+  session's own. It writes when the session's calibration changed since its
+  last write, and also when the stored ping time or the stored unshared
+  entries differ from those it would write, so an entry that another
+  session's stale write took out of the store is put back at the next save
+  (each tick saves). When the stored calibration cannot be read, nothing is
+  written: the next save tries again. A running session does not adopt
+  another session's ping time: the next session starts from the stored one.
+- The wiring merges the stored unshared entries into the session's own with
+  `mergeUnshared` at two places only: at session start, and at each tick
+  before the core's tick. The tick reads the session's project root
+  (`$.session.root()`) right after the agent list and limits, then the
+  store; its other reads keep the first build's order (the held events
+  first). It passes the project to the core's tick (`project`); a failed
+  read passes none, and the core keeps the project it has. So a mark another session learned reaches this session's
+  eligibility within one tick. No other path reads the store: taking a
+  result into the core commutes with the merge. A failed read changes
+  nothing. At session start, the stored entries reach the core only through
+  `mergeUnshared`, so a malformed stored entry or list is dropped, never
+  used. A result that reaches the core before the first tick has merged a list
+  resumed with the state (after a failed read at session start) reads that
+  list with `mergeUnshared`'s checks, but without its expiry, cut or order:
+  a malformed entry or observation is left out, and a list that is not an
+  array counts as empty, so a malformed resumed list loses no result.
 
 ## The frozen interface
 
@@ -487,8 +637,12 @@ returns a new state and leaves its input unchanged.
 
 - `DEFAULT_CONFIG: Config`, `PING_PROMPT: string`.
 - `initialState(session, calibration?, config?) -> CoreState`.
-- `tick(state, { now, agents, depthLimit, config }) -> { state, launches, stops, logs }`:
-  generations, eligibility, marks, deadlines, the ping time, launches.
+- `tick(state, { now, agents, depthLimit, config, project, firstTick }) -> { state, launches, stops, logs }`:
+  generations, eligibility, marks, deadlines, the ping time, launches, the
+  unshared lines. `project` is the session's project root, or undefined
+  when the wiring could not read it (the core then keeps the one it has).
+  `firstTick` is true at the first tick that a copy of the wiring runs
+  (resumed or fresh), and absent otherwise.
   `stops` are the ids of pings whose deadline passed this tick. `agents`
   carries, per agent, what the wiring knows of its tool call in progress.
 - `launched(state, { key, pingId, at, config }) -> { state, logs }`.
@@ -500,3 +654,39 @@ returns a new state and leaves its input unchanged.
 - `warmCount(state, { now, agents, config }) -> number`: N of the status line.
 - `classify(usage) -> Outcome`, `readPrice(model) -> number`,
   `weightedCost(usage) -> number`: helpers the rules above use.
+- `mergeUnshared(own, other, { now, config }) -> UnsharedEntry[]`: the merge
+  of two lists of unshared entries (Calibration, "Unshared agent types").
+  Per project and type, it takes the union of both lists' observations by `id`, and
+  keeps the latest `maxUnsharedPings` by (`at`, `id`). It drops a malformed
+  observation (an `id` that is not a non-empty string, an `at` that is not a
+  finite number, a `zero` that is not a boolean), a malformed entry (a
+  `project` or a `type` that is not a string, a `seen` that is not an array), each
+  observation more than `unsharedForgetMs` before `now` (before the union),
+  and an entry left with no observation. Either list may be missing; a list that
+  is not an array counts as missing. It returns the entries in the order of
+  their projects, then their types' names, and each entry's observations in the order of (`at`,
+  `id`), so two merges of the same observations are equal whatever order
+  they came in. It leaves both lists unchanged.
+
+The types gain, for unshared agent types (no signature changes):
+`AgentView.type?: string`; `HelperState.type?: string` (the type from the
+helper's row); `HelperState.project?: string` (the core's project when it
+first saw the helper); `PingState.type?: string`, `PingState.project?: string`
+and `PingState.helperProject?: string` (the helper's type, the core's project
+and the helper's `project`, at the ping's launch);
+`CoreState.project?: string` (the latest project the wiring read);
+`CoreState.unsharedMarked?: string[]` (the types marked for the core's
+project at its last tick, in name order);
+`CoreState.firstSeen?: Record<string, string | null>` (for each listed
+helper that has no state yet, the core's project when it first saw it,
+`null` for none);
+`TickInput.firstTick?: boolean` (true at the first tick that a copy of
+the wiring runs);
+`UnsharedObservation = { id: string; at: number; zero: boolean }`;
+`UnsharedEntry = { project: string; type: string; seen: UnsharedObservation[] }`;
+`Calibration.unshared?: UnsharedEntry[]`;
+`Config.maxUnsharedPings` and `Config.unsharedForgetMs`; `unshared` in
+`StopReason`; `unshared` and `unshared-end` in `CalibrateReason`;
+`LogRecord.agentType?: string`. An entry kept by a build before the
+per-project key has no `project`, so `mergeUnshared` drops it (no such
+build was released).

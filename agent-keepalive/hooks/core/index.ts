@@ -16,6 +16,8 @@ import type {
   FailReason,
   Config,
   Calibration,
+  UnsharedEntry,
+  UnsharedObservation,
   HelperState,
   PingState,
   CoreState,
@@ -39,6 +41,8 @@ export type {
   FailReason,
   Config,
   Calibration,
+  UnsharedEntry,
+  UnsharedObservation,
   HelperState,
   PingState,
   CoreState,
@@ -65,6 +69,8 @@ export const DEFAULT_CONFIG: Config = {
   backoffBaseMs: 30000,
   backoffMaxMs: 600000,
   maxLaunchFailures: 2,
+  maxUnsharedPings: 2,
+  unsharedForgetMs: 2592000000,
 }
 
 /** The prompt each ping sends. */
@@ -294,10 +300,52 @@ const prefixOf = (usage: Usage): number => usage.cache_read_input_tokens + usage
 // ---------------------------------------------------------------------------
 // the state
 
+/** a list of entries as a ping's result reads it: a list that is not an array counts as empty, and a malformed
+ * entry or observation (the checks of mergeUnshared, without its expiry, cut or order) is left out. a list resumed
+ * with the state reaches a result before the first tick merges it. a well-formed list comes back as it is */
+function wellFormed(list: unknown): UnsharedEntry[] {
+  if (!Array.isArray(list)) return []
+  const isObservation = (o: unknown): boolean => {
+    const v = o as UnsharedObservation | null
+    return v !== null && typeof v === 'object' && typeof v.id === 'string' && v.id !== '' && Number.isFinite(v.at) && typeof v.zero === 'boolean'
+  }
+  const isEntry = (e: unknown): e is UnsharedEntry => {
+    const v = e as UnsharedEntry | null
+    return v !== null && typeof v === 'object' && typeof v.project === 'string' && typeof v.type === 'string' && Array.isArray(v.seen)
+  }
+  if (list.every(e => isEntry(e) && e.seen.every(isObservation))) return list as UnsharedEntry[]
+  return list.filter(isEntry).map(e => (e.seen.every(isObservation) ? e : { ...e, seen: e.seen.filter(isObservation) }))
+}
+
+/** Union immutable ping observations, expiring each before taking the latest results. */
+export function mergeUnshared(own: readonly UnsharedEntry[] | undefined, other: readonly UnsharedEntry[] | undefined, { now, config }: { now: number; config: Config }): UnsharedEntry[] {
+  const entries = new Map<string, Map<string, UnsharedObservation>>()
+  for (const list of [own, other]) {
+    if (!Array.isArray(list)) continue
+    for (const entry of list) {
+      if (entry === null || typeof entry !== 'object' || typeof entry.project !== 'string' || typeof entry.type !== 'string' || !Array.isArray(entry.seen)) continue
+      for (const observation of entry.seen) {
+        if (observation === null || typeof observation !== 'object' || typeof observation.id !== 'string' || observation.id === '' ||
+          !Number.isFinite(observation.at) || typeof observation.zero !== 'boolean' || now - observation.at > config.unsharedForgetMs) continue
+        let seen = entries.get(JSON.stringify([entry.project, entry.type]))
+        if (seen === undefined) { seen = new Map(); entries.set(JSON.stringify([entry.project, entry.type]), seen) }
+        if (!seen.has(observation.id)) seen.set(observation.id, { id: observation.id, at: observation.at, zero: observation.zero })
+      }
+    }
+  }
+  return [...entries].map(([key, seen]) => {
+    const [project, type] = JSON.parse(key) as [string, string]
+    return { project, type, seen: [...seen.values()].sort((a, b) => a.at - b.at || (a.id < b.id ? -1 : a.id > b.id ? 1 : 0)).slice(-config.maxUnsharedPings) }
+  }).sort((a, b) => byString(a.project, b.project) || byString(a.type, b.type))
+}
+
+const unshared = (entry: UnsharedEntry, config: Config): boolean => entry.seen.length === config.maxUnsharedPings && entry.seen.every(o => o.zero)
+
 export function initialState(session: string, calibration?: Calibration, config: Config = DEFAULT_CONFIG): CoreState {
   return {
     v: 1,
     session,
+    unsharedMarked: [],
     helpers: Object.create(null),
     pings: Object.create(null),
     calibration: calibration !== undefined ? copyOf(calibration) : { pingAfterMs: config.pingAfterStartMs, delays: [], lateness: [] },
@@ -307,10 +355,14 @@ export function initialState(session: string, calibration?: Calibration, config:
   }
 }
 
-/** a helper's state at the start of a generation; the permanent mark and the launch failures carry over */
-function startGeneration(row: AgentView, request: NonNullable<AgentView['lastRequest']>, before?: HelperState): HelperState {
+/** a helper's state at the start of a generation; the permanent mark, the launch failures and the
+ * project the core first saw the helper in carry over. `project` is the core's project, for a helper
+ * seen for the first time */
+function startGeneration(row: AgentView, request: NonNullable<AgentView['lastRequest']>, before: HelperState | undefined, project: string | undefined): HelperState {
   return strip<HelperState>({
     id: row.id,
+    type: row.type,
+    project: before !== undefined ? before.project : project,
     gen: request.at,
     base: request.at,
     model: request.model,
@@ -346,6 +398,7 @@ function depthOf(id: string, rows: Map<string, AgentView>): number {
 export function tick(state: CoreState, input: TickInput): TickOutput {
   const { now, agents, depthLimit, config } = input
   const s = copyOf(state)
+  if (input.project !== undefined) s.project = input.project
   const calibrateLogs: LogRecord[] = []
   const deadlineLogs: LogRecord[] = []
   const helperLogs: LogRecord[] = []
@@ -362,6 +415,18 @@ export function tick(state: CoreState, input: TickInput): TickOutput {
     }
   }
   s.lastTickAt = now
+  if (s.calibration.unshared !== undefined) {
+    s.calibration.unshared = mergeUnshared(s.calibration.unshared, undefined, { now, config })
+  }
+
+  const marked = (s.calibration.unshared ?? []).filter(entry => s.project !== undefined && entry.project === s.project && unshared(entry, config)).map(entry => entry.type).sort(byString)
+  // a resumed list that is not a list of strings counts as empty
+  const before = Array.isArray(s.unsharedMarked) && s.unsharedMarked.every(type => typeof type === 'string') ? s.unsharedMarked : []
+  for (const type of [...new Set([...before, ...marked])].sort(byString)) {
+    if (before.includes(type) === marked.includes(type)) continue
+    calibrateLogs.push({ ...calibrateLine(s, now, marked.includes(type) ? 'unshared' : 'unshared-end', s.calibration.pingAfterMs, s.calibration.pingAfterMs), agentType: type })
+  }
+  s.unsharedMarked = marked
 
   // a ping with no id yet takes the id of an own row of its helper that no ping holds and that
   // started at or after its launch: the row of an earlier ping started before it. the lowest id first
@@ -400,6 +465,14 @@ export function tick(state: CoreState, input: TickInput): TickOutput {
     const row = rows.get(id)
     if (row === undefined || row.own || isEnded(row.status)) delete s.helpers[id]
   }
+  const firstSeen: Record<string, string | null> = Object.create(null)
+  if (s.firstSeen !== null && typeof s.firstSeen === 'object' && !Array.isArray(s.firstSeen)) {
+    for (const [id, project] of Object.entries(s.firstSeen)) {
+      const row = rows.get(id)
+      if ((typeof project === 'string' || project === null) && row !== undefined && !row.own && !isEnded(row.status) && own(s.helpers, id) === undefined) firstSeen[id] = project
+    }
+  }
+  s.firstSeen = firstSeen
   const busy = new Set(Object.values(s.pings).map(p => p.helperId))
   const due: { h: HelperState; row: AgentView; latest: number }[] = []
   const ids = [...rows.keys()].filter(id => !rows.get(id)!.own).sort(byString)
@@ -408,15 +481,20 @@ export function tick(state: CoreState, input: TickInput): TickOutput {
     if (isEnded(row.status)) continue
     const request = requestOf(row)
     let h = own(s.helpers, id)
+    if (h === undefined && own(firstSeen, id) === undefined) firstSeen[id] = input.firstTick ? null : s.project ?? null
     const listed = pingStarts.get(id) ?? new Set<number>()
     if (request !== undefined) {
-      if (h === undefined) h = s.helpers[id] = startGeneration(row, request)
+      if (h === undefined) {
+        h = s.helpers[id] = startGeneration(row, request, undefined, firstSeen[id] ?? undefined)
+        delete firstSeen[id]
+      }
       // a request of a listed own ping row of the helper, or of one the memory still holds, is no new generation
       else if (request.at !== h.gen && !listed.has(request.at) && !(h.pingStarts ?? []).includes(request.at)) {
-        h = s.helpers[id] = startGeneration(row, request, h)
+        h = s.helpers[id] = startGeneration(row, request, h, s.project)
       }
     }
     if (h === undefined) continue
+    h.type = row.type
     for (const at of listed) remember(h, at)
 
     // rules 1 to 3 are silent; rules 4 and 5 log a stop line
@@ -427,6 +505,11 @@ export function tick(state: CoreState, input: TickInput): TickOutput {
     }
     if (h.permanent !== undefined) {
       onceLine(s, h, now, 'stop', h.permanent, row.pendingTool, helperLogs)
+      continue
+    }
+
+    if (row.type !== undefined && s.calibration.unshared?.some(entry => s.project !== undefined && entry.project === s.project && entry.type === row.type && unshared(entry, config))) {
+      onceLine(s, h, now, 'stop', 'unshared', row.pendingTool, helperLogs)
       continue
     }
 
@@ -466,6 +549,9 @@ export function tick(state: CoreState, input: TickInput): TickOutput {
     s.pings[key] = strip<PingState>({
       key,
       helperId: h.id,
+      project: s.project,
+      helperProject: h.project,
+      type: h.type,
       gen: h.gen,
       base: h.base,
       model: h.model,
@@ -568,6 +654,18 @@ export function stepFinished(
   if (helper !== undefined && serverToolUses > 0 && helper.permanent === undefined) helper.permanent = 'server-tools'
 
   const stopLogs: LogRecord[] = []
+  // only a ping of a helper first seen in the ping's own project says something about that project
+  if (ping.project !== undefined && ping.helperProject === ping.project && ping.type !== undefined && (outcome === 'reused' || (current && outcome === 'rewritten' && !miss && usage?.cache_read_input_tokens === 0))) {
+    const entries = wellFormed(s.calibration.unshared)
+    const before = entries.find(one => one.project === ping.project && one.type === ping.type)
+    if (!before?.seen.some(o => o.id === pingId)) {
+      const seen = [...(before?.seen ?? []), { id: pingId, at, zero: outcome !== 'reused' }]
+        .sort((a, b) => a.at - b.at || (a.id < b.id ? -1 : a.id > b.id ? 1 : 0)).slice(-config.maxUnsharedPings)
+      const entry = { project: ping.project, type: ping.type, seen }
+      s.calibration.unshared = [...entries.filter(one => one.project !== ping.project || one.type !== ping.type), entry].sort((a, b) => byString(a.project, b.project) || byString(a.type, b.type))
+    }
+  }
+
   if (helper !== undefined && current) {
     remember(helper, requestAt)
     helper.spent += cost
@@ -635,6 +733,7 @@ export function warmCount(state: CoreState, input: { now: number; agents: readon
   for (const row of rowsById(agents).values()) {
     if (row.own || !isActive(row.status) || requestOf(row) === undefined) continue
     const h = own(state.helpers, row.id)
+    if (row.type !== undefined && state.calibration.unshared?.some(entry => state.project !== undefined && entry.project === state.project && entry.type === row.type && unshared(entry, config))) continue
     if (h === undefined || !h.warm || !(now < h.base + config.ttlMs)) continue
     const at = requestOf(row)!.at
     // the row shows the current generation, or a request of one of the helper's own pings:

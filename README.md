@@ -13,6 +13,15 @@ helper. The fork makes one small request that reads, and so renews, the
 helper's cached prefix. The helper itself is not touched, and no notice of
 the ping reaches it or its parent.
 
+## Agent types with limited tools
+
+A ping of a helper whose agent type limits its tools can read none of the
+helper's cache, as seen on the Claude Code release used to build and test
+this plugin. After two pings of one agent type in a row read nothing in a
+project, the plugin stops pinging helpers of that type in that project. It
+tries the type again after 30 days. The log records when it stops pinging a
+type and when it starts again.
+
 ## Status
 
 Version 0.1.0, the first build (issue #1). Each release is a `v<version>`
@@ -23,11 +32,10 @@ Built and tested on Claude Code 2.1.332. The plugin covers subagents.
 Agent-team teammates are not tested yet.
 
 In tests on Claude Code 2.1.332, a fork shared its helper's cache when the
-helper had the session's full tool list. For a helper of an agent type that
-limits its tools, the fork's request read none of the helper's cache, so a
-ping would cost more than it saves. The plugin learns such agent types: after
-two pings of one type in a row read nothing, it stops pinging helpers of that
-type, and it tries the type again after 30 days.
+helper had the session's full tool list, and read none of it for a helper of
+an agent type that limits its tools (see "Agent types with limited tools").
+A live check on Claude Code 2.1.345 saw the same, and the plugin stopped
+pinging that agent type after two such pings.
 
 ## Install
 
@@ -45,9 +53,9 @@ To turn it off, disable or uninstall it in `/plugin`.
 - A ping is a fork of the helper that makes one request and runs no tool.
   The helper and its parent get no message and no notice from it.
 - Each ping, each helper the plugin stops or skips, and each change it learns
-  (its ping time, an agent type it stops pinging) is logged as one JSON line
-  in the plugin's data folder, `logs/<session id>.jsonl`: names and numbers
-  only, never the text of a message.
+  (its ping time, an agent type it stops pinging in a project) is logged as
+  one JSON line in the plugin's data folder, `logs/<session id>.jsonl`: names
+  and numbers only, never the text of a message.
 
 ## License
 
