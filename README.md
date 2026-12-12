@@ -50,8 +50,10 @@ To turn it off, disable or uninstall it in `/plugin`.
 
 - While the plugin keeps at least one helper's cache warm, the status line
   ends with ☀️ and the number of those helpers.
-- A ping is a fork of the helper that makes one request and runs no tool.
-  The helper and its parent get no message and no notice from it.
+- A ping is a fork of the helper that makes one request. The helper and
+  its parent get no message and no notice from it. The plugin refuses
+  each tool call of a ping; if a ping's request runs a server-side tool,
+  which the plugin cannot refuse, the plugin stops pinging that helper.
 - Each ping, each helper the plugin stops or skips, and each change it learns
   (its ping time, an agent type it stops pinging in a project) is logged as
   one JSON line in the plugin's data folder, `logs/<session id>.jsonl`: names
