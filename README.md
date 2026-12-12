@@ -2,11 +2,11 @@
 
 A Claude Code plugin that keeps a waiting helper agent's prompt cache warm.
 
-Claude Code's helper agents (subagents and agent-team teammates) use the
-five-minute prompt cache. A helper often waits longer than that inside its
-own task: blocked on a long command, or waiting on a background job it
-started. Its cache then expires, and its next request writes its whole
-context to the cache again, which costs many times what a cache read costs.
+Claude Code's helper agents (subagents) use the five-minute prompt cache. A
+helper often waits longer than that inside its own task: blocked on a long
+command, or waiting on a background job it started. Its cache then expires,
+and its next request writes its whole context to the cache again, which
+costs many times what a cache read costs.
 
 Just before a waiting helper's cache expires, agent-keepalive forks the
 helper. The fork makes one small request that reads, and so renews, the
@@ -24,12 +24,18 @@ type and when it starts again.
 
 ## Status
 
-In development. There is no release yet. The first build is tracked in
-issue #1.
+Version 0.1.0, the first build (issue #1). Each release is a `v<version>`
+tag, and the `stable` branch moves to it. Installs follow `stable`, so the
+install below works once the first release has moved `stable` there.
 
-## License
+Built and tested on Claude Code 2.1.332. The plugin covers subagents.
+Agent-team teammates are not tested yet.
 
-MIT. See [LICENSE](LICENSE).
+In tests on Claude Code 2.1.332, a fork shared its helper's cache when the
+helper had the session's full tool list, and read none of it for a helper of
+an agent type that limits its tools (see "Agent types with limited tools").
+A live check on Claude Code 2.1.345 saw the same, and the plugin stopped
+pinging that agent type after two such pings.
 
 ## Install
 
@@ -38,4 +44,21 @@ MIT. See [LICENSE](LICENSE).
 /plugin install agent-keepalive@claude-agent-keepalive
 ```
 
-There is no release yet, so the install does not work until the first one.
+To turn it off, disable or uninstall it in `/plugin`.
+
+## What you see
+
+- While the plugin keeps at least one helper's cache warm, the status line
+  ends with ☀️ and the number of those helpers.
+- A ping is a fork of the helper that makes one request. The helper and
+  its parent get no message and no notice from it. The plugin refuses
+  each tool call of a ping; if a ping's request runs a server-side tool,
+  which the plugin cannot refuse, the plugin stops pinging that helper.
+- Each ping, each helper the plugin stops or skips, and each change it learns
+  (its ping time, an agent type it stops pinging in a project) is logged as
+  one JSON line in the plugin's data folder, `logs/<session id>.jsonl`: names
+  and numbers only, never the text of a message.
+
+## License
+
+MIT. See [LICENSE](LICENSE).
