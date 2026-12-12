@@ -655,7 +655,7 @@ export function stepFinished(
 
   const stopLogs: LogRecord[] = []
   // only a ping of a helper first seen in the ping's own project says something about that project
-  if (ping.project !== undefined && ping.helperProject === ping.project && ping.type !== undefined && (outcome === 'reused' || (current && outcome === 'rewritten' && !miss && usage?.cache_read_input_tokens === 0))) {
+  if (ping.project !== undefined && ping.helperProject === ping.project && ping.type !== undefined && (outcome === 'reused' || (current && outcome === 'rewritten' && !miss && usage !== null && 10 * usage.cache_read_input_tokens < prefixOf(usage)))) {
     const entries = wellFormed(s.calibration.unshared)
     const before = entries.find(one => one.project === ping.project && one.type === ping.type)
     if (!before?.seen.some(o => o.id === pingId)) {
