@@ -267,11 +267,19 @@ function failedLine(state: CoreState, ping: PingState, at: number, reason: FailR
 
 export function classify(usage: Usage | null): Outcome {
   if (usage === null) return 'unknown'
+  const x = exactCounts(usage)
+  if (x !== undefined) {
+    if (x.r + x.w === 0n) return 'uncached'
+    // R >= 0.9 * P and W >= 0.5 * P
+    if (x.r * 10n >= x.p * 9n) return 'reused'
+    if (x.w * 2n >= x.p) return 'rewritten'
+    return 'partly'
+  }
+  // a count that is not a safe non-negative integer keeps the number form
   const r = usage.cache_read_input_tokens
   const w = usage.cache_creation_input_tokens
   const p = r + w + usage.input_tokens
   if (r + w === 0) return 'uncached'
-  // integer forms of R >= 0.9 * P and W >= 0.5 * P, free of rounding
   if (r * 10 >= p * 9) return 'reused'
   if (w * 2 >= p) return 'rewritten'
   return 'partly'
@@ -296,6 +304,26 @@ export function weightedCost(usage: Usage): number {
 }
 
 const prefixOf = (usage: Usage): number => usage.cache_read_input_tokens + usage.cache_creation_input_tokens + usage.input_tokens
+
+/** the counts R, W and P as exact integers, when R, W and I are each a safe non-negative integer (as the engine gives
+ * them): their sums and products can pass 2^53, where a number rounds. undefined for any other count */
+function exactCounts(usage: Usage): { r: bigint; w: bigint; p: bigint } | undefined {
+  const { cache_read_input_tokens: r, cache_creation_input_tokens: w, input_tokens: i } = usage
+  if (![r, w, i].every(n => Number.isSafeInteger(n) && n >= 0)) return undefined
+  return { r: BigInt(r), w: BigInt(w), p: BigInt(r) + BigInt(w) + BigInt(i) }
+}
+
+/** R < 0.1 * P, in integers 10 * R < P: a rewritten ping under this line counts as reading nothing (Calibration) */
+function readUnderTenth(usage: Usage): boolean {
+  const x = exactCounts(usage)
+  return x !== undefined ? 10n * x.r < x.p : 10 * usage.cache_read_input_tokens < prefixOf(usage)
+}
+
+/** W >= 0.1 * P, in integers 10 * W >= P: a large write (A ping's outcome) */
+function largeWrite(usage: Usage): boolean {
+  const x = exactCounts(usage)
+  return x !== undefined ? x.w * 10n >= x.p : usage.cache_creation_input_tokens * 10 >= prefixOf(usage)
+}
 
 // ---------------------------------------------------------------------------
 // the state
@@ -655,7 +683,7 @@ export function stepFinished(
 
   const stopLogs: LogRecord[] = []
   // only a ping of a helper first seen in the ping's own project says something about that project
-  if (ping.project !== undefined && ping.helperProject === ping.project && ping.type !== undefined && (outcome === 'reused' || (current && outcome === 'rewritten' && !miss && usage !== null && 10 * usage.cache_read_input_tokens < prefixOf(usage)))) {
+  if (ping.project !== undefined && ping.helperProject === ping.project && ping.type !== undefined && (outcome === 'reused' || (current && outcome === 'rewritten' && !miss && usage !== null && readUnderTenth(usage)))) {
     const entries = wellFormed(s.calibration.unshared)
     const before = entries.find(one => one.project === ping.project && one.type === ping.type)
     if (!before?.seen.some(o => o.id === pingId)) {
@@ -682,7 +710,7 @@ export function stepFinished(
     } else if (
       (outcome === 'rewritten' || outcome === 'partly') &&
       usage !== null &&
-      usage.cache_creation_input_tokens * 10 >= (prefix ?? 0) &&
+      largeWrite(usage) &&
       helper.mark === undefined
     ) {
       helper.mark = 'suspended'
