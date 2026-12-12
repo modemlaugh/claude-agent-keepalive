@@ -120,7 +120,7 @@ describe('the log file (The wiring)', () => {
     const kept = fresh()
     const old = Array.from({ length: 5000 }, (_, n) => JSON.stringify({ v: 1, old: n }))
     kept.files.set(LOG, `${old.join('\n')}\n`)
-    const w = await session($, on, { agents: [row('helper-a')], kept })
+    const w = await session($, on, { helpersAfterFirstTick: true, agents: [row('helper-a')], kept })
     await at(w, 275 * SECOND - 1)
     await w.clock.advance(2 * SECOND)
     await step($, pingOf(w, 'helper-a'), 0)

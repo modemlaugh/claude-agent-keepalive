@@ -17,7 +17,7 @@ test('R4P1 a current-copy result must not overtake its held start and deferred e
 
 acrossReload('R4P2 a holder report refused during persistence keeps its tick deferral', {},
   async ($, on, kept) => {
-    const w = await session($, on, { agents: [row('helper-a')], kept })
+    const w = await session($, on, { helpersAfterFirstTick: true, agents: [row('helper-a')], kept })
     await at(w, 274*SECOND)
     const heldKey = 'agent-keepalive/held/'
     const read = w.state.get(heldKey) ?? { value:{session:SESSION,agents:{}}, version:0 }

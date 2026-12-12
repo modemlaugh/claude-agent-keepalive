@@ -14,7 +14,7 @@ describe('the status line', () => {
   })
 
   test('☀️1 after a ping that reused the prefix, for five minutes from its request; a ping that read half adds nothing', { timeoutMs: LONG }, async ($, on) => {
-    const w = await session($, on, { agents: [row('helper-a'), row('helper-b')] })
+    const w = await session($, on, { helpersAfterFirstTick: true, agents: [row('helper-a'), row('helper-b')] })
     await at(w, 275 * SECOND - 1)
     expect(await statusLine($, w, 'base'), 'launched, not yet warm').toBe('base')
     w.usage.set(pingOf(w, 'helper-b'), HALF)
@@ -32,7 +32,7 @@ describe('the status line', () => {
   })
 
   test('nothing for a warm helper that has gone idle', async ($, on) => {
-    const w = await session($, on, { agents: [row('helper-a')] })
+    const w = await session($, on, { helpersAfterFirstTick: true, agents: [row('helper-a')] })
     await at(w, 275 * SECOND - 1)
     await runPing($, w, pingOf(w, 'helper-a'))
     await at(w, 285 * SECOND)

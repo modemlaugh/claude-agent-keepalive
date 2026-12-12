@@ -19,6 +19,8 @@ test('the default config holds the values of the design table', () => {
     backoffBaseMs: 30000,
     backoffMaxMs: 600000,
     maxLaunchFailures: 2,
+    maxUnsharedPings: 2,
+    unsharedForgetMs: 2592000000,
   })
 })
 

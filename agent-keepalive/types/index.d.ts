@@ -18,6 +18,7 @@ export type PendingTool = {
 /** What the core reads of one row of `$.agent.list()`, plus what the wiring knows of it. */
 export type AgentView = {
   id: string
+  type?: string
   status: AgentStatus
   parentId?: string
   kind: 'local_agent' | 'in_process_teammate'
@@ -49,9 +50,9 @@ export type Usage = {
 
 export type Outcome = 'reused' | 'partly' | 'rewritten' | 'uncached' | 'unknown' | 'failed'
 
-export type StopReason = 'cold' | 'exhausted' | 'suspended' | 'server-tools' | 'unforkable' | 'depth'
+export type StopReason = 'cold' | 'exhausted' | 'suspended' | 'server-tools' | 'unforkable' | 'depth' | 'unshared'
 export type SkipReason = 'no-slot' | 'backoff'
-export type CalibrateReason = 'miss' | 'delay'
+export type CalibrateReason = 'miss' | 'delay' | 'unshared' | 'unshared-end'
 export type FailReason = 'launch-denied' | 'launch-error' | 'deadline' | 'ended-early'
 
 export type Config = {
@@ -69,11 +70,17 @@ export type Config = {
   deadlineMs: number
   backoffBaseMs: number
   backoffMaxMs: number
+  maxUnsharedPings: number
+  unsharedForgetMs: number
   maxLaunchFailures: number
 }
 
 /** What calibration keeps, in the session's state and across sessions. */
+export type UnsharedObservation = { id: string; at: number; zero: boolean }
+export type UnsharedEntry = { project: string; type: string; seen: UnsharedObservation[] }
+
 export type Calibration = {
+  unshared?: UnsharedEntry[]
   pingAfterMs: number
   /** recent launch delays in ms, oldest first, at most `samples` */
   delays: number[]
@@ -84,6 +91,9 @@ export type Calibration = {
 /** One helper's state. */
 export type HelperState = {
   id: string
+  type?: string
+  /** the core's project when it first saw the helper, kept across its generations */
+  project?: string
   /** the current generation: the helper's real `lastRequest.at` */
   gen: number
   /** the moment the cache lifetime counts from */
@@ -112,6 +122,12 @@ export type HelperState = {
 
 /** One ping, from its launch until it ends. */
 export type PingState = {
+  /** session project at launch */
+  project?: string
+  /** helper type at launch */
+  type?: string
+  /** the helper's `project` at launch: the core's project when it first saw the helper */
+  helperProject?: string
   /** the core's key for the launch */
   key: string
   /** the agent id, once `launched` reports it */
@@ -136,6 +152,9 @@ export type PingState = {
 }
 
 export type CoreState = {
+  firstSeen?: Record<string, string | null>
+  project?: string
+  unsharedMarked?: string[]
   v: 1
   session: string
   helpers: Record<string, HelperState>
@@ -188,10 +207,11 @@ export type LogRecord = {
   pendingTimeoutMs?: number
   pendingBackground?: boolean
   pingAfterMs?: number
+  agentType?: string
   fromMs?: number
 }
 
-export type TickInput = { now: number; agents: readonly AgentView[]; depthLimit: number; config: Config }
+export type TickInput = { firstTick?: boolean; project?: string; now: number; agents: readonly AgentView[]; depthLimit: number; config: Config }
 export type TickOutput = { state: CoreState; launches: Launch[]; stops: string[]; logs: LogRecord[] }
 export type Logged = { state: CoreState; logs: LogRecord[] }
 

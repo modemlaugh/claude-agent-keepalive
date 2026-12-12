@@ -8,7 +8,7 @@ import { SECOND, T0, at, pingOf, row, runPing, session } from './engine-harness'
 
 describe('calibration across sessions', () => {
   test("the calibration is saved in $.store once a ping's delay is measured", async ($, on) => {
-    const w = await session($, on, { agents: [row('helper-a')] })
+    const w = await session($, on, { helpersAfterFirstTick: true, agents: [row('helper-a')] })
     await at(w, 275 * SECOND - 1)
     const ping = pingOf(w, 'helper-a')
     const launchAt = w.spawns[0]?.at ?? 0
