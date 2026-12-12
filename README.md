@@ -17,10 +17,13 @@ the ping reaches it or its parent.
 
 A ping of a helper whose agent type limits its tools can read none of the
 helper's cache, as seen on the Claude Code release used to build and test
-this plugin. After two pings of one agent type in a row read nothing in a
-project, the plugin stops pinging helpers of that type in that project. It
-tries the type again after 30 days. The log records when it stops pinging a
-type and when it starts again.
+this plugin. A later ping of such a helper can read a small part of the
+cache and write the rest again, so the plugin counts a ping that wrote the
+cache again in time and read less than a tenth of it as reading nothing.
+After two pings of one agent type in a row read nothing in a project, the
+plugin stops pinging helpers of that type in that project. It tries the
+type again after 30 days. The log records when it stops pinging a type and
+when it starts again.
 
 ## Status
 

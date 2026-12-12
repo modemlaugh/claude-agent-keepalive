@@ -63,7 +63,7 @@ The core takes them as a `Config` object. The wiring passes `DEFAULT_CONFIG`.
 | `backoffBaseMs` | 30000 | the first back-off after a failure |
 | `backoffMaxMs` | 600000 | the longest back-off |
 | `maxLaunchFailures` | 2 | launch failures in a row after which a helper is never pinged again |
-| `maxUnsharedPings` | 2 | pings in a row of one agent type in one project that read none of the cache in time, after which that type gets no pings in that project; also how many of an entry's latest observations are kept |
+| `maxUnsharedPings` | 2 | pings in a row of one agent type in one project that read nothing in time (less than a tenth of the prefix; Calibration, "Unshared agent types"), after which that type gets no pings in that project; also how many of an entry's latest observations are kept |
 | `unsharedForgetMs` | 2592000000 | how long an unshared observation is kept after its time (30 days) |
 
 ## Eligibility
@@ -164,10 +164,12 @@ later, and never below `pingAfterMinMs`. It is stored across sessions.
 - **Unshared agent types.** A fork of a helper whose agent type restricts its
   tools shares none of the helper's cache: on Claude Code 2.1.332 the fork's
   request reads none of it (seen in the live pilot; the request is larger
-  than the helper's prefix, and the cause is not known). What the pings show
-  is kept per project and agent type: two projects can define different
-  agents under one name, and the results of one must not stop the pings of
-  the other.
+  than the helper's prefix, and the cause is not known). A later fork of
+  such a helper can read a small head of the cache and write the rest again
+  (seen on Claude Code 2.1.345; most likely the head of an earlier fork's
+  entry, still cached). What the pings show is kept per project and agent
+  type: two projects can define different agents under one name, and the
+  results of one must not stop the pings of the other.
   - **The project** is the session's project root, as `$.session.root()`
     gives it (an absolute path, kept as given). The wiring reads it at each
     tick, since `/cd` or a worktree move can change it during a session (a
@@ -180,9 +182,10 @@ later, and never below `pingAfterMinMs`. It is stored across sessions.
     `maxUnsharedPings` of them. An observation is one ping's first-step
     result, `{ id, at, zero }`: the ping's agent id, the time of its
     first-step result (the `at` that `stepFinished` gets), and whether it
-    read nothing. A ping keeps its helper's agent type and the core's project
-    from its launch (`PingState.type`, `PingState.project`), and its
-    observation goes to the entry of that project and type.
+    read nothing (by the rule below). A ping keeps its helper's agent type
+    and the core's project from its launch (`PingState.type`,
+    `PingState.project`), and its observation goes to the entry of that
+    project and type.
   - The core also keeps, for each helper, the project it had when it first
     saw the helper (`HelperState.project`, kept across the helper's
     generations), and a ping keeps that one too (`PingState.helperProject`).
@@ -217,7 +220,15 @@ later, and never below `pingAfterMinMs`. It is stored across sessions.
     before the core's tick (a failed read, for example) does not count.
   - A ping of the current generation whose agent type and project are known,
     whose outcome is `rewritten` but not a confirmed miss, and whose usage
-    reads nothing (`R == 0`), adds an observation with `zero: true`.
+    reads less than a tenth of its prefix (`R < 0.1 * P`; in integers
+    `10 * R < P`), counts as reading nothing: it adds an observation with
+    `zero: true` (the field keeps its name). The line is the same tenth
+    that marks a large write (A ping's outcome). A ping that shares its
+    helper's cache reads nearly all of its prefix in time, far above the
+    line; a ping that shares none can still read the small head that an
+    earlier fork left in the cache. In the rules of unshared agent types, a
+    ping or an observation that "read nothing" is one that counts as
+    reading nothing by this rule, and a zero-read ping is such a ping.
   - A `reused` ping of a known agent type and project adds an observation
     with `zero: false`: a ping of any generation, also one whose helper has
     left the list. A `reused` ping shows that the type shares the cache,
@@ -326,8 +337,9 @@ What each does, for a ping of the current generation:
   The ping wrote the prefix again, so the base becomes its first-step time.
 - Any other `rewritten` or `partly` with `W >= 0.1 * P`: a large write with
   no known cause. Mark the generation `suspended`, log a `stop` line. A
-  `rewritten` one that read nothing (`R == 0`) also counts toward the
-  unshared mark of its agent type in its project (Calibration).
+  `rewritten` one that read less than a tenth of its prefix
+  (`R < 0.1 * P`) also counts toward the unshared mark of its agent type in
+  its project (Calibration).
 - `uncached`, `unknown`, or `partly` with a small write: no change to the
   base.
 - `failed`: start or double the back-off. A launch failure also counts
@@ -428,6 +440,9 @@ specification.
 
 - `classify` checks `R + W == 0` first: usage with nothing read or written
   is `uncached`, also when `P` is 0.
+- The unshared line compares integers, `10 * R < P`: a `rewritten` ping
+  that read exactly a tenth of its prefix (`10 * R == P`) does not count as
+  reading nothing.
 - A write split only in part is priced by its parts: `ephemeral_5m` at 1.25,
   `ephemeral_1h` at 2, and the rest of `cache_creation_input_tokens` at 1.25.
   A part the usage does not give counts as 0. A `ping` line carries

@@ -15,9 +15,9 @@ test('late misses do not count', () => {
   const cal = calibration({ unshared: [{ project: '/projects/demo', type: 'restricted', seen: [{ id: 'seed0', at: T0, zero: true }] }] })
   expect(ping('restricted', cal, REWRITTEN, 26000).state.calibration.unshared).toEqual(cal.unshared)
 })
-test('partial reads do not count', () => {
+test('a small partial read counts as reading nothing', () => {
   const cal = calibration({ unshared: [{ project: '/projects/demo', type: 'restricted', seen: [{ id: 'seed0', at: T0, zero: true }] }] })
-  expect(ping('restricted', cal, usage({ read: 1, write: 99999, input: 0 })).state.calibration.unshared).toEqual(cal.unshared)
+  expect(ping('restricted', cal, usage({ read: 1, write: 99999, input: 0 })).state.calibration.unshared).toEqual([{ project: '/projects/demo', type: 'restricted', seen: [{ id: 'seed0', at: T0, zero: true }, { id: 'p', at: T0 + DUE + 2000, zero: true }] }])
 })
 test('reuse resets the count', () => {
   expect(ping('restricted', calibration({ unshared: [{ project: '/projects/demo', type: 'restricted', seen: [{ id: 'seed0', at: T0, zero: true }] }] }), REUSED).state.calibration.unshared).toEqual([{ project: '/projects/demo', type: 'restricted', seen: [{ id: 'seed0', at: T0, zero: true }, { id: 'p', at: T0 + DUE + 2000, zero: false }] }])
