@@ -1,5 +1,5 @@
 import { expect, test } from 'claude-code/testing'
-import { mergeUnshared, stepFinished, tick, warmCount } from '../hooks/core'
+import { mergeUnshared, pingSettled, tick, warmCount } from '../hooks/core'
 import type { Config, UnsharedEntry, UnsharedObservation } from '../hooks/core'
 import { config, fresh, helper, REUSED, REWRITTEN, UNCACHED, PARTLY_SMALL, T0, DUE } from './core-fixtures'
 
@@ -92,22 +92,23 @@ test('result insertion and exact calibrate transitions before merge: seed 48273,
       const late = i >= 3 && rnd() < .3
       const at = T0 + DUE + (late ? 26000 : 2000) + (i < 3 ? i * 100 : Math.floor(rnd() * 4) * 100)
       state.helpers = {}
-      if (!departed) state.helpers.h = { id: 'h', type, gen: current ? T0 : T0 + 1, base: T0, spent: 0, pings: 0, launchFailures: 0, warm: false, logged: [] }
-      state.pings = { k: { project: '/projects/demo', helperProject: '/projects/demo', key: 'k', helperId: 'h', type, pingId: id, gen: T0, base: T0, launchAt: T0 + DUE, requestAt: T0 + DUE + (late ? 25001 : 1000), latenessMs: 0, measured: false, logged: false } }
+      if (!departed) state.helpers.h = { id: 'h', type, gen: current ? T0 : T0 + 1, base: T0, spent: 0, pings: 0, warm: false, logged: [] }
+      state.pings = { [id]: { id, project: '/projects/demo', helperProject: '/projects/demo', helperId: 'h', type, gen: T0, base: T0, launchAt: T0 + DUE, latenessMs: 0 } }
       if (type !== undefined && (outcome === 0 || (outcome === 1 && current && !departed && !late))) expected = reference([expected, [{ project: '/projects/demo', type, seen: [{ id, at, zero: outcome === 1 }] }]], at, cfg)
-      const args = { pingId: id, index: 0, at, usage: [REUSED, REWRITTEN, UNCACHED, PARTLY_SMALL][outcome]!, serverToolUses: 0, config: cfg }
-      const result = stepFinished(state, args)
+      const usage = [REUSED, REWRITTEN, UNCACHED, PARTLY_SMALL][outcome]!
+      const args = { id, result: { ran: true as const, usage }, requestAt: T0 + DUE + (late ? 25001 : 1000), at, config: cfg }
+      const result = pingSettled(state, args)
       state = result.state
       expect(state.calibration.unshared ?? [], `seed 48273 schedule ${n}/${i}: insertion`).toEqual(expected)
       const logs = result.logs.filter(l => l.event === 'calibrate' && l.reason === 'unshared')
       expect(logs, `seed 48273 schedule ${n}/${i}: results log no transition`).toEqual([])
       const markedNow = expected.filter(e => e.project === state.project && e.seen.length === cfg.maxUnsharedPings && e.seen.every(o => o.zero)).map(e => e.type).sort()
       const transitions = [...new Set([...lastMarked, ...markedNow])].sort().filter(type => lastMarked.includes(type) !== markedNow.includes(type)).map(type => ({ type, reason: markedNow.includes(type) ? 'unshared' : 'unshared-end', at, fromMs: state.calibration.pingAfterMs, pingAfterMs: state.calibration.pingAfterMs }))
-      const checked = tick(state, { now: at, agents: [], depthLimit: 5, config: cfg })
+      const checked = tick(state, { now: at, agents: [], config: cfg })
       expect(checked.logs.filter(l => l.agentType !== undefined).map(l => ({ type: l.agentType, reason: l.reason, at: l.at, fromMs: l.fromMs, pingAfterMs: l.pingAfterMs })), `seed 48273 schedule ${n}/${i}: tick transitions`).toEqual(transitions)
       lastMarked = markedNow
       state.unsharedMarked = checked.state.unsharedMarked
-      const duplicate = stepFinished(state, args)
+      const duplicate = pingSettled(state, args)
       expect(duplicate.state.calibration.unshared ?? [], `seed 48273 schedule ${n}/${i}: duplicate`).toEqual(expected)
       expect(duplicate.logs.filter(l => l.reason === 'unshared')).toEqual([])
     }
@@ -125,10 +126,10 @@ test('eligibility and warm status isolate every type: seed 48274, 200 cases', ()
     for (const [i, type] of types.entries()) {
       const id = `h${i}`, now = T0 + DUE
       const row = { ...helper(id, T0, { status: 'waiting' }), type }
-      state.helpers[id] = { id, type, gen: T0, base: T0, spent: 0, pings: 0, launchFailures: 0, warm: true, logged: [] }
+      state.helpers[id] = { id, type, gen: T0, base: T0, spent: 0, pings: 0, warm: true, logged: [] }
       const excluded = marked(entries, type, cfg)
       expect(warmCount(state, { now, agents: [row], config: cfg }), `seed 48274 case ${n}/${i}: status`).toBe(excluded ? 0 : 1)
-      const out = tick(state, { now, agents: [row], config: cfg, depthLimit: 5 })
+      const out = tick(state, { now, agents: [row], config: cfg })
       expect(out.launches.length, `seed 48274 case ${n}/${i}: eligible`).toBe(excluded ? 0 : 1)
       expect(out.logs.filter(l => l.event === 'stop' && l.reason === 'unshared').length).toBe(excluded ? 1 : 0)
     }

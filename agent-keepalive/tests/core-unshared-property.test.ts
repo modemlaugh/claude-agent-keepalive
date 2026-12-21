@@ -28,7 +28,7 @@ test('observation join laws and oracle across expiry, seed 11, 4000 schedules', 
   }
 })
 
-import { stepFinished } from '../hooks/core'
+import { pingSettled } from '../hooks/core'
 import type { UnsharedEntry } from '../hooks/core'
 import { T0, DUE, fresh, helper, tickAt, config as makeConfig, REUSED, REWRITTEN } from './core-fixtures'
 
@@ -43,23 +43,23 @@ test('core deliveries and random session joins match result oracle, seed 28, 200
       const id = `p${i}`, type = rnd() < .5 ? 'a' : 'z'
       const zero = rnd() < .6, current = rnd() < .7, late = rnd() < .25, departed = rnd() < .2
       const slot = Math.floor(rnd() * 3)
-      // Construct a pending first result, as the diagnosis model does. This
+      // Construct a ping in flight, as the diagnosis model does. This
       // keeps thousands of schedules cheap while running the real result path.
       const requestAt = T0 + DUE + (late ? 25001 : 1000)
       const at = requestAt + Math.floor(rnd() * 1000)
       let state = fresh(undefined, cfg)
       if (!departed) state.helpers.h = {
         id: 'h', type, gen: current ? T0 : T0 + 1, base: T0,
-        spent: 0, pings: 0, launchFailures: 0, warm: false, logged: [],
+        spent: 0, pings: 0, warm: false, logged: [],
       }
-      state.pings.k = {
-        project: '/projects/demo', helperProject: '/projects/demo', key: 'k', helperId: 'h', pingId: id, type, gen: T0, base: T0,
-        launchAt: T0 + DUE, requestAt, latenessMs: 0, measured: false, logged: false,
+      state.pings[id] = {
+        id, project: '/projects/demo', helperProject: '/projects/demo', helperId: 'h', type, gen: T0, base: T0,
+        launchAt: T0 + DUE, latenessMs: 0,
       }
       state.calibration.unshared = sessions[slot]!
-      const args = { pingId: id, index: 0, at, usage: zero ? REWRITTEN : REUSED, serverToolUses: 0, config: cfg }
-      state = stepFinished(state, args).state
-      if (rnd() < .5) state = stepFinished(state, args).state
+      const args = { id, result: { ran: true as const, usage: zero ? REWRITTEN : REUSED }, requestAt, at, config: cfg }
+      state = pingSettled(state, args).state
+      if (rnd() < .5) state = pingSettled(state, args).state
       sessions[slot] = state.calibration.unshared ?? []
       const names = sessions[slot]!.map(e => e.type)
       if (JSON.stringify(names) !== JSON.stringify([...names].sort())) throw new Error(`seed 28 schedule ${schedule}: core canonical order`)

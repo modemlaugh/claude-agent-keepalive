@@ -2,7 +2,7 @@
 // (docs/design.md, Calibration, "Unshared agent types": `HelperState.project`,
 // `PingState.helperProject`).
 import { test, expect } from 'claude-code/testing'
-import { initialState, tick, launched, stepStarted, stepFinished, pingEnded } from '../hooks/core'
+import { initialState, pingSettled, tick } from '../hooks/core'
 import type { AgentView, CoreState, LogRecord, Usage } from '../hooks/core'
 import { calibration, config, helper, T0, DUE, REWRITTEN, REUSED } from './core-fixtures'
 
@@ -10,16 +10,12 @@ const cfg = config()
 const A = '/projects/app'
 const B = '/projects/app-2'
 const typed = (id: string, at: number, type = 'x'): AgentView => ({ ...helper(id, at), type })
-const run = (s: CoreState, now: number, agents: AgentView[], project?: string) => tick(s, { now, agents, depthLimit: 5, config: cfg, project })
+const run = (s: CoreState, now: number, agents: AgentView[], project?: string) => tick(s, { now, agents, config: cfg, project })
 const typeLines = (logs: readonly LogRecord[]) => logs.filter(l => l.event === 'calibrate' && (l.agentType !== undefined || l.reason === 'unshared' || l.reason === 'unshared-end'))
 
-/** the ping `key` reported launched as `pingId` at `at`, its first step's result `usage` a second later, then its end */
-function whole(s: CoreState, key: string, pingId: string, at: number, usage: Usage) {
-  let st = launched(s, { key, pingId, at, config: cfg }).state
-  st = stepStarted(st, { pingId, index: 0, at: at + 1000 }).state
-  const f = stepFinished(st, { pingId, index: 0, at: at + 2000, usage, serverToolUses: 0, config: cfg })
-  return { state: pingEnded(f.state, { pingId, status: 'completed', at: at + 3000, config: cfg }).state, logs: f.logs }
-}
+/** the ping `id`, started a second after `at`, its result `usage` in a second later */
+const whole = (s: CoreState, id: string, at: number, usage: Usage) =>
+  pingSettled(s, { id, result: { ran: true, usage }, requestAt: at + 1000, at: at + 2000, config: cfg })
 
 for (const [name, usage] of [['zero-read', REWRITTEN], ['reused', REUSED]] as const) {
   test(`a helper first seen in ${A}, pinged after a /cd to ${B}: its ${name} result adds no observation`, () => {
@@ -29,7 +25,7 @@ for (const [name, usage] of [['zero-read', REWRITTEN], ['reused', REUSED]] as co
     expect(moved.launches.map(l => l.helperId)).toEqual(['h'])
     const ping = Object.values(moved.state.pings)[0]!
     expect([ping.project, ping.helperProject]).toEqual([B, A])
-    const r = whole(moved.state, moved.launches[0]!.key, 'p', T0 + DUE, usage)
+    const r = whole(moved.state, moved.launches[0]!.id, T0 + DUE, usage)
     expect(r.logs.filter(l => l.event === 'ping').map(l => l.outcome)).toEqual([usage === REUSED ? 'reused' : 'rewritten'])
     expect(r.state.calibration.unshared ?? []).toEqual([])
     // the rest of the result still counts: a reuse warms the helper
@@ -42,8 +38,8 @@ for (const [name, usage] of [['zero-read', REWRITTEN], ['reused', REUSED]] as co
     expect(s.helpers.h!.project).toBe(A)
     const back = run(s, T0 + DUE, [typed('h', T0)], A)
     expect(back.launches.map(l => l.helperId)).toEqual(['h'])
-    const r = whole(back.state, back.launches[0]!.key, 'p', T0 + DUE, usage)
-    expect(r.state.calibration.unshared).toEqual([{ project: A, type: 'x', seen: [{ id: 'p', at: T0 + DUE + 2000, zero: usage === REWRITTEN }] }])
+    const r = whole(back.state, back.launches[0]!.id, T0 + DUE, usage)
+    expect(r.state.calibration.unshared).toEqual([{ project: A, type: 'x', seen: [{ id: 'h@1270000', at: T0 + DUE + 2000, zero: usage === REWRITTEN }] }])
   })
 
   test(`a helper first seen while the core had no project adds no ${name} observation, in any generation`, () => {
@@ -52,14 +48,14 @@ for (const [name, usage] of [['zero-read', REWRITTEN], ['reused', REUSED]] as co
     const t = run(s, T0 + DUE, [typed('h', T0)], A)
     expect(t.state.project).toBe(A)
     expect(Object.values(t.state.pings)[0]!.helperProject).toBeUndefined()
-    let r = whole(t.state, t.launches[0]!.key, 'p1', T0 + DUE, usage)
+    let r = whole(t.state, t.launches[0]!.id, T0 + DUE, usage)
     expect(r.state.calibration.unshared ?? []).toEqual([])
     // a new generation of the same helper keeps the project it had when first seen: none
     const gen = T0 + DUE + 60_000
     const next = run(r.state, gen + DUE, [typed('h', gen)], A)
     expect(next.state.helpers.h!.gen).toBe(gen)
     expect(next.launches.map(l => l.helperId)).toEqual(['h'])
-    r = whole(next.state, next.launches[0]!.key, 'p2', gen + DUE, usage)
+    r = whole(next.state, next.launches[0]!.id, gen + DUE, usage)
     expect(r.state.calibration.unshared ?? []).toEqual([])
   })
 }
@@ -72,18 +68,18 @@ test(`a helper keeps the project it was first seen in across its generations; a 
   expect([s.helpers.h!.gen, s.helpers.h!.project, s.helpers.k!.project]).toEqual([gen, A, B])
   const t = run(s, gen + DUE, [typed('h', gen), typed('k', gen)], B)
   expect(t.launches.map(l => l.helperId)).toEqual(['h', 'k'])
-  const [kh, kk] = t.launches.map(l => l.key)
-  let r = whole(t.state, kh!, 'ph', gen + DUE, REWRITTEN)
-  r = whole(r.state, kk!, 'pk', gen + DUE, REWRITTEN)
-  expect(r.state.calibration.unshared).toEqual([{ project: B, type: 'x', seen: [{ id: 'pk', at: gen + DUE + 2000, zero: true }] }])
+  const [kh, kk] = t.launches.map(l => l.id)
+  let r = whole(t.state, kh!, gen + DUE, REWRITTEN)
+  r = whole(r.state, kk!, gen + DUE, REWRITTEN)
+  expect(r.state.calibration.unshared).toEqual([{ project: B, type: 'x', seen: [{ id: 'k@1330000', at: gen + DUE + 2000, zero: true }] }])
 })
 
 test('two helpers first seen before a /cd do not mark their type for the new project; a helper of the new project keeps its pings', () => {
   let s = run(initialState('s', calibration()), T0 + 5000, [typed('h1', T0, 'reviewer'), typed('h2', T0, 'reviewer')], A).state
   const moved = run(s, T0 + DUE, [typed('h1', T0, 'reviewer'), typed('h2', T0, 'reviewer')], B)
   expect(moved.launches.map(l => l.helperId)).toEqual(['h1', 'h2'])
-  s = whole(moved.state, moved.launches[0]!.key, 'p1', T0 + DUE, REWRITTEN).state
-  s = whole(s, moved.launches[1]!.key, 'p2', T0 + DUE, REWRITTEN).state
+  s = whole(moved.state, moved.launches[0]!.id, T0 + DUE, REWRITTEN).state
+  s = whole(s, moved.launches[1]!.id, T0 + DUE, REWRITTEN).state
   expect(s.calibration.unshared ?? []).toEqual([])
   const h3 = typed('h3', T0 + 60_000, 'reviewer')
   const later = run(s, T0 + 60_000 + DUE, [h3], B)
@@ -97,8 +93,8 @@ test('a reused ping whose helper left the list counts in the project its helper 
   // h leaves the list: its state is dropped, the ping keeps the helper's project
   const gone = run(s.state, T0 + DUE + 5000, [], A)
   expect(gone.state.helpers.h).toBeUndefined()
-  const r = whole(gone.state, s.launches[0]!.key, 'p', T0 + DUE + 5000, REUSED)
-  expect(r.state.calibration.unshared).toEqual([{ project: A, type: 'x', seen: [{ id: 'p', at: T0 + DUE + 7000, zero: false }] }])
+  const r = whole(gone.state, s.launches[0]!.id, T0 + DUE + 5000, REUSED)
+  expect(r.state.calibration.unshared).toEqual([{ project: A, type: 'x', seen: [{ id: 'h@1270000', at: T0 + DUE + 7000, zero: false }] }])
 })
 
 test('a reused ping launched after a /cd, whose helper then left the list, adds no observation', () => {
@@ -106,5 +102,5 @@ test('a reused ping launched after a /cd, whose helper then left the list, adds 
   const moved = run(s, T0 + DUE, [typed('h', T0)], B)
   s = run(moved.state, T0 + DUE + 5000, [], B).state
   expect(s.helpers.h).toBeUndefined()
-  expect(whole(s, moved.launches[0]!.key, 'p', T0 + DUE + 5000, REUSED).state.calibration.unshared ?? []).toEqual([])
+  expect(whole(s, moved.launches[0]!.id, T0 + DUE + 5000, REUSED).state.calibration.unshared ?? []).toEqual([])
 })

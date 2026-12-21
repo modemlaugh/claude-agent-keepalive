@@ -22,14 +22,14 @@ import {
   tickAt,
 } from './core-fixtures'
 
-/** one ping of helper-a (gen T0) launched at `launchAt`, its first step at `launchAt + delay` */
+/** one ping of helper-a (gen T0) launched at `launchAt`, its call started at `launchAt + delay` */
 function delayed(cal: Calibration, launchAt: number, delay: number, cfg: Config = config(), u = REUSED) {
-  const a = launchOne(fresh(cal, cfg), launchAt, [helper('helper-a', T0)], 'ping-1', cfg)
-  return measure(a.state, 'ping-1', launchAt + delay, u, cfg)
+  const a = launchOne(fresh(cal, cfg), launchAt, [helper('helper-a', T0)], cfg)
+  return measure(a.state, a.id, launchAt + delay, u, cfg)
 }
 
 describe('Calibration: delay samples', () => {
-  test("a ping's delay (first-step time minus launch time) is recorded when its first step's result comes in", () => {
+  test("a ping's delay (its start minus its launch time) is recorded when its result comes in", () => {
     const m = delayed(calibration(), T0 + DUE, 2_000)
     expect(m.state.calibration.delays).toEqual([2_000])
   })
@@ -147,23 +147,23 @@ describe('Calibration: lateness samples', () => {
 
 describe('Calibration: the confirmed miss', () => {
   // a measured delay of 10000 and no lateness: latest = base + 285000, and a
-  // first step 11000 after launch leaves the delay bound at 279000 (no delay move).
+  // start 11000 after launch leaves the delay bound at 279000 (no delay move).
   const cal = calibration({ delays: [10_000], lateness: [0] })
 
-  test('a rewritten ping whose first step is later than base + ttlMs - lateToleranceMs moves the ping time earlier by missStepMs', () => {
-    const m = delayed(cal, T0 + LATEST, 11_000, config(), REWRITTEN) // first step at T0 + 296000
+  test('a rewritten ping whose start is later than base + ttlMs - lateToleranceMs moves the ping time earlier by missStepMs', () => {
+    const m = delayed(cal, T0 + LATEST, 11_000, config(), REWRITTEN) // its start is T0 + 296000
     expect(m.state.calibration.pingAfterMs).toBe(255_000)
     const line = one(lines(m.logs, 'calibrate'))
     expect(line).toMatchObject({ v: 1, event: 'calibrate', session: SESSION, reason: 'miss', fromMs: 270_000, pingAfterMs: 255_000 })
   })
-  test('a confirmed miss moves the base to its first-step time, with no suspension', () => {
+  test('a confirmed miss moves the base to its start, with no suspension', () => {
     const m = delayed(cal, T0 + LATEST, 11_000, config(), REWRITTEN)
     expect(m.state.helpers['helper-a']?.base).toBe(T0 + 296_000)
     expect(m.state.helpers['helper-a']?.mark).toBeUndefined()
     expect(lines(m.logs, 'stop')).toEqual([])
   })
-  test('a rewritten ping with its first step exactly at base + ttlMs - lateToleranceMs is not late: suspended, no timing move', () => {
-    const m = delayed(cal, T0 + LATEST, 10_000, config(), REWRITTEN) // first step at T0 + 295000
+  test('a rewritten ping with its start exactly at base + ttlMs - lateToleranceMs is not late: suspended, no timing move', () => {
+    const m = delayed(cal, T0 + LATEST, 10_000, config(), REWRITTEN) // its start is T0 + 295000
     expect(m.state.calibration.pingAfterMs).toBe(270_000)
     expect(lines(m.logs, 'calibrate')).toEqual([])
     expect(m.state.helpers['helper-a']?.mark).toBe('suspended')

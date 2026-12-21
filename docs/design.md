@@ -526,7 +526,8 @@ specification.
 **Refused pings**
 
 - The launch counts the ping in its generation's ping count, and the refusal
-  takes it out again.
+  takes it out again. The count never goes below 0: a helper that left the list
+  and came back has a new state, which did not count the ping.
 - A helper counts as refused in its current generation while its logged
   reasons (`HelperState.logged`) hold `refused`. No other field says so. A new
   generation resets it.

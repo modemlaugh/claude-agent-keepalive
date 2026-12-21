@@ -3,14 +3,14 @@ import { initialState, tick, mergeUnshared, warmCount } from '../hooks/core'
 import { config, T0, DUE, helper, launchOne, measure, REWRITTEN, REUSED, fresh } from './core-fixtures'
 const cfg = config()
 const entry = (project: string, type: string, at = T0) => ({ project, type, seen: [{ id: 'a', at, zero: true }, { id: 'b', at, zero: true }] })
-const run = (state: ReturnType<typeof fresh>, project?: string, now = T0 + DUE) => tick(state, { project, now, agents: [{ ...helper('h', T0), type: 'x' }], depthLimit: 5, config: cfg })
+const run = (state: ReturnType<typeof fresh>, project?: string, now = T0 + DUE) => tick(state, { project, now, agents: [{ ...helper('h', T0), type: 'x' }], config: cfg })
 
 test('B1 observations retain launch project and type through project and row changes', () => {
-  const l = launchOne(fresh(), T0 + DUE, [{ ...helper('h', T0), type: 'x' }], 'p')
+  const l = launchOne(fresh(), T0 + DUE, [{ ...helper('h', T0), type: 'x' }])
   const switched = run(l.state, '/projects/other', T0 + DUE + 5000)
   switched.state.helpers.h!.type = 'changed'
   for (const usage of [REWRITTEN, REUSED]) {
-    const r = measure(switched.state, 'p', T0 + DUE + 6000, usage)
+    const r = measure(switched.state, l.id, T0 + DUE + 6000, usage)
     expect(r.state.calibration.unshared?.map(e => [e.project, e.type])).toEqual([['/projects/demo', 'x']])
   }
 })
@@ -34,9 +34,9 @@ test('B2 B3 B5 only current project holds helpers and affects status; failed rea
 })
 
 test('B5 a ping launched before any project read adds no observation', () => {
-  const l = launchOne(initialState('s'), T0 + DUE, [{ ...helper('h', T0), type: 'x' }], 'p')
+  const l = launchOne(initialState('s'), T0 + DUE, [{ ...helper('h', T0), type: 'x' }])
   l.state.project = '/projects/later'
-  expect(measure(l.state, 'p', T0 + DUE, REUSED).state.calibration.unshared ?? []).toEqual([])
+  expect(measure(l.state, l.id, T0 + DUE, REUSED).state.calibration.unshared ?? []).toEqual([])
 })
 
 test('B6 merge validates projects, isolates identical types and ids, sorts project then type', () => {
@@ -62,8 +62,8 @@ test('B8 B10 tick logs store marks, project transitions and expiry in type name 
 
 test('B9 result learns mark silently; transient marks between ticks log nothing', () => {
   const s = fresh({ pingAfterMs: DUE, delays: [], lateness: [], unshared: [{ ...entry('/projects/demo', 'x'), seen: [{ id: 'seed', at: T0, zero: true }] }] })
-  const l = launchOne(s, T0 + DUE, [{ ...helper('h', T0), type: 'x' }], 'p')
-  const r = measure(l.state, 'p', T0 + DUE, REWRITTEN)
+  const l = launchOne(s, T0 + DUE, [{ ...helper('h', T0), type: 'x' }])
+  const r = measure(l.state, l.id, T0 + DUE, REWRITTEN)
   expect(r.logs.filter(l => l.event === 'calibrate' && l.agentType !== undefined)).toEqual([])
   expect(run(r.state).logs.some(l => l.event === 'calibrate' && l.reason === 'unshared')).toBe(true)
   r.state.calibration.unshared = []

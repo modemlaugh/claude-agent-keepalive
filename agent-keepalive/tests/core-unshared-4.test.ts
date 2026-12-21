@@ -25,7 +25,7 @@ import { fresh, calibration, T0, DUE, helper, wholePing, REWRITTEN, lines, tickA
 
 test('U28-2 unshared calibrate lines have the fields required for calibrate', () => {
   const r = wholePing(fresh(calibration({ unshared: [{ project: '/projects/demo', type: 'restricted', seen: [{ id: 'seed', at: T0, zero: true }] }] })), T0 + DUE,
-    [{ ...helper('a', T0), type: 'restricted' }], 'p', T0 + DUE + 1000, REWRITTEN)
+    [{ ...helper('a', T0), type: 'restricted' }], T0 + DUE + 1000, REWRITTEN)
   const line = lines(tickAt(r.state, T0 + DUE + 5000, []).logs, 'calibrate', 'unshared')[0]!
   expect(line.pingAfterMs).toBe(r.state.calibration.pingAfterMs)
   expect(line.fromMs).toBe(270000)
