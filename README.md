@@ -27,18 +27,20 @@ when it starts again.
 
 ## Status
 
-Version 0.1.0, the first build (issue #1). Each release is a `v<version>`
-tag, and the `stable` branch moves to it. Installs follow `stable`, so the
-install below works once the first release has moved `stable` there.
+Version 0.1.1. Each release is a `v<version>` tag, and the `stable` branch
+moves to it. Installs follow `stable`.
 
-Built and tested on Claude Code 2.1.332. The plugin covers subagents.
-Agent-team teammates are not tested yet.
+Built on Claude Code 2.1.332, and last tested on 2.1.354 with Opus 5.6 and
+Sonnet 5.6. The plugin covers subagents. Agent-team teammates are not tested
+yet.
 
 In tests on Claude Code 2.1.332, a fork shared its helper's cache when the
 helper had the session's full tool list, and read none of it for a helper of
 an agent type that limits its tools (see "Agent types with limited tools").
 A live check on Claude Code 2.1.345 saw the same, and the plugin stopped
-pinging that agent type after two such pings.
+pinging that agent type after two such pings. A check on 2.1.354 saw the same
+sharing: pings reused the cache of full-tool helpers on Opus 5.6 and Sonnet
+5.6, and read none of a tool-limited helper's.
 
 ## Install
 

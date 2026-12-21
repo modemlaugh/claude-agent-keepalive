@@ -37,10 +37,14 @@ this file disagree, one of them is wrong: fix it, in the same pull request.
   as `cache_read_input_tokens + cache_creation_input_tokens + input_tokens`.
 - **Weighted tokens**: tokens priced in units of one uncached input token:
   input 1, a five-minute cache write 1.25, a one-hour cache write 2, a cache
-  read at the model's read price, output 5. The read price is 0.05 for a
-  model whose id contains `opus-5-5` or `sonnet-5-5`, and 0.1 for any other
-  model. A cache write that the usage does not split by lifetime is priced
-  as a five-minute write.
+  read at the model's read price, output 5. These are the ratios of the
+  published price list. The read price is 0.025 for Fable and Mythos 5.1 and
+  5.2 (an id that contains `fable-5-1`, `fable-5-2`, `mythos-5-1` or
+  `mythos-5-2`), 0.05 for Opus and Sonnet 5.5 and 5.6 (`opus-5-5`,
+  `opus-5-6`, `sonnet-5-5` or `sonnet-5-6`), and 0.1 for any other model. A
+  digit right after the version is the start of a date, so
+  `claude-fable-5-20260609` is not 5.2. A cache write that the usage does not
+  split by lifetime is priced as a five-minute write.
 
 ## Constants
 
