@@ -27,9 +27,8 @@ when it starts again.
 
 ## Status
 
-Version 0.1.0, the first build (issue #1). Each release is a `v<version>`
-tag, and the `stable` branch moves to it. Installs follow `stable`, so the
-install below works once the first release has moved `stable` there.
+Version 0.1.1. Each release is a `v<version>` tag, and the `stable` branch
+moves to it. Installs follow `stable`.
 
 Built on Claude Code 2.1.332, and last tested on 2.1.354 with Opus 5.6 and
 Sonnet 5.6. The plugin covers subagents. Agent-team teammates are not tested
