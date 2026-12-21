@@ -285,8 +285,17 @@ export function classify(usage: Usage | null): Outcome {
   return 'partly'
 }
 
+/** the cache-read prices that differ from the standard one, in units of one uncached input token (the ratios of the
+ * published price list). a digit after the version is a date (claude-fable-5-20260609 is 5.0), not a match */
+const READ_PRICES: readonly (readonly [RegExp, number])[] = [
+  [/(?:fable|mythos)-5-[12](?!\d)/, 0.025],
+  [/(?:opus|sonnet)-5-[56](?!\d)/, 0.05],
+]
+const STANDARD_READ_PRICE = 0.1
+
 export function readPrice(model: string): number {
-  return typeof model === 'string' && (model.includes('opus-5-5') || model.includes('sonnet-5-5')) ? 0.05 : 0.1
+  if (typeof model !== 'string') return STANDARD_READ_PRICE
+  return READ_PRICES.find(([id]) => id.test(model))?.[1] ?? STANDARD_READ_PRICE
 }
 
 export function weightedCost(usage: Usage): number {

@@ -15,10 +15,34 @@ describe('Terms: the read price', () => {
   test('an id that contains sonnet-5-5 with more around it reads at 0.05', () => {
     expect(readPrice('claude-sonnet-5-5-20260101')).toBe(0.05)
   })
+  test('an opus-5-6 or a sonnet-5-6 model reads at 0.05', () => {
+    expect(readPrice('claude-opus-5-6')).toBe(0.05)
+    expect(readPrice('claude-sonnet-5-6')).toBe(0.05)
+  })
+  test('a fable or a mythos model of 5.1 or 5.2 reads at 0.025', () => {
+    expect(readPrice('claude-fable-5-1')).toBe(0.025)
+    expect(readPrice('claude-fable-5-2')).toBe(0.025)
+    expect(readPrice('claude-mythos-5-1')).toBe(0.025)
+    expect(readPrice('claude-mythos-5-2')).toBe(0.025)
+  })
+  test('a platform prefix, a date or a context suffix around the id does not change the price', () => {
+    expect(readPrice('global.anthropic.claude-opus-5-6')).toBe(0.05)
+    expect(readPrice('claude-opus-5-6[1m]')).toBe(0.05)
+    expect(readPrice('claude-fable-5-2-20261101')).toBe(0.025)
+    expect(readPrice('claude-fable-5-2[1m]')).toBe(0.025)
+  })
   test('any other model reads at 0.1', () => {
     expect(readPrice('claude-opus-4-1')).toBe(0.1)
     expect(readPrice('claude-sonnet-4-5')).toBe(0.1)
     expect(readPrice('claude-haiku-4-5')).toBe(0.1)
+    expect(readPrice('claude-opus-5')).toBe(0.1)
+    expect(readPrice('claude-sonnet-5')).toBe(0.1)
+    expect(readPrice('claude-haiku-5-5')).toBe(0.1)
+    expect(readPrice('claude-fable-5')).toBe(0.1)
+  })
+  test('the first digit of a date is not a minor version', () => {
+    expect(readPrice('claude-fable-5-20260609')).toBe(0.1)
+    expect(readPrice('claude-mythos-5-20260609')).toBe(0.1)
   })
 })
 
