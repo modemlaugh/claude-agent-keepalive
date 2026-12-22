@@ -366,7 +366,8 @@ A ping that did not run has the outcome `failed`, with a reason: `api-error`,
 What each does, for a ping of the current generation:
 
 - `reused`: the base becomes the ping's start, and the helper is warm until
-  `base + ttlMs`. The back-off resets.
+  `base + ttlMs`, or until a later ping moves the base for a part of the
+  prefix only (below). The back-off resets.
 - `rewritten` that is a confirmed miss (Calibration): move the ping time.
   The ping wrote the prefix again, so the base becomes its start.
 - Any other `rewritten` or `partly` with `W >= 0.1 * P`: a large write with

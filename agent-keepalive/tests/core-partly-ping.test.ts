@@ -32,6 +32,29 @@ describe('renewing the part that a ping reads', () => {
     }
   }
 
+  for (const [model, priceFortieths, covered] of [
+    ['claude-fable-5-1', 1, 400],
+    ['claude-opus-5-5', 2, 100],
+    ['claude-opus-4-1', 4, 100],
+  ] as const) {
+    test(`${model} suspends at every whole-input saving through 2000 read tokens`, () => {
+      let cases = 0
+      for (let read = 1; read <= 2_000; read++) {
+        const input = (50 - 2 * priceFortieths) * read / 40 - 5
+        if (!Number.isInteger(input) || input < 0 || read >= 0.9 * (read + input)) continue
+        cases++
+        for (const below of [false, true]) {
+          const agents = [helper('helper-a', T0, { model })]
+          const a = launchOne(fresh(), T0 + DUE, agents)
+          const m = measure(a.state, a.id, T0 + DUE + 1_000,
+            usage({ read, write: 0, input: input - Number(below), output: 1 }))
+          expect(m.state.helpers['helper-a']?.mark).toBe(below ? undefined : 'suspended')
+        }
+      }
+      expect(cases).toBe(covered)
+    })
+  }
+
   test('moves the base to the start and launches exactly at the new due time without warming', () => {
     const a = launchOne(fresh(), T0 + DUE, A)
     const start = T0 + DUE + 1_000

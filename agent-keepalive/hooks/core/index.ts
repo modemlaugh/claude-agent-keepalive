@@ -304,6 +304,9 @@ export function weightedCost(usage: Usage, model: string | undefined): number {
   )
 }
 
+// every price is a whole number of fortieths, so two weighted sums compare exactly in these units
+const fortieths = (weighted: number): number => Math.round(weighted * 40)
+
 const prefixOf = (usage: Usage): number => usage.cache_read_input_tokens + usage.cache_creation_input_tokens + usage.input_tokens
 
 /** the counts R, W and P as exact integers, when R, W and I are each a safe non-negative integer (as the engine gives
@@ -648,7 +651,7 @@ export function pingSettled(
     } else if (miss) {
       // the ping wrote the prefix again
       helper.base = requestAt
-    } else if (outcome === 'partly' && usage.cache_creation_input_tokens === 0 && helper.spent < (1.25 - readPrice(helper.model)) * usage.cache_read_input_tokens) {
+    } else if (outcome === 'partly' && usage.cache_creation_input_tokens === 0 && fortieths(helper.spent) < fortieths((1.25 - readPrice(helper.model)) * usage.cache_read_input_tokens)) {
       // it renewed the part that it read, and the pings have cost less than that part is worth: go on.
       // the rest expires, so the helper is not warm
       helper.base = requestAt
