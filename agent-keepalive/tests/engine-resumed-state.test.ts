@@ -71,7 +71,7 @@ for (const { name, change } of cases) {
     expect(await statusLine($, w, 'base')).toBe('base')
     await at(w, 270000)
     expect(callsOf(w, 'h')).toHaveLength(1)
-    expect(await statusLine($, w, 'base')).toBe('base ☀️1')
+    expect(await statusLine($, w, 'base')).toBe('base ♨️1')
   })
 }
 

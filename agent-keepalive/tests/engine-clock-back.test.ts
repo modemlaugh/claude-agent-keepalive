@@ -21,7 +21,7 @@ for (const refusal of [false, true]) {
       expect(callsOf(w, 'a')).toHaveLength(2)
       expect(logLines(w).filter(l => l.reason === (refusal ? 'refused' : 'timeout'))).toEqual([])
       expect(logLines(w).filter(l => l.helper === 'a' && l.outcome === 'reused')).toHaveLength(1)
-      expect(await statusLine($, w, 'base')).toBe('base ☀️2')
+      expect(await statusLine($, w, 'base')).toBe('base ♨️2')
     })
   }
 }

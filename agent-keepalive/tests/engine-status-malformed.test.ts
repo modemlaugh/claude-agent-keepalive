@@ -19,7 +19,7 @@ class FailsFirstRead<K, V> extends Map<K, V> {
 test('a malformed calibration list read again by a session start, the store read failing, hides no warm helper before the next tick', async ($, on) => {
   const w = await session($, on, { agents: [row('h')] })
   await at(w, 270000)
-  expect(await statusLine($, w, 'base')).toBe('base ☀️1')
+  expect(await statusLine($, w, 'base')).toBe('base ♨️1')
   const held = w.state.get('agent-keepalive/core/')!
   const value = JSON.parse(JSON.stringify(held.value))
   value.calibration.unshared = 7
@@ -29,5 +29,5 @@ test('a malformed calibration list read again by a session start, the store read
   w.store = store
   await startAgain($)
   expect(store.failed).toBe(true)
-  expect(await statusLine($, w, 'base')).toBe('base ☀️1')
+  expect(await statusLine($, w, 'base')).toBe('base ♨️1')
 })
