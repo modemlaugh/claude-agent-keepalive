@@ -1128,8 +1128,8 @@ Broken rows are counted and passed over.
 of the two parts of `cache_creation`: `ephemeral_5m_input_tokens` and
 `ephemeral_1h_input_tokens`. So a split that is absent, or that does not add up,
 loses no written token. `W1` is the part `ephemeral_1h_input_tokens`. A count
-that is missing, negative, not finite or not a number is 0. Such a row still
-counts.
+that is missing, or that is not a whole number from 0 to 2^53 - 1, is 0. Such a
+row still counts.
 
 **A request** is the rows of one log with one `message.id`, also when other rows
 stand between them. Its start is the earliest time of its rows, its end the
