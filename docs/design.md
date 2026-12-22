@@ -1153,10 +1153,11 @@ the log's order, that has one that is a text and not empty.
 
 **A request in several logs** (a resumed or forked session copies rows) counts
 once, with the wait before it, in the log that owns it: of the logs that hold
-it, the one whose first row is the oldest (the request's start there), then the
-one with the smallest path (compared by code units). In the other logs it counts
-for nothing, but it still is the request before the next one. So the report does
-not depend on the order in which the files were read.
+it, the one whose first row is the oldest (the earliest start among the log's
+requests, of any kind), then the one with the smallest path (compared by code
+units). In the other logs it counts for nothing, but it still is the request
+before the next one. So the report does not depend on the order in which the
+files were read.
 
 - The kinds do not matter for this: an id that is a helper's in one log and a
   main conversation's in another has one owner.
