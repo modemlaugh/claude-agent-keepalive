@@ -895,15 +895,17 @@ plain English for Claude to follow, and it must hold:
   When it is not there either, tell the user to type the command again, and
   that the plugin needs Claude Code 2.1.339 or later;
 - step 2's question: the number of logs and their size; that the plugin takes
-  the times, the token counts, the model, the message ids, the project folder
-  and how the run was started, and no text of a message; that the report, which
+  the times, the token counts, the model, the message ids, the project folder,
+  how the run was started and whether a helper made the request, and no text of
+  a message; that the report, which
   Claude reads, holds counts, token sums, percentages, the cache settings and
   their sources, the settings file's path, and at most five project folders for
   each of the two groups of headless runs;
 - to ask in the text of the reply and end the turn. An answer given in a
   question tool's dialog is no prompt, so `analyze` would be refused;
 - to go on only after a yes. On a no, stop. On anything else, answer it and ask
-  again;
+  again. When the user wants another number of days, call `look` with it and
+  start again from the question;
 - to show the report whole, and to add no number of its own;
 - step 4: only a change that the report offers ("The change:" with a settings
   file), one at a time or both in one question, with the exact line and the
@@ -970,7 +972,7 @@ applies answers:
 |---|---|
 | `SUBAGENT` | `This tool works in the main conversation only, not in a subagent.` |
 | `BAD_ACTION` | ``The action must be `look`, `analyze` or `settings`.`` |
-| `BAD_DAYS` | `The number of days must be a whole number from 1 to 365. Nothing was looked at. Tell the user the range.` |
+| `BAD_DAYS` | ``Refused: `days` must be a whole number from 1 to 365, given as a number and not as a text. Nothing was looked at. If the user's own number is not in the range, tell the user the range.`` |
 | `NO_COMMAND` | `Refused, and no log was opened: the user has not typed /agent-keepalive optimize in this session, or the session was cleared since. Ask the user to type it.` |
 | `NO_LOOK` | ``Refused, and no log was opened: first call `look`, tell the user what will be read, ask for an OK and end your turn.`` |
 | `NO_ANSWER` | ``Refused, and no log was opened: the user has not answered since the last `look`. Tell the user what will be read, ask for an OK in your reply and end your turn. Call `analyze` only after a yes.`` |
@@ -1008,9 +1010,9 @@ starts over. It holds the last `look` that answered with the numbers.
 | `typed`, `looked`, `answered` | a `look` answers with the numbers | `looked`, with that `look` |
 | any | a `look` that is refused, stopped or failed | no change |
 | `looked` | a person's prompt | `answered` |
-| `answered` | that prompt is taken back, and no other came | `looked` |
+| `answered` | a prompt is taken back, and no other person's prompt since the `look` stands | `looked` |
 | `idle`, `typed`, `answered` | a person's prompt | no change |
-| any | `analyze`, `settings`, the command alone or with another word | no change |
+| any | `analyze`, `settings`, the command alone or with another word, a `session.start` that comes again in the same copy | no change |
 
 | State | What `analyze` answers |
 |---|---|
@@ -1047,8 +1049,8 @@ configuration folder that were modified in the window.
 
 - **The configuration folder** is `CLAUDE_CONFIG_DIR`, or `.claude` in the home
   folder, which `HOME` or else `USERPROFILE` names. A variable that is empty, or
-  whose read fails, counts as not set. A slash at the end of a value is left
-  out.
+  whose read fails, counts as not set. Slashes at the end of a value are left
+  out, so `HOME=/` gives `/.claude`.
 - **The window** is fixed by `look`: `until` is the clock at its start, and
   `since` is `until - days * 86400000`. A file is in the window when its
   `mtimeMs` is `since` or later. `analyze` uses the same `since` and `until`,
@@ -1076,7 +1078,8 @@ configuration folder that were modified in the window.
 
 - A size is `less than 1 MB` below 1,000,000 bytes, then whole megabytes
   (`118 MB`), and from 1,000,000,000 bytes on gigabytes with one decimal. Both
-  are rounded, a half up, and the unit is chosen before the rounding.
+  are rounded, a half up, and the unit is chosen before the rounding. A size has
+  no comma (`1000 MB`).
 - With folders that could not be listed, a line between the two says
   `2 folders could not be listed: their logs are not counted.`
 - With no log, the first line is the first one below. In the state `idle` the
@@ -1103,7 +1106,8 @@ fall anywhere: the reader keeps the bytes after the last newline, and puts them
 before the next range. What it answers depends on the file's bytes alone, and
 not on where they were cut.
 
-Each line that is not blank is parsed. These steps come in this order:
+Each line that is not blank is parsed. Bytes that are not UTF-8 are replaced, as
+`TextDecoder` does. These steps come in this order:
 
 1. A line that does not parse is a broken row. So is a line of more than
    33,554,432 bytes (32 MiB), which is not kept: the reader goes on after its
@@ -1263,11 +1267,11 @@ A group with no run has no row and no advice.
   with at most five project folders as exceptions. For each of the two
   lifetimes, as the base, take as exceptions the five folders that save most
   with the other one, among those that save 5% or more of their cost at the
-  base. The cheaper of the two results is the advice. The change is
-  `CLAUDE_CODE_PROMPT_CACHE_TTL` in what starts the runs: the user's settings do
-  not reach a run with `--bare` or with `--setting-sources` that leaves the
-  user's out. Claude names the line and does not look for the launcher unless
-  the user asks.
+  base, and more than 0. The cheaper of the two results is the advice. The
+  change is `CLAUDE_CODE_PROMPT_CACHE_TTL` in what starts the runs: the user's
+  settings do not reach a run with `--bare` or with `--setting-sources` that
+  leaves the user's out. Claude names the line and does not look for the
+  launcher unless the user asks.
 - When the advice for main conversations is a change, the report also says what
   that setting would do to the headless runs, since `promptCacheTtl` covers them
   too: the cost now of both headless groups together, and their cost with every
@@ -1281,7 +1285,8 @@ A group with no run has no row and no advice.
   one whose base is the lifetime in use. The two are often equal: with five
   folders or fewer on each side, both bases lead to the best lifetime for each
   folder.
-- Folders that save the same come in the order of their paths, by code units.
+- Folders that save the same come in the order of their paths, by code units,
+  and the temporary folders last.
 
 ### The folders
 
@@ -1293,15 +1298,17 @@ A group with no run has no row and no advice.
   drive letter, a colon and a slash. The letters' case must be equal. So
   `/tmpfiles` is not a temporary folder.
 - **The home folder** is `HOME`, or else `USERPROFILE`, without a slash at the
-  end. A path that is the home folder, or below it, is written with `~` in its
-  place. An empty home folder or `/` replaces nothing.
+  end. A path that is the home folder, or below it (compared as the temporary
+  folders are), is written with `~` in its place. An empty home folder or `/`
+  replaces nothing.
 - **Cleaning**, in this order: the home folder becomes `~`; each character of the
   Unicode categories Cc, Cf, Cs, Zl and Zp becomes `?`; each `"` becomes `'`; a
   path of more than 200 characters (code points) keeps its first 99 and its last
   100, with `…` between them. Then it stands in `"` quotes, which the 200 do not
   count.
-- The runs whose folder is unknown are one folder, called "unknown folder".
-  Neither of the two names stands in quotes.
+- Runs whose folder is unknown count in every total and are never an exception:
+  nobody could act on it.
+- The name "temporary folders" does not stand in quotes.
 - Two folders are one only when their paths are equal as the logs give them.
   They are compared before the cleaning.
 
@@ -1356,7 +1363,7 @@ Each level in words (`<where>`):
     Everything else, helpers too: the default, which depends on how the use is billed; the lifetime in use in the report's table shows what it was.
     The user's settings file: "~/.claude/settings.json".
 
-- With caching off, the first line is the first one below. The other lines stay.
+- With caching off, one more line stands before the others: the first one below.
 - A lifetime that `policy` decides has the second sentence after its own.
 - With reads that failed, the last line is the third one. It names them in the
   order of the levels, `DISABLE_PROMPT_CACHING` last. `<what>` is `<where>`
@@ -1496,7 +1503,8 @@ Under a change for headless runs stand, with two spaces before each:
 
 With reads of the settings that failed, the line `Could not be read, and counted
 as not set: ...` of the `settings` answer stands before the first
-recommendation, with an empty line after it.
+recommendation, or before the line that takes the place of all of them, with an
+empty line after it.
 
 With caching off, one line stands in place of all recommendations. With no run
 in any group, the second line below stands in place of the table and of the two
@@ -1555,7 +1563,7 @@ reader. `Ttl` is that of `index.ts`.
   `exceptions` is empty unless the verdict is `change`. The verdict is `tie`
   only for main conversations and helpers; else `cheapest` for a saving of 0 or
   less, `small` below 5%, and `change`.
-- `folderName(path: string | undefined, places: Places) -> string`: as the report
+- `folderName(path: string, places: Places) -> string`: as the report
   writes it, its quotes too.
 - `inForce(values: CacheValues) -> InForce`.
   `CacheValues = { env: Record<CacheVariable, string | null | undefined>; settings: Record<Source, { promptCacheTtl?: unknown; subagentPromptCacheTtl?: unknown } | null> }`.
