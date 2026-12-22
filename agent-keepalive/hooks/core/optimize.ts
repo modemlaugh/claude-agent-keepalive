@@ -7,8 +7,6 @@ import type { Ttl } from './index'
 
 /** one answer of `$.fs.read` holds no more */
 export const RANGE_BYTES = 4_194_304
-/** a longer line is not kept */
-export const MAX_LINE_BYTES = 33_554_432
 /** costs are whole numbers of fortieths of a weighted token: each price is then a whole number, and so each limit is exact */
 export const COST_UNITS = 40
 
@@ -91,8 +89,14 @@ const TEMP_ROOTS: readonly string[] = ['/tmp', '/private/tmp', '/var/folders', '
 /** a path without the slashes at its end */
 const trimmed = (path: string): string => path.replace(/[\\/]+$/, '')
 
-/** a path as two folders are compared: `\` read as `/`, no slash at the end */
-const compared = (path: string): string => trimmed(path).replaceAll('\\', '/')
+/** whether a path starts with a drive letter: Windows does not tell its letters' case apart */
+const isOnDrive = (path: string): boolean => /^[A-Za-z]:[\\/]/.test(path)
+
+/** a path as two folders are compared: `\` read as `/`, no slash at the end, and one case for a path on a drive */
+function compared(path: string): string {
+  const plain = trimmed(path).replaceAll('\\', '/')
+  return isOnDrive(path) ? plain.toLowerCase() : plain
+}
 
 export function placesOf(env: PlaceEnv): Places {
   // a variable that is empty counts as not set
@@ -168,13 +172,15 @@ const text = (value: unknown): string | undefined => (typeof value === 'string' 
 const count = (value: unknown): number => (Number.isSafeInteger(value) && (value as number) >= 0 ? (value as number) : 0)
 
 /** what one line holds: a row of a request, 'broken' for a broken row, or null for a line that is not counted */
-function rowOf(line: string, since: number): LogRequest | 'broken' | null {
+function rowOf(bytes: () => Uint8Array, decoder: TextDecoder, since: number): LogRequest | 'broken' | null {
   let value: unknown
+  let line: string | undefined
   try {
+    line = decoder.decode(bytes())
     value = JSON.parse(line)
   } catch {
     // looked at only here, so that a good line is read once
-    return line.trim() === '' ? null : 'broken'
+    return line?.trim() === '' ? null : 'broken'
   }
   const row = object(value)
   const message = object(row?.message)
@@ -203,13 +209,11 @@ function rowOf(line: string, since: number): LogRequest | 'broken' | null {
   }
 }
 
-/** a further row of a request: the earliest and the latest time, the largest counts, the first text of each kind */
+/** a further row of a request: the earliest and the latest time, the largest counts, the first model */
 function addRow(request: LogRequest, row: LogRequest): void {
   request.start = Math.min(request.start, row.start)
   request.end = Math.max(request.end, row.end)
   request.model ??= row.model
-  request.entrypoint ??= row.entrypoint
-  request.cwd ??= row.cwd
   request.isSidechain ||= row.isSidechain
   request.read = Math.max(request.read, row.read)
   request.write = Math.max(request.write, row.write)
@@ -238,9 +242,8 @@ export function logReader(path: string, since: number): LogReader {
   /** takes the line that ends with `last` */
   function endLine(last: Uint8Array): void {
     const whole = length + last.length
-    if (whole > MAX_LINE_BYTES) broken += 1
-    else if (whole > 0) {
-      const row = rowOf(decoder.decode(pieces.length === 0 ? last : joined([...pieces, last], whole)), since)
+    if (whole > 0) {
+      const row = rowOf(() => (pieces.length === 0 ? last : joined([...pieces, last], whole)), decoder, since)
       if (row === 'broken') broken += 1
       else if (row !== null) {
         const request = requests.get(row.id)
@@ -260,9 +263,8 @@ export function logReader(path: string, since: number): LogReader {
         from = at + 1
       }
       length += bytes.length - from
-      // a line over the limit is not kept. the rest is copied, so that the caller's buffer is its own again
-      if (length > MAX_LINE_BYTES) pieces = []
-      else if (from < bytes.length) pieces.push(bytes.slice(from))
+      // the rest is copied, so that the caller's buffer is its own again
+      if (from < bytes.length) pieces.push(bytes.slice(from))
     },
     end() {
       endLine(new Uint8Array(0))
@@ -300,7 +302,7 @@ const isUnderSubagents = (path: string): boolean => path.split('/').slice(0, -1)
 
 /** the kind of the requests of a log that are no helper's */
 function kindOf(requests: readonly LogRequest[]): 'main' | 'headless' {
-  const entrypoint = requests.find((request) => request.entrypoint !== undefined)?.entrypoint
+  const entrypoint = requests[0]?.entrypoint
   return entrypoint?.startsWith('sdk') ? 'headless' : 'main'
 }
 
@@ -340,7 +342,7 @@ function runOf(
   if (!requests.some(isOwned)) return undefined
   const ttls = lifetimesOf(requests)
   if (ttls === undefined) return 'never-wrote'
-  const folder = requests.find((request) => request.cwd !== undefined)?.cwd
+  const folder = requests[0]?.cwd
   return {
     path,
     kind,
@@ -472,10 +474,13 @@ function foldersOf(runs: readonly Run[], places: Places): Folder[] {
   for (const run of runs) {
     if (run.folder === undefined) continue
     const path = isTemporary(run.folder, places) ? null : run.folder
-    const folder = folders.get(path) ?? { path, '5m': 0, '1h': 0 }
+    // a folder on a drive can have several spellings. the smallest is shown, whatever the order of the runs
+    const key = path !== null && isOnDrive(path) ? compared(path) : path
+    const folder = folders.get(key) ?? { path, '5m': 0, '1h': 0 }
+    if (path !== null && folder.path !== null && byCodeUnits(path, folder.path) < 0) folder.path = path
     folder['5m'] += costOf(run, '5m')
     folder['1h'] += costOf(run, '1h')
-    folders.set(path, folder)
+    folders.set(key, folder)
   }
   return [...folders.values()]
 }

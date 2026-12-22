@@ -915,7 +915,7 @@ plain English for Claude to follow, and it must hold:
   a message; that the report, which
   Claude reads, holds counts, token sums, percentages, the cache settings and
   their sources, the settings file's path, and at most five project folders for
-  each of the two groups of headless runs;
+  each of the two groups of headless runs, with the home folder written as `~`;
 - to ask in the text of the reply and end the turn. An answer given in a
   question tool's dialog is no prompt, so `analyze` would be refused;
 - to go on only after a yes. On a no, stop. On anything else, answer it and ask
@@ -1124,9 +1124,8 @@ not on where they were cut.
 Each line that is not blank is parsed. Bytes that are not UTF-8 are replaced, as
 `TextDecoder` does. These steps come in this order:
 
-1. A line that does not parse is a broken row. So is a line of more than
-   33,554,432 bytes (32 MiB), which is not kept: the reader goes on after its
-   end.
+1. A line that does not parse is a broken row. So is one that is too long for the
+   engine to hold as one text. The reader itself has no limit.
 2. A line that is not an object with `type` `assistant`, a `message` that is an
    object, and a `message.usage` that is an object (not an array) is another
    kind of row. It is passed over and not counted.
@@ -1149,8 +1148,10 @@ row still counts.
 **A request** is the rows of one log with one `message.id`, also when other rows
 stand between them. Its start is the earliest time of its rows, its end the
 latest, and each of its token counts (`R`, `W`, `W1`, `I`) the largest of its
-rows. Its model, `entrypoint` and `cwd` are those of the first of its rows, in
-the log's order, that has one that is a text and not empty.
+rows. Its model is that of the first of its rows, in the log's order, that has
+one that is a text and not empty. Its `entrypoint` and `cwd` are those of its
+first row in the log's order, and of no other. One that is empty, or not a text,
+counts as missing.
 
 ### Runs
 
@@ -1162,11 +1163,10 @@ the log's order, that has one that is a text and not empty.
   whose rows in one log are of two kinds is one request, a helper's.
 - The other requests of a log are one run: *headless* when its `entrypoint`
   starts with `sdk` (`claude -p` and the Agent SDK), else a *main
-  conversation*. The run's `entrypoint` is that of its first request, or, when
-  that has none, of the first request that has one. With none in the run it is
-  a main conversation.
-- A run's project folder is the `cwd` of its first request, or of the first that
-  has one. With none in the run it is unknown.
+  conversation*. The run's `entrypoint` is that of its first request, and of no
+  other. When it is missing, the run is a main conversation.
+- A run's project folder is the `cwd` of its first request, and of no other. When
+  it is missing, the folder is unknown.
 - The requests of a run are in the order of their starts. Those with one start
   are in the log's order. Rows out of order in time so change nothing.
 
@@ -1310,8 +1310,13 @@ A group with no run has no row and no advice.
   `TMPDIR`, `TEMP` or `TMP` names, and everything below each. To compare, `\` is
   read as `/`, and slashes at the end are left out. A variable counts only when
   what is left is an absolute path below the root: it starts with `/`, or with a
-  drive letter, a colon and a slash. The letters' case must be equal. So
-  `/tmpfiles` is not a temporary folder.
+  drive letter, a colon and a slash. Whole names are compared, so `/tmpfiles` is
+  not a temporary folder.
+- **The letters' case.** A path that starts with a drive letter, a colon and a
+  slash or a backslash is compared without regard to the case of its letters, as
+  Windows does. In every other path the case must be equal. Project folders on a
+  drive that are equal in this comparison are one folder, written as the smallest
+  of its spellings by code units.
 - **The home folder** is `HOME`, or else `USERPROFILE`, without a slash at the
   end. A path that is the home folder, or below it (compared as the temporary
   folders are), is written with `~` in its place. An empty home folder or `/`
@@ -1535,7 +1540,7 @@ line. That sentence is in every report, also with 0.
 and leave their input unchanged. The one thing with a state of its own is a log's
 reader. `Ttl` is that of `index.ts`.
 
-- `RANGE_BYTES = 4194304`, `MAX_LINE_BYTES = 33554432`, `COST_UNITS = 40`,
+- `RANGE_BYTES = 4194304`, `COST_UNITS = 40`,
   `TOOL: { name; description; inputSchema; isDeferred }` (the registration), and
   `TEXTS` (the fixed texts, by their names).
 - `isOptimize(command: string, args: string) -> boolean`: the command with the

@@ -25,7 +25,7 @@ When the tool refuses a call, tell the user why in plain words. Do not work arou
 2. Tell the user, in your reply:
    - how many logs there are and how large they are;
    - what the plugin takes from them: times, token counts, model names, message ids, the project folder, how the run was started, and whether a helper made the request. It takes no text of a message;
-   - what of it reaches you: a report with counts, token sums, percentages, the cache settings with their values and sources, the path of the user's settings file, and the paths of at most five project folders for each of the two groups of headless runs (`claude -p` and the Agent SDK). The plugin sends nothing anywhere else.
+   - what of it reaches you: a report with counts, token sums, percentages, the cache settings with their values and sources, the path of the user's settings file, and the paths of at most five project folders for each of the two groups of headless runs (`claude -p` and the Agent SDK), with the home folder written as `~`. The plugin sends nothing anywhere else.
 
    Ask if the plugin may read them. Ask in the text of your reply and end your turn: do not use a question tool, because its answer does not count as an OK. If there are no logs, say so and stop.
 3. Go on only after a clear yes. On a no, stop. On anything else, answer it and ask again. If the user wants another number of days, call `look` again with that number and go back to step 2.

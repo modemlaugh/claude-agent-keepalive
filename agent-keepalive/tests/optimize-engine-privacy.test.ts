@@ -285,3 +285,40 @@ describe('the folders in the report', () => {
     expect(named('Headless runs, 1 hour')).toEqual(['/p/k6', '/p/k5', '/p/k4', '/p/k3', '/p/k2'])
   })
 })
+
+describe('a headless run whose rows lack a listed text', () => {
+  /** the report on a marked run that is an exception if it has a folder, and on two others */
+  async function reportOn($: Engine, o: Optimize, change: (row: any) => void): Promise<string> {
+    twoShort(o)
+    const lines = [0, 600].map((at, i) => {
+      const row = JSON.parse(marked(`m${i}`, at, 100_000))
+      row.entrypoint = 'sdk-cli'
+      change(row)
+      return JSON.stringify(row)
+    })
+    log(o, 'private/s.jsonl', lines)
+    return report($)
+  }
+
+  test('is an exception, by its folder, when its rows lack nothing', async ($, on) => {
+    const o = await optimize($, on)
+    const text = await reportOn($, o, () => {})
+    expect(text).toContain('1 hour in "/p/a"')
+    nothingMarked(o, [text])
+  })
+
+  for (const field of ['timestamp', 'entrypoint', 'cwd', 'id', 'model'])
+    for (const [form, value] of [
+      ['missing', () => undefined],
+      ['empty', () => ''],
+      ['an object', () => ({ text: mark() })],
+      ['an array', () => [mark()]],
+    ] as const)
+      test(`gives no other text of them: ${field} is ${form}`, async ($, on) => {
+        const o = await optimize($, on)
+        const text = await reportOn($, o, (row) => {
+          ;(field === 'id' || field === 'model' ? row.message : row)[field] = value()
+        })
+        nothingMarked(o, [text])
+      })
+})

@@ -1,8 +1,8 @@
 // docs/design.md, "The folders": how a folder's path is written in the report.
 import { describe, expect, test } from 'claude-code/testing'
-import { folderName, placesOf } from '../hooks/core/optimize'
+import { adviceOf, folderName, placesOf } from '../hooks/core/optimize'
 import type { PlaceEnv } from '../hooks/core/optimize'
-import { places } from './optimize-fixtures'
+import { U, Y, places } from './optimize-fixtures'
 
 const placesFor = (env: Partial<PlaceEnv>) =>
   placesOf({
@@ -66,4 +66,32 @@ describe('A folder\'s path in the report', () => {
     expect(name).toBe(`"/${'😀'.repeat(98)}…${'😀'.repeat(100)}"`)
     expect([...name.slice(1, -1)].length).toBe(200)
   })
+})
+
+test('drive paths compare all letters without case, while POSIX paths keep case', () => {
+  const named = placesFor({ USERPROFILE: 'C:\\Users\\jane', TEMP: 'C:\\Users\\jane\\Temp' })
+  for (const path of ['c:\\Users\\jane\\w', 'c:\\USERS\\JANE\\w'])
+    expect(folderName(path, named)).toBe('"~\\w"')
+  expect(folderName('c:\\USERS\\JANE\\TEMP\\run', named)).toBe('temporary folders')
+})
+
+test('the temporary folders are one, also in other letters on a drive', () => {
+  const named = placesFor({ USERPROFILE: 'C:\\Users\\jane', TEMP: 'C:\\Users\\jane\\Temp' })
+  const headless = { kind: 'headless' } as const
+  const base = [1, 2, 3, 4, 5, 6].map((n) => U(`C:/p/u${n}`, 2, headless))
+  const temporary = [1, 2, 3].map((n) => Y(`c:/USERS/JANE/TEMP/run-${n}`, 2, 0, headless))
+  expect(adviceOf([...base, ...temporary], named).groups[0]!.advice.exceptions.map((one) => one.folder)).toEqual(['temporary folders'])
+})
+
+test('two spellings of a folder on a drive are one exception, with the costs added, in either order', () => {
+  const named = placesFor({})
+  const headless = { kind: 'headless' } as const
+  const base = [1, 2, 3, 4, 5, 6].map((n) => U(`C:/p/u${n}`, 2, headless))
+  const mixed = [...base, Y('c:/p/Work', 2, 0, headless), Y('C:/P/WORK', 2, 0, headless)]
+  for (const runs of [mixed, [...mixed].reverse()]) {
+    const exceptions = adviceOf(runs, named).groups[0]!.advice.exceptions
+    expect(exceptions).toEqual([{ folder: '"C:/P/WORK"', saving: 7_200_000 }])
+  }
+  const apart = adviceOf([...base, Y('/p/a', 2, 0, headless), Y('/p/A', 2, 0, headless)], named)
+  expect(apart.groups[0]!.advice.exceptions.map((one) => one.folder)).toEqual(['"/p/A"', '"/p/a"'])
 })

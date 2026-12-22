@@ -4,7 +4,6 @@
 import { describe, expect, test } from 'claude-code/testing'
 import {
   COST_UNITS,
-  MAX_LINE_BYTES,
   RANGE_BYTES,
   TEXTS,
   TOOL,
@@ -16,8 +15,8 @@ import {
 import type { PlaceEnv } from '../hooks/core/optimize'
 
 describe('The fixed values', () => {
-  test('a range is 4 MiB, a line at most 32 MiB, and a cost is in fortieths', () => {
-    expect([RANGE_BYTES, MAX_LINE_BYTES, COST_UNITS]).toEqual([4_194_304, 33_554_432, 40])
+  test('a range is 4 MiB and a cost is in fortieths', () => {
+    expect([RANGE_BYTES, COST_UNITS]).toEqual([4_194_304, 40])
   })
 
   test('the registration of the tool is the one of the design, word for word', () => {
@@ -150,7 +149,7 @@ describe('The places that the environment names', () => {
   })
   test('the four fixed temporary folders come first, then those of TMPDIR, TEMP and TMP', () => {
     expect(placesOf(env()).temp).toEqual(fixed)
-    expect(placesOf(env({ TMPDIR: '/s/a/', TEMP: 'C:\\t\\', TMP: '/s/b' })).temp).toEqual([...fixed, '/s/a', 'C:/t', '/s/b'])
+    expect(placesOf(env({ TMPDIR: '/s/a/', TEMP: 'C:\\t\\', TMP: '/s/b' })).temp).toEqual([...fixed, '/s/a', 'c:/t', '/s/b'])
   })
   test('a variable that names no absolute folder below the root adds none', () => {
     for (const value of ['', '/', '//', 'tmp', './t', 'C:\\', 'C:', '\\'])

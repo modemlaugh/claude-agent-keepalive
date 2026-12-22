@@ -1,7 +1,7 @@
 // docs/design.md, "What is taken from a row": the reader of one log, bytes in
 // and requests out.
 import { describe, expect, test } from 'claude-code/testing'
-import { MAX_LINE_BYTES, logReader } from '../hooks/core/optimize'
+import { logReader } from '../hooks/core/optimize'
 import { T, bytesOf, read, readPieces, row } from './optimize-fixtures'
 
 const ids = (log: { requests: { id: string }[] }) => log.requests.map((r) => r.id)
@@ -63,14 +63,14 @@ describe('A request is made of the rows of one id', () => {
     expect([a!.start, a!.end]).toEqual([T + 3000, T + 9000])
   })
 
-  test('the model, entrypoint and cwd are those of the first of its rows that has one', () => {
+  test('the model is that of the first of its rows that has one, the entrypoint and the cwd are those of its first row', () => {
     const [a] = read(
       'p/s.jsonl',
       row('A', 0, { model: undefined, entrypoint: undefined, cwd: undefined }),
       row('A', 1, { model: 'm1', entrypoint: 'sdk-ts', cwd: '/p/b' }),
       row('A', 2, { model: 'm2', entrypoint: 'cli', cwd: '/p/c' }),
     ).requests
-    expect([a!.model, a!.entrypoint, a!.cwd]).toEqual(['m1', 'sdk-ts', '/p/b'])
+    expect([a!.model, a!.entrypoint, a!.cwd]).toEqual(['m1', undefined, undefined])
   })
 
   test('an empty or a non-text field counts as missing', () => {
@@ -196,38 +196,17 @@ describe('Lines and pieces', () => {
     expect(log.broken).toBe(0)
   })
 
-  /** a row of exactly this many bytes, without its newline */
-  const rowOf = (length: number) => {
-    const head = `${row('A', 0).slice(0, -1)},"text":"`
-    return `${head}${'x'.repeat(length - head.length - 2)}"}`
-  }
-
-  test('a line of 32 MiB is read, one byte more is a broken row', () => {
-    for (const [length, kept, broken] of [
-      [MAX_LINE_BYTES, ['A', 'B'], 0],
-      [MAX_LINE_BYTES + 1, ['B'], 1],
-    ] as const) {
-      const bytes = bytesOf(`${rowOf(length)}\n${row('B', 1)}\n`)
-      for (const log of [readPieces(bytes, []), inPieces(bytes, 4_194_304)]) {
-        expect(ids(log), String(length)).toEqual([...kept])
-        expect(log.broken, String(length)).toBe(broken)
-      }
-    }
+  test('a good row larger than 32 MiB is read in 4 MiB ranges with its neighbours', () => {
+    const large = JSON.stringify({ ...JSON.parse(row('A', 0, { r: 10, w: 20, h: 5, i: 3 })), text: 'x'.repeat(33_554_433) })
+    const log = inPieces(bytesOf(`${row('before', 0)}\n${large}\n${row('after', 1)}\n`), 4_194_304)
+    expect(ids(log)).toEqual(['before', 'A', 'after'])
+    expect(counts(log.requests[1]!)).toEqual([10, 20, 5, 3])
+    expect(log.broken).toBe(0)
   })
 
-  test('the reader goes on after the end of a line that is too long', () => {
-    const reader = logReader('p/s.jsonl', T)
-    const piece = new Uint8Array(4_194_304).fill(0x78)
-    for (let i = 0; i < 9; i++) reader.push(piece)
-    reader.push(bytesOf(`\n${row('A', 0)}\n`))
-    const log = reader.end()
-    expect(ids(log)).toEqual(['A'])
-    expect(log.broken).toBe(1)
-  })
-
-  test('a line that is too long is broken also when it parses, and when it is the last one', () => {
-    const log = readPieces(bytesOf(`{"a":"${'x'.repeat(34_000_000)}"}`), [])
-    expect(log.requests).toEqual([])
+  test('a malformed line larger than 32 MiB is one broken row and reading continues', () => {
+    const log = inPieces(bytesOf(`${row('before', 0)}\n${'x'.repeat(33_554_433)}\n${row('after', 1)}`), 4_194_304)
+    expect(ids(log)).toEqual(['before', 'after'])
     expect(log.broken).toBe(1)
   })
 

@@ -64,18 +64,18 @@ describe('The kinds of runs', () => {
     expect([run.kind, ids(run)]).toEqual(['helper', ['A']])
   })
 
-  test('the first request that has an entrypoint decides the kind', () => {
+  test('the first request alone decides the kind', () => {
     for (const [a, b, kind] of [
-      [undefined, 'sdk-cli', 'headless'],
+      [undefined, 'sdk-cli', 'main'],
       ['cli', 'sdk-cli', 'main'],
       [undefined, undefined, 'main'],
     ])
       expect(one(row('A', 0, { w: 9, entrypoint: a }), row('B', 1, { w: 9, entrypoint: b })).kind, `${a} ${b}`).toBe(kind)
   })
 
-  test('the first request that has a cwd gives the folder', () => {
+  test('the first request alone gives the folder', () => {
     for (const [a, b, folder] of [
-      [undefined, '/p/b', '/p/b'],
+      [undefined, '/p/b', undefined],
       ['/p/a', '/p/b', '/p/a'],
       [undefined, undefined, undefined],
     ])
@@ -283,4 +283,15 @@ describe('A wait', () => {
     ])
     expect(JSON.stringify(logs)).toBe(before)
   })
+})
+
+test('a first row with an empty or a non-text field has none, whatever the later rows have', () => {
+  for (const value of ['', { text: 'sdk-cli' }, ['sdk-cli']]) {
+    const run = one(
+      row('A', 5, { w: 9, entrypoint: value, cwd: value }),
+      row('A', 1, { w: 9, entrypoint: 'sdk-cli', cwd: '/later' }),
+      row('B', 9, { w: 9, entrypoint: 'sdk-cli', cwd: '/later' }),
+    )
+    expect([run.kind, run.folder]).toEqual(['main', undefined])
+  }
 })
