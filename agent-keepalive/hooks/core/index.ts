@@ -329,9 +329,9 @@ function largeWrite(usage: Usage): boolean {
 // ---------------------------------------------------------------------------
 // the state
 
-/** a list of entries as a ping's result reads it: a list that is not an array counts as empty, and a malformed
- * entry or observation (the checks of mergeUnshared, without its expiry, cut or order) is left out. a list resumed
- * with the state reaches a result before the first tick merges it. a well-formed list comes back as it is */
+/** a list of entries as a ping's result and the status line read it: a list that is not an array counts as empty,
+ * and a malformed entry or observation (the checks of mergeUnshared, without its expiry, cut or order) is left out.
+ * a list resumed with the state reaches both before the first tick merges it. a well-formed list comes back as it is */
 function wellFormed(list: unknown): UnsharedEntry[] {
   if (!Array.isArray(list)) return []
   const isObservation = (o: unknown): boolean => {
@@ -689,12 +689,13 @@ export function pingRefused(state: CoreState, input: { id: string; at: number; c
 
 export function warmCount(state: CoreState, input: { now: number; agents: readonly AgentView[]; config: Config }): number {
   const { now, agents, config } = input
+  const entries = wellFormed(state.calibration.unshared)
   let n = 0
   for (const row of rowsById(agents).values()) {
     const request = requestOf(row)
     if (!isActive(row.status) || request === undefined) continue
     const h = own(state.helpers, row.id)
-    if (row.type !== undefined && state.calibration.unshared?.some(entry => state.project !== undefined && entry.project === state.project && entry.type === row.type && unshared(entry, config))) continue
+    if (row.type !== undefined && entries.some(entry => state.project !== undefined && entry.project === state.project && entry.type === row.type && unshared(entry, config))) continue
     if (h === undefined || !h.warm || !(now < h.base + config.ttlMs)) continue
     // a row that shows a generation no tick has seen yet does not count
     if (request.at === h.gen) n++

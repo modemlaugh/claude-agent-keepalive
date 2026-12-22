@@ -705,7 +705,8 @@ Only the first that applies is logged on that tick.
   resumed with the state (after a failed read at session start) reads that
   list with `mergeUnshared`'s checks, but without its expiry, cut or order:
   a malformed entry or observation is left out, and a list that is not an
-  array counts as empty, so a malformed resumed list loses no result.
+  array counts as empty, so a malformed resumed list loses no result. The
+  status line reads the list in the same way, so it hides no warm helper.
 
 ## The frozen interface
 
