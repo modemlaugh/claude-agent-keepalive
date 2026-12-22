@@ -30,7 +30,7 @@ import {
   tick,
   warmCount,
 } from './core'
-import type { AgentView, Calibration, CoreState, Launch, LogRecord, PendingTool, PingResult } from './core'
+import type { AgentView, Calibration, CoreState, HelperState, PingState, Launch, LogRecord, PendingTool, PingResult } from './core'
 
 // -- names and limits --
 
@@ -192,18 +192,57 @@ function isCalibration(value: unknown): value is Calibration {
   return Number.isFinite(v.pingAfterMs) && isNumbers(v.delays) && isNumbers(v.lateness)
 }
 
+// what a resumed state must hold: a check for each field of the type contract.
+// the core trusts its state, so one malformed entry would stop every tick. a
+// field added to one of the types below fails the type check until it has its
+// check here.
+type Check = (value: unknown) => boolean
+type Fields<T> = { [K in keyof T]-?: Check }
+
+const isString: Check = value => typeof value === 'string'
+const isNumber: Check = value => typeof value === 'number' && Number.isFinite(value)
+const isBoolean: Check = value => typeof value === 'boolean'
+const optional = (check: Check): Check => value => value === undefined || check(value)
+const isTtl: Check = value => value === '5m' || value === '1h'
+// says nothing of the prototype: the engine's objects can come from outside this module's realm.
+const isObject = (value: unknown): value is Record<string, unknown> =>
+  typeof value === 'object' && value !== null && !Array.isArray(value)
+const hasFields = (value: unknown, fields: Record<string, Check>): boolean =>
+  isObject(value) && Object.entries(fields).every(([key, check]) => check(value[key]))
+// each entry under its own id: the core finds an entry by its key, and takes it out by its id.
+const entriesOf = (fields: Record<string, Check>): Check => value =>
+  isObject(value) && Object.entries(value).every(([key, entry]) => hasFields(entry, fields) && (entry as { id: string }).id === key)
+
+const toolFields: Fields<PendingTool> = {
+  name: isString, timeoutMs: optional(isNumber), background: optional(isBoolean),
+}
+const helperFields: Fields<HelperState> = {
+  id: isString, type: optional(isString), project: optional(isString),
+  gen: isNumber, base: isNumber, model: optional(isString), ttl: optional(isTtl),
+  spent: isNumber, prefix: optional(isNumber), pings: isNumber,
+  mark: optional(value => value === 'cold' || value === 'exhausted' || value === 'suspended'),
+  warm: isBoolean,
+  logged: value => Array.isArray(value) && value.every(isString),
+}
+const pingFields: Fields<PingState> = {
+  id: isString, project: optional(isString), type: optional(isString),
+  helperProject: optional(isString), helperId: isString, gen: isNumber,
+  base: isNumber, launchAt: isNumber, latenessMs: isNumber,
+  pendingTool: optional(value => hasFields(value, toolFields)),
+  model: optional(isString), ttl: optional(isTtl),
+}
+// the core reads a malformed `firstSeen`, `unsharedMarked` or
+// `calibration.unshared` safely: none of them costs the session its state.
+const coreFields: Fields<CoreState> = {
+  v: value => value === 2, session: isString,
+  helpers: entriesOf(helperFields), pings: entriesOf(pingFields),
+  calibration: isCalibration, backoffUntil: isNumber, backoffMs: isNumber,
+  lastTickAt: optional(isNumber), project: optional(isString),
+  firstSeen: () => true, unsharedMarked: () => true,
+}
+
 function isResumable(value: unknown, session: string): value is CoreState {
-  if (typeof value !== 'object' || value === null) return false
-  const v = value as Record<string, unknown>
-  return (
-    v.v === 2 &&
-    v.session === session &&
-    typeof v.helpers === 'object' &&
-    v.helpers !== null &&
-    typeof v.pings === 'object' &&
-    v.pings !== null &&
-    isCalibration(v.calibration)
-  )
+  return hasFields(value, coreFields) && (value as CoreState).session === session
 }
 
 // the log files older than 30 days, where the engine offers $.fs.remove. where

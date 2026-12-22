@@ -625,6 +625,15 @@ Only the first that applies is logged on that tick.
 - A state in `$.state` that is not resumed (another session id, another `v`, or
   not a core state at all) is written over at the start: the session starts
   from `initialState`, with the stored calibration.
+- A core state is one that matches the type contract: `helpers` and `pings` are
+  objects, not arrays, each of their entries is a `HelperState` or a
+  `PingState` that stands under its own `id`, and the state's own fields are
+  those of `CoreState`. A required field is there and has its type. An optional
+  field has its type, or is absent or `undefined`. A number is finite. A field
+  that the contract does not name is ignored, and a value of the right type is
+  not judged. A malformed `firstSeen`, `unsharedMarked` or
+  `calibration.unshared` does not stop a state from being resumed: each has its
+  own rule (Calibration, "Unshared agent types").
 - The session id can change within one process: after `/clear`, and after an
   in-process resume, `session.end` fires with the old id and no
   `session.start` follows. The wiring then keeps its core state and its pings in
