@@ -40,3 +40,30 @@ describe("the deadline (A ping's life, 5)", () => {
     expect(w.tools).toEqual([])
   })
 })
+
+for (const input of [
+  { tool: 'Bash', command: 'ls' },
+  { tool: 'Bash', command: 'ls', timeout: 12345, run_in_background: false, description: 'list files' },
+  { tool: 'Bash', command: 'ls', timeout: 600000, run_in_background: true },
+  { tool: 'Read', file_path: '/project/example' },
+]) {
+  test(`whole tool call and result pass through: ${JSON.stringify(input)}`, async ($, on) => {
+    const w = await session($, on, { agents: [row('helper-a'), row('spawned', { spawnedBy: PLUGIN })] })
+    for (const reply of [
+      { result: 'ok-from-beneath' },
+      { result: { stdout: 'output', stderr: '', interrupted: false }, text: 'output', ref: 17, context: ['context'], isReadOnly: true },
+      { result: 'failed', isError: true, text: 'failed', ref: 18 },
+      { deny: 'denied' },
+    ]) {
+      w.toolResult = reply
+      const baseline = await toolCall($, undefined, { ...input, tool_use_id: 'toolu_example' })
+      const beneath = { ...w.tools[w.tools.length - 1]!.input }
+      expect(baseline).toEqual(reply)
+      for (const agentId of ['helper-a', 'unlisted', 'spawned']) {
+        const result = await toolCall($, agentId, { ...input, tool_use_id: 'toolu_example' })
+        expect(w.tools[w.tools.length - 1]!.input).toEqual({ ...beneath, agentId })
+        expect(result).toEqual(baseline)
+      }
+    }
+  })
+}

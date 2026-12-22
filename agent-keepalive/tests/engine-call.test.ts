@@ -107,3 +107,15 @@ describe("the ping's start (Terms)", () => {
     expect(callsOf(w, 'helper-a').map(one => one.at)).toEqual([1_272_000, 1_545_000])
   })
 })
+
+test('zero output usage gives the same reused result for both reply forms', async ($, on) => {
+  const w = await session($, on, { agents: [row('helper-a'), row('helper-b')] })
+  const u = { ...REUSED, output_tokens: 0 }
+  answer(w, 'helper-a', answered(u, { text: '', content: [], model: 'claude-fable-5-2' }))
+  answer(w, 'helper-b', emptyReply(u, { model: 'claude-fable-5-2' }))
+  await at(w, 274_999)
+  const normalized = pings(w).map(({ helper, ping, ...line }) => line)
+  expect(normalized).toHaveLength(2)
+  expect(normalized[0]).toMatchObject({ outcome: 'reused', output: 0 })
+  expect(normalized[1]).toEqual(normalized[0])
+})

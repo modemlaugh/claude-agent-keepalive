@@ -136,6 +136,7 @@ export type World = {
   timers: { event: string; ms: unknown }[]
   // the tool calls that reached the engine, in order.
   tools: ToolSeen[]
+  toolResult?: Record<string, unknown>
   // the files, by absolute path, and each write, in order.
   files: Map<string, string>
   writes: { path: string; text: string }[]
@@ -371,7 +372,7 @@ export async function session($: Engine, on: On, options: Options = {}): Promise
     w.tools.push({ tool: e.tool, agentId, input })
     const gate = agentId === undefined ? undefined : w.gates.get(agentId)
     if (gate !== undefined) await gate
-    return { result: 'ok-from-beneath' } as never
+    return (w.toolResult ?? { result: 'ok-from-beneath' }) as never
   })
   on('ui.toast', (_$, e) => {
     note('ui.toast')

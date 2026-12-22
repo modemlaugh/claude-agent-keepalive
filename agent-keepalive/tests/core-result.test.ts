@@ -229,3 +229,23 @@ describe('A ping that never settles', () => {
     expect(Object.keys(late.state.pings)).toEqual([PING])
   })
 })
+
+test('reply forms use only valid usage and the result model', () => {
+  for (const output of [0, 1, 10]) for (const u of [REUSED, REWRITTEN, UNCACHED, PARTLY_SMALL, ZEROS]) {
+    for (const more of [{}, { text: '', content: [], model: '' }, { text: 'different', content: [{ type: 'text', text: 'other' }], model: OTHER_MODEL }]) {
+      const counts = { ...u, output_tokens: output }
+      const a = readResult({ ...more, isAnswered: true, usage: counts })
+      const b = readResult({ ...more, isAnswered: false, reason: 'empty-reply', usage: counts })
+      expect(b).toEqual(a)
+      expect(a).toMatchObject({ ran: true, usage: counts })
+      expect(settled(launched().state, b)).toEqual(settled(launched().state, a))
+    }
+  }
+  for (const field of ['input_tokens', 'output_tokens', 'cache_read_input_tokens', 'cache_creation_input_tokens']) {
+    for (const value of [undefined, -1, NaN, Infinity, '0']) {
+      const u = { ...REUSED, [field]: value }
+      for (const form of [{ isAnswered: true }, { isAnswered: false, reason: 'empty-reply' }])
+        expect(readResult({ ...form, usage: u })).toEqual({ ran: false, reason: 'other' })
+    }
+  }
+})

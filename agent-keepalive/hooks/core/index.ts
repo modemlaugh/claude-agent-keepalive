@@ -531,7 +531,12 @@ export function tick(state: CoreState, input: TickInput): TickOutput {
       onceLine(s, h, now, 'skip', 'no-slot', row.pendingTool, helperLogs)
       continue
     }
-    const id = `${h.id}@${now}`
+    // a clock that went back can give a time again. the result of a ping whose id an observation
+    // holds would not count, so the launch takes the first time whose id is free
+    const seen = wellFormed(s.calibration.unshared).flatMap(entry => entry.seen)
+    let launchAt = now
+    while (seen.some(o => o.id === `${h.id}@${launchAt}`)) launchAt++
+    const id = `${h.id}@${launchAt}`
     s.pings[id] = strip<PingState>({
       id,
       helperId: h.id,
@@ -542,7 +547,7 @@ export function tick(state: CoreState, input: TickInput): TickOutput {
       base: h.base,
       model: h.model,
       ttl: h.ttl,
-      launchAt: now,
+      launchAt,
       latenessMs,
       pendingTool: row.pendingTool !== undefined ? copyOf(row.pendingTool) : undefined,
     })

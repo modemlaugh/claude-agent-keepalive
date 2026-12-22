@@ -75,3 +75,12 @@ describe('A reload while a ping runs', () => {
     ])
   })
 })
+
+test('reload releases every occupied slot before launching on the same tick', () => {
+  const rows = Array.from({ length: config().maxInFlight }, (_, i) => helper(`helper-${i}`, 1_000_000))
+  const before = tickAt(fresh(), 1_270_000, rows)
+  expect(before.launches).toHaveLength(config().maxInFlight)
+  const after = firstTick(before.state, 1_275_000, rows)
+  expect(after.launches).toEqual(rows.map(r => ({ id: `${r.id}@1275000`, helperId: r.id })))
+  expect(lines(after.logs, 'ping', 'reload')).toHaveLength(config().maxInFlight)
+})

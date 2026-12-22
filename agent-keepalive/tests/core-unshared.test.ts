@@ -60,7 +60,8 @@ test('threshold and expiry use config', () => {
 })
 test("a result whose id the type's entry already holds adds no second observation", () => {
   const seen = [{ id: 'helper-a@1270000', at: 1_272_000, zero: true }]
-  const a = launchOne(fresh(calibration({ unshared: [{ project: '/projects/demo', type: 'restricted', seen }] })), 1_270_000, [{ ...helper('helper-a', 1_000_000), type: 'restricted' }])
+  const a = launchOne(fresh(), 1_270_000, [{ ...helper('helper-a', 1_000_000), type: 'restricted' }])
+  a.state.calibration.unshared = [{ project: '/projects/demo', type: 'restricted', seen }]
   const r = measure(a.state, a.id, 1_271_000, REWRITTEN)
   expect(one(lines(r.logs, 'ping')).outcome).toBe('rewritten')
   expect(r.state.calibration.unshared).toEqual([{ project: '/projects/demo', type: 'restricted', seen }])

@@ -2,6 +2,7 @@
 // pings"): a call that threw frees its slot and adds nothing, and the helper
 // comes after the ones that were not refused.
 import { describe, expect, test } from 'claude-code/testing'
+import { warmCount } from '../hooks/core'
 import type { AgentView, CoreState } from '../hooks/core'
 import { REUSED, config, copy, fresh, helper, launchOne, lines, measure, one, refuse, tickAt } from './core-fixtures'
 
@@ -44,6 +45,14 @@ describe('A refused ping', () => {
     const h = m.state.helpers['helper-a']!
     expect([h.pings, h.spent, h.warm, h.base]).toEqual([1, 6_000, true, 1_275_500])
     expect(m.state.calibration.delays).toEqual([500])
+    expect(warmCount(m.state, { now: 1_277_000, agents: A, config: config() })).toBe(1)
+    const normal = measure(launchOne(tickAt(fresh(), 1_270_000, []).state, 1_275_000, A).state, again.id, 1_275_500, REUSED)
+    expect(m.logs).toEqual(normal.logs)
+    expect({ ...h, logged: [] }).toEqual({ ...normal.state.helpers['helper-a'], logged: [] })
+    expect(m.state.pings).toEqual(normal.state.pings)
+    expect([m.state.backoffMs, m.state.backoffUntil]).toEqual([normal.state.backoffMs, normal.state.backoffUntil])
+    expect(m.state.calibration).toEqual(normal.state.calibration)
+    expect(tickAt(m.state, 1_545_500, A).launches).toEqual(tickAt(normal.state, 1_545_500, A).launches)
   })
 
   test('several refusals in one generation log one line', () => {
