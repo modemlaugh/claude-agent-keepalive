@@ -29,8 +29,9 @@ it, in the same pull request.
   an agent, and no agent list shows it. In 0.1.x a ping was a fork of the
   helper.
 - **A ping's id**: `<helper id>@<launchAt>`, for example `a1b2@1766300000000`.
-  The core makes it at the launch, and makes sure that it is new (Edge cases,
-  "Pings and helpers"). It is opaque: nothing reads its parts.
+  The core makes it at the launch, new among the observations of the
+  calibration (Edge cases, "Pings and helpers"). It is opaque: nothing reads
+  its parts.
 - **A ping's start** (`requestAt`): the wiring's clock, read just before the
   call.
 - **Generation**: one request of a helper, named by that request's start,
@@ -553,7 +554,9 @@ Only the first that applies is logged on that tick.
   next ping launches at a later tick. A clock that went back can bring the
   same time again. So `launchAt` is the tick's time, or, when an observation in
   the calibration (of any project and type) holds the id that this time gives,
-  the first later millisecond whose id none holds. A ping's id is its own.
+  the first later millisecond whose id none holds, so that each result counts
+  once. After a clock went back, an id can come again when the earlier ping
+  left no observation.
 - A ping whose helper ended or left the list runs to its result or its
   deadline. Its result changes no helper state; calibration and the back-off
   still learn from it.
@@ -633,9 +636,9 @@ Only the first that applies is logged on that tick.
   may have reset the session's state at the change). The wiring also compares
   `$.session.id()` with the state's `session` at each tick and does the same
   on a difference.
-- The ping's id alone decides whether a result or a refusal counts: the wiring
-  passes each one to the core, and the core takes it when it still holds that
-  id. So a ping that runs while the session id changes counts, and its line
+- The wiring passes a result or a refusal to the core only when its launch is
+  the latest one with its id; the core takes it when it still holds that id.
+  So a ping that runs while the session id changes counts, and its line
   goes to the log of the id that the state has then: between the `session.end`
   and the next tick, the wiring reads the session id again before it passes a
   result on.

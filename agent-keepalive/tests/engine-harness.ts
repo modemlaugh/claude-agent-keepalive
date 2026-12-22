@@ -118,6 +118,8 @@ export type ToolSeen = { tool: string; agentId?: string; input: Record<string, u
 
 export type World = {
   clock: MockClock
+  // moves only the clock read by the plugin; timers keep running forward.
+  clockShift?: number
   // the session's agents, as $.agent.list() answers them; a test may change
   // them.
   agents: AgentInfo[]
@@ -313,7 +315,7 @@ export async function session($: Engine, on: On, options: Options = {}): Promise
   on('clock.now', async () => {
     note('clock.now')
     await w.onClockNow?.()
-    return { value: w.clock.now() }
+    return { value: w.clock.now() + (w.clockShift ?? 0) }
   })
   mock.env(on, {})
   on('session.id', async () => {

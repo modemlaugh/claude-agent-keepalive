@@ -68,6 +68,9 @@ let starting: Promise<void> = Promise.resolve()
 let epoch = 0
 let tickTimer: Timer | null = null
 let isTicking = false
+// each ping id's latest launch, until its call settles: a clock that went back can give
+// an id again while an earlier call with it still runs.
+const latestLaunch = new Map<string, Launch>()
 // the agent rows of the latest tick, for the status line.
 let lastAgents: AgentView[] = []
 // each agent's tool calls in progress, oldest first: names and numbers only.
@@ -293,9 +296,13 @@ async function runTick($: EngineInterface) {
   const out = tick(core, { now, agents, config: CONFIG, project, ...(firstTick ? { firstTick: true } : {}) })
   firstTick = false
   core = out.state
+  for (const launch of out.launches) latestLaunch.set(launch.id, launch)
   // the state first: a reload from here on finds the pings in flight, and
   // closes them. no write landed, no call: another copy can hold the state.
-  if (!(await commit($, out.logs))) return
+  if (!(await commit($, out.logs))) {
+    for (const launch of out.launches) forgetLaunch(launch)
+    return
+  }
   // no call holds up the next tick.
   for (const launch of out.launches) void sendPing($, launch)
 }
@@ -320,6 +327,11 @@ function viewOf(info: AgentInfo): AgentView {
 
 // -- a ping --
 
+// an earlier launch never takes out a later one with the same id.
+function forgetLaunch(launch: Launch) {
+  if (latestLaunch.get(launch.id) === launch) latestLaunch.delete(launch.id)
+}
+
 // a ping, from its launch until the core has what became of it. its start is the
 // clock just before the call. when the clock does not answer, the core learns
 // nothing, and the ping fails at its deadline.
@@ -332,7 +344,7 @@ async function sendPing($: EngineInterface, launch: Launch) {
     // a /clear since the last tick: the line goes to the new id's log.
     if (isSessionChanging) await followSession($).catch(() => undefined)
     await starting
-    if (core === null || isReplaced) return
+    if (core === null || isReplaced || latestLaunch.get(launch.id) !== launch) return
     const { id } = launch
     const out =
       result === null
@@ -342,6 +354,8 @@ async function sendPing($: EngineInterface, launch: Launch) {
     await commit($, out.logs)
   } catch {
     // this copy can no longer reach the engine, or the clock did not answer.
+  } finally {
+    forgetLaunch(launch)
   }
 }
 
