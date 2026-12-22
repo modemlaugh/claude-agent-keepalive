@@ -385,7 +385,7 @@ logged, and added to nothing.
 
 N is the number of eligible helpers whose current generation had a `reused`
 ping and whose `base + ttlMs` is still ahead. With N above 0, the wiring
-appends ` ☀️N` to the end of the status line, through a `ui.render` hook on
+appends ` ♨️N` to the end of the status line, through a `ui.render` hook on
 the `StatusLine` component. With N at 0 it appends nothing.
 
 ## The log

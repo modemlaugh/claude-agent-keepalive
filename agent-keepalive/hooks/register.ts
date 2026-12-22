@@ -448,7 +448,7 @@ const statusDrawn: MatchedHook<'ui.render', { component: 'StatusLine' }> = async
   const now = await $.clock.now()
   const n = warmCount(core, { now, agents: lastAgents, config: CONFIG })
   if (n <= 0) return next(e)
-  return next({ ...e, props: { ...e.props, text: `${e.props.text ?? ''} ☀️${n}` } })
+  return next({ ...e, props: { ...e.props, text: `${e.props.text ?? ''} ♨️${n}` } })
 }
 
 // -- the state and the log --

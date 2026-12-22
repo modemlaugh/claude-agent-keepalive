@@ -42,7 +42,7 @@ describe('a refused ping', () => {
       expect.objectContaining({ event: 'skip', reason: 'refused', at: 1_270_000 }),
       expect.objectContaining({ event: 'ping', ping: 'helper-a@1275000', outcome: 'reused', launchAt: 1_275_000, delayMs: 0, spent: 6_125 }),
     ])
-    expect(await statusLine($, w, 'base')).toBe('base ☀️1')
+    expect(await statusLine($, w, 'base')).toBe('base ♨️1')
     await at(w, 545_000)
     expect(callsOf(w, 'helper-a').map(one => one.at)).toEqual([1_270_000, 1_275_000, 1_545_000])
   })

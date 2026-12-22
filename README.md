@@ -66,7 +66,7 @@ To turn it off, disable or uninstall it in `/plugin`.
 ## What you see
 
 - While the plugin keeps at least one helper's cache warm, the status line
-  ends with ☀️ and the number of those helpers.
+  ends with ♨️ and the number of those helpers.
 - A ping is one model request, and starts no agent. The helper and its parent
   get no message and no notice from it.
 - Each ping, each helper the plugin stops or skips, and each change it learns
