@@ -1,6 +1,6 @@
-// a ping that read a part of its prefix and wrote nothing: docs/design.md,
-// "A ping's outcome". It left the cache as it was, so the next ping of the
-// generation would read the same: there is none.
+// a ping that read a part of its prefix and wrote nothing, at a cost at least
+// what that part is worth: docs/design.md, "A ping's outcome". The generation
+// is suspended, so it gets no next ping.
 import { describe, expect, test } from 'claude-code/testing'
 import { DUE, REUSED, T0, fresh, helper, launchOne, lines, measure, near, one, tickAt, usage, wholePing } from './core-fixtures'
 

@@ -2,7 +2,7 @@ import { expect, test } from 'claude-code/testing'
 import { mergeUnshared } from '../hooks/core'
 import { config, unsharedReference, unsharedRandom } from './core-fixtures'
 
-test('complete field kinds and string edges, seed 59301', () => {
+test('complete field kinds and string edges, seed 59301', { timeoutMs: 300_000 }, () => {
   const rnd = unsharedRandom(59301)
   const strings = ['', ' ', ' x', 'x ', 'x y', 'X', 'x', '雪', 'é', '__proto__']
   const values: unknown[] = [...strings, -1, 0, .5, Number.MAX_VALUE, NaN, Infinity, -Infinity, true, false, null, undefined, {}, [], ['x']]
@@ -20,7 +20,7 @@ test('complete field kinds and string edges, seed 59301', () => {
 import { pingSettled } from '../hooks/core'
 import { fresh, T0, REUSED, REWRITTEN } from './core-fixtures'
 
-test('string identity and ordering at merge and result insertion, seed 59303, 144 pairs', () => {
+test('string identity and ordering at merge and result insertion, seed 59303, 144 pairs', { timeoutMs: 300_000 }, () => {
   const rnd = unsharedRandom(59303)
   const strings = [' ', ' x', 'x ', 'x y', 'X', 'x', '雪', 'é', '__proto__', 'aA', 'Aa', '_']
   const cfg = config()

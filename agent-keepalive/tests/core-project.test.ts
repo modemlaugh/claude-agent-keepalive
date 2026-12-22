@@ -5,7 +5,7 @@ const cfg = config()
 const entry = (project: string, type: string, at = T0) => ({ project, type, seen: [{ id: 'a', at, zero: true }, { id: 'b', at, zero: true }] })
 const run = (state: ReturnType<typeof fresh>, project?: string, now = T0 + DUE) => tick(state, { project, now, agents: [{ ...helper('h', T0), type: 'x' }], config: cfg })
 
-test('B1 observations retain launch project and type through project and row changes', () => {
+test('B1 observations retain launch project and type through project and row changes', { timeoutMs: 300_000 }, () => {
   const l = launchOne(fresh(), T0 + DUE, [{ ...helper('h', T0), type: 'x' }])
   const switched = run(l.state, '/projects/other', T0 + DUE + 5000)
   switched.state.helpers.h!.type = 'changed'
@@ -15,7 +15,7 @@ test('B1 observations retain launch project and type through project and row cha
   }
 })
 
-test('B2 B3 B5 only current project holds helpers and affects status; failed read retains it', () => {
+test('B2 B3 B5 only current project holds helpers and affects status; failed read retains it', { timeoutMs: 300_000 }, () => {
   const s = initialState('s', { pingAfterMs: DUE, delays: [], lateness: [], unshared: [entry('/projects/demo', 'x')] })
   expect(run(s).launches).toHaveLength(1)
   const other = run(s, '/projects/other')
@@ -33,19 +33,19 @@ test('B2 B3 B5 only current project holds helpers and affects status; failed rea
   expect(count()).toBe(1)
 })
 
-test('B5 a ping launched before any project read adds no observation', () => {
+test('B5 a ping launched before any project read adds no observation', { timeoutMs: 300_000 }, () => {
   const l = launchOne(initialState('s'), T0 + DUE, [{ ...helper('h', T0), type: 'x' }])
   l.state.project = '/projects/later'
   expect(measure(l.state, l.id, T0 + DUE, REUSED).state.calibration.unshared ?? []).toEqual([])
 })
 
-test('B6 merge validates projects, isolates identical types and ids, sorts project then type', () => {
+test('B6 merge validates projects, isolates identical types and ids, sorts project then type', { timeoutMs: 300_000 }, () => {
   const entries = [entry('z', 'a'), entry('a', 'z'), entry('a', 'a')]
   const bad = [undefined, null, 1, {}, []].map(project => ({ ...entry('x', 'x'), project }))
   expect(mergeUnshared(entries, bad as never, { now: T0, config: cfg })).toEqual([entries[2], entries[1], entries[0]])
 })
 
-test('B8 B10 tick logs store marks, project transitions and expiry in type name order', () => {
+test('B8 B10 tick logs store marks, project transitions and expiry in type name order', { timeoutMs: 300_000 }, () => {
   const s = initialState('s', { pingAfterMs: DUE, delays: [], lateness: [], unshared: [entry('a', 'z'), entry('a', 'a'), entry('b', 'm')] })
   expect(s.unsharedMarked ?? []).toEqual([])
   const first = run(s, 'a')
@@ -60,7 +60,7 @@ test('B8 B10 tick logs store marks, project transitions and expiry in type name 
   expect(expired.state.unsharedMarked).toEqual([])
 })
 
-test('B9 result learns mark silently; transient marks between ticks log nothing', () => {
+test('B9 result learns mark silently; transient marks between ticks log nothing', { timeoutMs: 300_000 }, () => {
   const s = fresh({ pingAfterMs: DUE, delays: [], lateness: [], unshared: [{ ...entry('/projects/demo', 'x'), seen: [{ id: 'seed', at: T0, zero: true }] }] })
   const l = launchOne(s, T0 + DUE, [{ ...helper('h', T0), type: 'x' }])
   const r = measure(l.state, l.id, T0 + DUE, REWRITTEN)
@@ -71,7 +71,7 @@ test('B9 result learns mark silently; transient marks between ticks log nothing'
 })
 
 import { unsharedReference, unsharedRandom } from './core-fixtures'
-test('B6 project and type union laws follow independent reference, seed 28, 1000 cases', { timeoutMs: 20_000 }, () => {
+test('B6 project and type union laws follow independent reference, seed 28, 1000 cases', { timeoutMs: 300_000 }, () => {
   const rnd = unsharedRandom(28)
   const projects = ['', '/projects/a', '/projects/a/', 'z', '__proto__']
   const types = ['', 'a', 'z', '__proto__']

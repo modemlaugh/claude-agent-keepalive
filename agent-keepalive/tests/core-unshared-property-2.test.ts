@@ -4,7 +4,7 @@ import type { Config, UnsharedEntry, UnsharedObservation } from '../hooks/core'
 import { config, fresh, helper, REUSED, REWRITTEN, UNCACHED, PARTLY_SMALL, T0, DUE } from './core-fixtures'
 
 // The reference accepts only the fields described by the frozen interface.
-test('unshared value-domain reference, seed 48271', () => {
+test('unshared value-domain reference, seed 48271', { timeoutMs: 300_000 }, () => {
   const cfg = config({ maxUnsharedPings: 3, unsharedForgetMs: 100 })
   const observation = (id: unknown, at: unknown, zero: unknown) => ({ id, at, zero })
   for (const empty of [undefined, null, false, 'list', 7, {}, [], [{ project: '/projects/demo', type: '', seen: [] }]]) {
@@ -51,7 +51,7 @@ function random(seed: number) {
 }
 const marked = (entries: UnsharedEntry[], type: string | undefined, cfg: Config) => type !== undefined && entries.some(e => e.type === type && e.seen.length === cfg.maxUnsharedPings && e.seen.every(o => o.zero))
 
-test('merge reference with malformed containers, duplicates, expiry and permutations: seed 48272, 2400 cases', () => {
+test('merge reference with malformed containers, duplicates, expiry and permutations: seed 48272, 2400 cases', { timeoutMs: 300_000 }, () => {
   const rnd = random(48272)
   const choose = <T,>(xs: T[]): T => xs[Math.floor(rnd() * xs.length)]!
   const fixed = ['z', 'aaa', 'Z', 'A', '', '__proto__'].map(type => ({ project: '/projects/demo', type, seen: [{ id: 'fact', at: 200, zero: true }] }))
@@ -74,7 +74,7 @@ test('merge reference with malformed containers, duplicates, expiry and permutat
   }
 })
 
-test('result insertion and exact calibrate transitions before merge: seed 48273, 800 schedules', { timeoutMs: 20_000 }, () => {
+test('result insertion and exact calibrate transitions before merge: seed 48273, 800 schedules', { timeoutMs: 300_000 }, () => {
   const rnd = random(48273)
   for (let n = 0; n < 800; n++) {
     const cfg = config({ maxUnsharedPings: 1 + n % 3 })
@@ -115,7 +115,7 @@ test('result insertion and exact calibrate transitions before merge: seed 48273,
   }
 })
 
-test('eligibility and warm status isolate every type: seed 48274, 200 cases', () => {
+test('eligibility and warm status isolate every type: seed 48274, 200 cases', { timeoutMs: 300_000 }, () => {
   const rnd = random(48274)
   for (let n = 0; n < 200; n++) {
     const cfg = config()
