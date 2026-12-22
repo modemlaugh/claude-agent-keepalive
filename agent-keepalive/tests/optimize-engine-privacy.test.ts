@@ -1,0 +1,287 @@
+// what of a session log leaves it: docs/design.md, "Privacy". every text and
+// every field that the plugin may not take holds a marker of its own, so that a
+// failure names the place.
+import { describe, expect, test } from 'claude-code/testing'
+import type { Engine } from 'claude-code/testing'
+import { T, row } from './optimize-fixtures'
+import {
+  ERROR_WORDS,
+  ROOT,
+  TEXTS,
+  analyze,
+  call,
+  cells,
+  command,
+  couldNotRead,
+  endings,
+  headless,
+  log,
+  look,
+  lossy,
+  opened,
+  optimize,
+  prompt,
+  report,
+  seen,
+  twoShort,
+  watcher,
+} from './optimize-harness'
+import type { Optimize } from './optimize-harness'
+
+const WATCHED = { plugins: [watcher] }
+
+let marks = 0
+const mark = () => `MARK-${++marks}`
+const iso = (at: number) => new Date(T + at * 1000).toISOString()
+
+/** an assistant row with a marker wherever nothing is taken */
+const marked = (id: unknown, at: number, w: number, over: { timestamp?: string; model?: string; usage?: unknown } = {}) =>
+  JSON.stringify({
+    type: 'assistant',
+    timestamp: over.timestamp ?? iso(at),
+    entrypoint: 'cli',
+    cwd: '/p/a',
+    isSidechain: false,
+    uuid: mark(),
+    parentUuid: mark(),
+    sessionId: mark(),
+    version: mark(),
+    gitBranch: mark(),
+    requestId: mark(),
+    userType: mark(),
+    slug: mark(),
+    unknownField: mark(),
+    toolUseResult: { stdout: mark() },
+    message: {
+      id,
+      model: over.model ?? 'claude-opus-5-6',
+      role: mark(),
+      stop_reason: mark(),
+      unknownField: mark(),
+      content: [
+        { type: 'text', text: mark() },
+        { type: 'thinking', thinking: mark(), signature: mark() },
+        { type: 'tool_use', id: mark(), name: mark(), input: { command: mark() } },
+      ],
+      usage:
+        'usage' in over
+          ? over.usage
+          : {
+              input_tokens: 0,
+              output_tokens: 7,
+              cache_read_input_tokens: 0,
+              cache_creation_input_tokens: w,
+              service_tier: mark(),
+              server_tool_use: { [mark()]: mark() },
+              unknownField: mark(),
+            },
+    },
+  })
+
+/** rows of other kinds, and rows that are left out. the last two count as broken */
+const others = () => [
+  JSON.stringify({ type: 'user', timestamp: iso(1), cwd: mark(), message: { role: 'user', content: mark() } }),
+  JSON.stringify({ type: 'user', message: { content: [{ type: 'tool_result', content: mark() }] }, toolUseResult: mark() }),
+  JSON.stringify({ type: 'system', content: mark() }),
+  JSON.stringify({ type: 'summary', summary: mark() }),
+  JSON.stringify({ type: 'attachment', attachment: { content: mark() } }),
+  JSON.stringify({ type: 'file-history-snapshot', snapshot: { [mark()]: mark() } }),
+  marked('m3', 2, 0, { usage: undefined }),
+  marked('m4', 3, 9, { model: '<synthetic>' }),
+  marked('m5', 0, 9, { timestamp: '2026-01-01T00:00:00.000Z' }),
+  marked(undefined, 4, 9),
+  // `Date.parse` reads `MARK-12` alone as a day in March
+  marked('m6', 5, 9, { timestamp: `2026-12-01T${mark()}` }),
+]
+
+/** a main conversation of two requests that is better on one hour, with markers all around it */
+function markedLog(o: Optimize, extra: readonly string[] = []) {
+  log(o, 'p/s.jsonl', [marked('m1', 0, 100_000), ...others(), ...extra, marked('m2', 600, 100_000)])
+  for (const source of ['policy', 'flag', 'local', 'project', 'user'] as const)
+    o.settings[source] = { [mark()]: mark(), env: { X: mark() }, apiKeyHelper: mark(), promptCacheTtl: mark() }
+  o.env.CLAUDE_CODE_PROMPT_CACHE_TTL = mark()
+}
+
+/** each answer of the tool, over all of its texts but those of a failure */
+async function allAnswers($: Engine, o: Optimize): Promise<string[]> {
+  const answers = [
+    await analyze($), // no command
+    await call($, { action: 'settings' }),
+    await call($, { action: 'look', agentId: 'a1' }),
+    await call($, { action: mark() }),
+  ]
+  await command($)
+  answers.push(await analyze($), await look($, mark()), await look($), await analyze($))
+  await prompt($, 'composer', { text: 'yes' })
+  const text = await analyze($)
+  // the log was read: two requests and one lost wait
+  expect(cells(text, 'Main conversations').slice(2, 6)).toEqual(['1', '2', '1', '1'])
+  answers.push(text)
+  const { HOME, ...env } = o.env
+  o.env = env
+  answers.push(await look($))
+  o.env = { HOME, ...env }
+  return answers
+}
+
+/** no marker is in what the plugin did. the paths that it lists and reads are its own business */
+function nothingMarked(o: Optimize, answers: readonly unknown[]) {
+  for (const answer of answers) expect(answer).not.toContain('MARK')
+  const calls = seen(o).map(({ event, input: { path, ...input } }) =>
+    JSON.stringify([event, input, event === 'fs.list' || event === 'fs.read' ? '' : path]),
+  )
+  expect(calls.filter((one) => one.includes('MARK'))).toEqual([])
+  expect(JSON.stringify([o.w.toasts, o.w.writes, o.w.storeSets, o.w.stateSets])).not.toContain('MARK')
+}
+
+describe('nothing of a log but the listed fields', () => {
+  test('is in an answer, or in a call that the plugin makes', async ($, on) => {
+    const o = await optimize($, on)
+    markedLog(o)
+    const answers = await allAnswers($, o)
+    expect(answers.slice(0, 4)).toEqual([TEXTS.NO_COMMAND, expect.any(String), TEXTS.SUBAGENT, TEXTS.BAD_ACTION])
+    expect(answers.slice(4, 6)).toEqual([TEXTS.NO_LOOK, TEXTS.BAD_DAYS])
+    expect([answers[7], answers[9]]).toEqual([TEXTS.NO_ANSWER, TEXTS.NO_FOLDER])
+    expect(couldNotRead(answers[8]!)).toBe('- What could not be read: 0 logs, 0 folders, 2 rows.')
+    nothingMarked(o, answers)
+  })
+
+  test('also when rows are broken', async ($, on) => {
+    const o = await optimize($, on)
+    const whole = marked('m7', 6, 9)
+    markedLog(o, [whole.slice(0, whole.indexOf('MARK', whole.indexOf('"text"')) + 6), mark()])
+    const answers = await allAnswers($, o)
+    expect(couldNotRead(answers[8]!)).toBe('- What could not be read: 0 logs, 0 folders, 4 rows.')
+    nothingMarked(o, answers)
+  })
+})
+
+test('from the command on, the plugin makes no call but these', async ($, on) => {
+  const o = await optimize($, on)
+  markedLog(o)
+  const before = seen(o).length
+  await allAnswers($, o)
+  const events = new Set(seen(o).slice(before).map((one) => one.event))
+  expect([...events].sort()).toEqual(['clock.now', 'env.get', 'fs.list', 'fs.read', 'settings.read', 'tool.register'])
+})
+
+describe("an engine call that fails: the answer is the design's, without the error's words, and the hook does not throw", () => {
+  const ALL_SOURCES =
+    "the managed settings, the settings given with --settings, the project's local settings file, the project's settings file, the user's settings file"
+
+  test('a read', WATCHED, async ($, on) => {
+    const o = await optimize($, on)
+    markedLog(o)
+    o.fails = (event) => event === 'fs.read'
+    const text = await report($)
+    expect(text).toContain('(UTC), 0 session logs.')
+    expect(couldNotRead(text)).toBe('- What could not be read: 1 log, 0 folders, 0 rows.')
+    nothingMarked(o, [text])
+    expect(endings(o)).toEqual(['agent-keepalive: returned', 'agent-keepalive: returned'])
+  })
+
+  test('a listing', WATCHED, async ($, on) => {
+    const o = await optimize($, on)
+    markedLog(o)
+    o.fails = (event) => event === 'fs.list'
+    await command($)
+    const text = await look($)
+    expect(text.split('\n').slice(0, 2)).toEqual([
+      'No session log was modified in the last 30 days.',
+      '1 folder could not be listed: its logs are not counted.',
+    ])
+    nothingMarked(o, [text])
+    expect(endings(o)).toEqual(['agent-keepalive: returned'])
+  })
+
+  test('each read of the settings', WATCHED, async ($, on) => {
+    const o = await optimize($, on)
+    markedLog(o)
+    o.fails = (event) => event === 'settings.read'
+    const answers = [await call($, { action: 'settings' }), await report($)]
+    expect(answers[0]!.split('\n').at(-1)).toBe(`Could not be read, and counted as not set: ${ALL_SOURCES}.`)
+    expect(answers[1]).toContain(`\nCould not be read, and counted as not set: ${ALL_SOURCES}.\n`)
+    nothingMarked(o, answers)
+    expect(endings(o)).toEqual(Array(3).fill('agent-keepalive: returned'))
+  })
+
+  test('each read of the environment', WATCHED, async ($, on) => {
+    const o = await optimize($, on)
+    markedLog(o)
+    o.fails = (event) => event === 'env.get'
+    await command($)
+    const answers = [await look($), await call($, { action: 'settings' })]
+    expect(answers[0]).toBe(TEXTS.NO_FOLDER)
+    expect(answers[1]!.split('\n').slice(1)).toEqual([
+      expect.stringContaining('Everything else, helpers too: the default'),
+      'Could not be read, and counted as not set: the environment variable FORCE_PROMPT_CACHING_5M, the environment variable CLAUDE_CODE_PROMPT_CACHE_TTL, the environment variable CLAUDE_CODE_SUBAGENT_PROMPT_CACHE_TTL, the environment variable ENABLE_PROMPT_CACHING_1H, the environment variable DISABLE_PROMPT_CACHING.',
+    ])
+    nothingMarked(o, answers)
+    expect(endings(o)).toEqual(['agent-keepalive: returned', 'agent-keepalive: returned'])
+  })
+
+  test('the clock', WATCHED, async ($, on) => {
+    const o = await optimize($, on)
+    markedLog(o)
+    await command($)
+    o.w.onClockNow = () => {
+      throw new Error(ERROR_WORDS)
+    }
+    const text = await look($)
+    o.w.onClockNow = undefined
+    expect(text).toBe(TEXTS.FAILED)
+    expect(await analyze($)).toBe(TEXTS.NO_LOOK)
+    nothingMarked(o, [text])
+    expect(endings(o)).toEqual(['agent-keepalive: returned', 'agent-keepalive: returned'])
+  })
+})
+
+describe('what is taken from a log and is not in the report', () => {
+  test('ids, models, entrypoints, the paths of logs, and the folders of main conversations and helpers', async ($, on) => {
+    const o = await optimize($, on)
+    const shown = { model: 'model-SHOWN', cwd: '/p/SHOWN', w: 100_000 }
+    log(o, '-p-SHOWN/main.jsonl', [row('msg-SHOWN-1', 0, shown), row('msg-SHOWN-2', 600, shown)])
+    log(o, '-p-SHOWN/s/subagents/a.jsonl', [row('msg-SHOWN-3', 0, shown), row('msg-SHOWN-4', 600, shown)])
+    log(o, '-p-SHOWN/sdk.jsonl', [headless(0, '/p/named', { entrypoint: 'sdk-SHOWN' }), headless(600, '/p/named', { entrypoint: 'sdk-SHOWN' })])
+    twoShort(o)
+    const text = await report($)
+    expect(opened(o)).toContain(`${ROOT}/-p-SHOWN/main.jsonl`)
+    expect(cells(text, 'Main conversations').slice(2, 6)).toEqual(['1', '2', '1', '1'])
+    expect(cells(text, 'Helpers').slice(2, 6)).toEqual(['1', '2', '1', '1'])
+    expect(text).toContain('1 hour in "/p/named": ')
+    expect(text).not.toContain('SHOWN')
+  })
+})
+
+describe('the folders in the report', () => {
+  test('are clean, and at most 200 characters long', async ($, on) => {
+    const o = await optimize($, on)
+    twoShort(o)
+    log(o, 'y/s.jsonl', lossy('/p/a\nb\u0007c\u001b[31m\u202ed\u2028e"f'))
+    expect(await report($)).toContain('\n  1 hour in "/p/a?b?c?[31m?d?e\'f": saves about <0.1M.\n')
+    log(o, 'y/s.jsonl', lossy(`/${'y'.repeat(299)}`))
+    expect(await report($)).toContain(`\n  1 hour in "/${'y'.repeat(98)}…${'y'.repeat(100)}": saves about <0.1M.\n`)
+  })
+
+  test('are at most five for each group of headless runs', async ($, on) => {
+    const o = await optimize($, on)
+    for (let j = 1; j <= 6; j++) {
+      const w = 100_000 * j
+      log(o, `u${j}/s.jsonl`, [headless(0, `/p/u${j}`, { w })])
+      log(o, `y${j}/s.jsonl`, lossy(`/p/y${j}`, { w }))
+      // on one hour: better on five minutes, then better on one hour
+      log(o, `h${j}/s.jsonl`, [headless(0, `/p/h${j}`, { w, h: w })])
+      log(o, `k${j}/s.jsonl`, [headless(0, `/p/k${j}`, { w, h: w }), headless(600, `/p/k${j}`, { w: 0, r: w })])
+    }
+    const text = await report($)
+    const named = (kind: string) =>
+      text
+        .split(`\n- ${kind}: `)[1]!
+        .split('\n- ')[0]!
+        .split('\n')
+        .filter((line) => line.includes(' in "'))
+        .map((line) => line.split('"')[1])
+    expect(named('Headless runs, 5 minutes')).toEqual(['/p/y6', '/p/y5', '/p/y4', '/p/y3', '/p/y2'])
+    expect(named('Headless runs, 1 hour')).toEqual(['/p/k6', '/p/k5', '/p/k4', '/p/k3', '/p/k2'])
+  })
+})
