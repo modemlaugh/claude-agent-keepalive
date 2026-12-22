@@ -31,6 +31,7 @@ import {
   warmCount,
 } from './core'
 import type { AgentView, Calibration, CoreState, HelperState, PingState, Launch, LogRecord, PendingTool, PingResult } from './core'
+import { commandTyped, promptSubmitted, sessionOver, toolFailed, toolRun } from './optimize'
 
 // -- names and limits --
 
@@ -269,6 +270,8 @@ async function removeOldLogs($: EngineInterface, folder: string) {
 // a /clear or an in-process resume ends the session and goes on under a new
 // id, with no session.start: the wiring keeps its state and takes the new id.
 const sessionEnded: Hook<'session.end'> = async ($, e, next) => {
+  // each end takes back the OK to read the session logs.
+  sessionOver()
   const result = await next(e)
   if (e.reason === 'clear' || e.reason === 'resume') {
     isSessionChanging = true
@@ -612,6 +615,14 @@ async function appendLines($: EngineInterface, path: string, lines: readonly str
   }
 }
 
+// -- the optimize command: ./optimize serves it --
+
+// a copy that does nothing, or that another copy replaced, only passes the command on.
+const commandRun: Hook<'command.run'> = async ($, e, next) => {
+  await commandTyped($, e, isVersionRead && !isReplaced)
+  return next(e)
+}
+
 // -- the hooks --
 
 export const register: Register = on => {
@@ -619,4 +630,7 @@ export const register: Register = on => {
   on('session.end', sessionEnded)
   on('tool.call', toolCalled)
   on('ui.render', { component: 'StatusLine' }, statusDrawn)
+  on('command.run', commandRun)
+  on('prompt.submit', promptSubmitted)
+  on('tool.run', { tool: 'mcp__agent-keepalive__optimize' }, toolRun).catch(toolFailed)
 }

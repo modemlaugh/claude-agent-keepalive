@@ -1,24 +1,37 @@
 # agent-keepalive: design
 
 This is the specification that the code and its tests are built from. Issue #1
-says what the plugin does, and issue #34 how a ping is made; this file says
-exactly how. When the code and this file disagree, one of them is wrong: fix
-it, in the same pull request.
+says what the plugin does, issue #34 how a ping is made, and issue #55 what
+the command `/agent-keepalive optimize` does; this file says exactly how. When
+the code and this file disagree, one of them is wrong: fix it, in the same
+pull request.
+
+The plugin has two parts, which share no state. The pings are in every section
+up to "The frozen interface". The advice on the cache lifetime is in "The
+optimize command", which has its own terms, edge cases and interface.
 
 ## Layout
 
 - `agent-keepalive/`: the plugin.
   - `.claude-plugin/plugin.json`: the manifest (`agent-keepalive`).
   - `hooks/hooks.json`: names the hooks module, `./register.ts`.
-  - `hooks/register.ts`: the wiring. Every call to the engine (`$`) is here.
+  - `hooks/register.ts`: the wiring of the pings, and the registration of
+    every hook. Every call to the engine (`$`) is here or in
+    `hooks/optimize.ts`.
+  - `hooks/optimize.ts`: the wiring of the optimize command.
   - `hooks/core/`: the core. Pure functions over plain JSON data: no `$`, no
-    clock, no I/O. Its entry is `hooks/core/index.ts`, whose exported types
-    and function signatures are the frozen interface below.
+    clock, no I/O. `hooks/core/index.ts` is the core of the pings; its
+    exported types and function signatures are the frozen interface below.
+    `hooks/core/optimize.ts` is the core of the optimize command (The
+    optimize command, "The interface"); it imports `readPrice` and
+    `DEFAULT_CONFIG` from `index.ts`, and `index.ts` imports nothing from it.
+  - `skills/agent-keepalive/SKILL.md`: the skill, `/agent-keepalive`.
   - `types/index.d.ts`: the plugin's `$.state` contract.
   - `tests/`: the tests, run by `claude plugin test agent-keepalive`.
     `tests/core-*.test.ts` test the core alone; `tests/engine-*.test.ts` load
     the plugin against the engine's test kit, with a mocked clock and mocked
-    engine events.
+    engine events. Those of the optimize command are
+    `tests/optimize-core-*.test.ts` and `tests/optimize-engine-*.test.ts`.
 - `.claude-plugin/marketplace.json`: the marketplace listing.
 
 ## Terms
@@ -641,9 +654,10 @@ Only the first that applies is logged on that tick.
   copy that has read a version that is new enough does not read it again: the
   version of a running process does not change.
 - In a session that is too old, the hooks on `session.start`, `session.end`,
-  `tool.call` and the status line pass everything on unchanged, and the plugin
-  makes no engine call but the version's read and the toast. A toast that fails
-  is ignored.
+  `tool.call`, `command.run`, `prompt.submit` and the status line pass
+  everything on unchanged, and the plugin makes no engine call but the
+  version's read and the toast. It registers no tool. A toast that fails is
+  ignored.
 
 **The wiring**
 
@@ -746,6 +760,9 @@ Only the first that applies is logged on that tick.
 
 ## The frozen interface
 
+This is the interface of the pings' core. That of the optimize command is in
+its own section ("The interface").
+
 `agent-keepalive/hooks/core/index.ts` exports the types and functions below.
 Their signatures do not change without a revision of this file. Each function
 returns a new state and leaves its input unchanged.
@@ -826,3 +843,774 @@ the wiring runs);
 `LogRecord.agentType?: string`. An entry kept by a build before the
 per-project key has no `project`, so `mergeUnshared` drops it (no such
 build was released).
+
+## The optimize command
+
+`/agent-keepalive optimize` reads numbers from this computer's session logs,
+says for each kind of run which prompt cache lifetime would have cost least,
+and makes the change on a yes. It has four parts: a skill (the steps that
+Claude follows), a tool (`look`, `analyze`, `settings`), the wiring that serves
+the tool, and a core of pure functions.
+
+### What the user sees
+
+1. The user types `/agent-keepalive optimize`, or `/agent-keepalive optimize 90`
+   for another number of days (1 to 365; 30 when none is given).
+2. Claude says how many logs there are and how large they are, what the plugin
+   will take from them, and what of it reaches Claude. It asks for an OK and
+   ends its turn. Up to here no log was opened: only names, sizes and dates
+   were looked at.
+3. After the OK, the plugin reads the logs and makes the report. Claude shows
+   it: a table of the kinds of runs, one recommendation for each kind with the
+   estimated saving ("change nothing" is one), and what the report cannot see.
+4. When a recommendation changes a setting, Claude shows the exact line and the
+   file, and asks. On a yes, Claude edits the user's settings file with its
+   ordinary file tool. Then it reads which value is in force, and says so when
+   something overrides the file. Nothing is changed without that yes.
+
+`/agent-keepalive` alone, or with another first word, says what the command can
+do, and reads nothing.
+
+### Privacy
+
+- The plugin sends nothing anywhere, and makes no model call for this command.
+- From a log it takes these fields of assistant rows that have a
+  `message.usage`, and no other: `timestamp`, `entrypoint`, `cwd`,
+  `isSidechain`, `message.id`, `message.model`, and the token counts of
+  `message.usage`. It looks at a row's `type` to know an assistant row, and
+  does not keep it. No text of a message is kept, shown, logged or stored.
+- The report goes to Claude, as the result of every tool does. It holds counts,
+  token sums, percentages, the cache settings below with their values and
+  sources, the path of the user's settings file, and the paths of at most five
+  project folders for each headless group, with the home folder written as `~`.
+  The question in step 2 says so.
+- A folder's path in the report is cleaned: no control characters, at most 200
+  characters, in quotes ("The folders").
+- Neither `$.state` nor `$.store` nor the plugin's log gets anything from the
+  session logs. The command writes no file, and calls nothing of `$.ui`.
+- An error's own words can hold a path or a text. So the wiring catches the
+  failure of each engine call where it makes it, and no error's words reach an
+  answer. Nor does the hook throw: the engine would write the words to its own
+  debug log.
+
+### The skill
+
+`agent-keepalive/skills/agent-keepalive/SKILL.md`, with
+`disable-model-invocation: true` (only a person starts it, and no session
+carries its description) and `argument-hint: "optimize [days]"`. It names no
+`allowed-tools`: the user's permission rules decide about the tool. It is short
+plain English for Claude to follow, and it must hold:
+
+- the words after the command (`$ARGUMENTS`), and what each first word does:
+  with no word, or with a word that is not exactly `optimize`, say what the
+  command can do (`/agent-keepalive optimize [days]`), call no tool, stop;
+- the number of days: the second word, passed to `look` as a number; none, no
+  `days`. When it is not a whole number from 1 to 365, say the range and stop;
+- the tool's full name. When it is not listed, look for it with ToolSearch.
+  When it is not there either, tell the user to type the command again, and
+  that the plugin needs Claude Code 2.1.339 or later;
+- step 2's question: the number of logs and their size; that the plugin takes
+  the times, the token counts, the model, the message ids, the project folder,
+  how the run was started and whether a helper made the request, and no text of
+  a message; that the report, which
+  Claude reads, holds counts, token sums, percentages, the cache settings and
+  their sources, the settings file's path, and at most five project folders for
+  each of the two groups of headless runs, with the home folder written as `~`;
+- to ask in the text of the reply and end the turn. An answer given in a
+  question tool's dialog is no prompt, so `analyze` would be refused;
+- to go on only after a yes. On a no, stop. On anything else, answer it and ask
+  again. When the user wants another number of days, call `look` with it and
+  start again from the question;
+- to show the report whole, and to add no number of its own;
+- step 4: only a change that the report offers ("The change:" with a settings
+  file), one at a time or both in one question, with the exact line and the
+  file. On a yes, read the file, change that one key and keep the rest. When
+  there is no file, make one that holds the key alone;
+- after the edit, to call `settings` and say which value is in force. When it is
+  not the new one, say what decides, and do not try another place;
+- for headless runs: name the line, and do not look for the launcher unless the
+  user asks;
+- to show a refusal's reason in plain words, and not to work around it.
+
+### The tool
+
+`mcp__agent-keepalive__optimize`. The hook on `command.run` registers it when
+the user runs the skill's command with the first word `optimize`, before the
+command goes on, so that no other session carries it.
+
+- **The command** is `agent-keepalive` or `agent-keepalive:agent-keepalive` in
+  the event's `command`. Its `args` are trimmed and cut at white space; the
+  first word must be exactly `optimize`, in lower case. The hook changes
+  nothing of the event and does not look at the number: the skill passes it on.
+  Nor does it look at the event's origin: the OK rests on a person's prompt.
+- **Each such command registers the tool again**, with the same words. The
+  engine replaces a tool that is registered again. A registration that fails is
+  ignored, and the command goes on: the skill says what to do with no tool.
+- **Which copies register it.** Only a copy that has read a version that is new
+  enough and that no other copy replaced. `register.ts` knows both
+  (`isVersionRead`, `isReplaced`) and passes the answer as an argument. In any
+  other copy the hook passes the command on, and does nothing else.
+
+The registration, word for word:
+
+- `name`: `optimize`. `isDeferred`: `true`.
+- `description`:
+
+      Advice on the prompt cache lifetime for /agent-keepalive optimize, from the numbers in this computer's session logs. Use it only as that skill says. `look` counts the session logs of the last `days` days: names, sizes and dates only, it opens none. `analyze` reads the logs of the last `look` and returns the report. It is refused until the user has answered after that `look`: tell the user what will be read, ask for an OK and end your turn. `settings` says which prompt cache lifetime is in force and what decides it.
+
+- `inputSchema`:
+
+      { "type": "object",
+        "properties": {
+          "action": { "type": "string", "enum": ["look", "analyze", "settings"], "description": "What to do." },
+          "days": { "type": "integer", "description": "For look: a whole number from 1 to 365. 30 when left out." } },
+        "required": ["action"],
+        "additionalProperties": false }
+
+It is served at `tool.run`, so the user's permission rules apply. The answer is
+always `{ result: <text> }`, a refusal's too. The engine spreads the input
+beside its own fields (`e.action`, `e.days`), so an input that is not an object
+reads as one with no `action`. The checks come in this order, and the first that
+applies answers:
+
+| Check | Answer |
+|---|---|
+| `e.agentId` is there: a subagent's call | `SUBAGENT` |
+| `action` is not one of the three words | `BAD_ACTION` |
+| `look`, and `days` is there and is not a number that is whole and from 1 to 365 (`"30"`, `null` and `1.5` are not) | `BAD_DAYS` |
+| `analyze`, in a state that does not allow it ("The OK") | `NO_COMMAND`, `NO_LOOK` or `NO_ANSWER` |
+| `look` or `analyze`, and Claude Code's configuration folder has no name ("Which files") | `NO_FOLDER` |
+
+`days` with another action is ignored. The fixed texts (`TEXTS` in the core):
+
+| Name | Text |
+|---|---|
+| `SUBAGENT` | `This tool works in the main conversation only, not in a subagent.` |
+| `BAD_ACTION` | ``The action must be `look`, `analyze` or `settings`.`` |
+| `BAD_DAYS` | ``Refused: `days` must be a whole number from 1 to 365, given as a number and not as a text. Nothing was looked at. If the user's own number is not in the range, tell the user the range.`` |
+| `NO_COMMAND` | `Refused, and no log was opened: the user has not typed /agent-keepalive optimize in this session, or the session was cleared since. Ask the user to type it.` |
+| `NO_LOOK` | ``Refused, and no log was opened: first call `look`, tell the user what will be read, ask for an OK and end your turn.`` |
+| `NO_ANSWER` | ``Refused, and no log was opened: the user has not answered since the last `look`. Tell the user what will be read, ask for an OK in your reply and end your turn. Call `analyze` only after a yes.`` |
+| `NO_FOLDER` | `The session logs cannot be found: none of CLAUDE_CONFIG_DIR, HOME and USERPROFILE is set.` |
+| `STOPPED` | `Stopped before the end. There is no result.` |
+| `FAILED` | `The plugin could not finish this. There is no result. A smaller number of days can help.` |
+
+`FAILED` is the answer when something inside fails that no rule here names, and
+the answer of the `.catch` handler of the `tool.run` hook, for a call that
+overran the engine's limit on a hook's own time.
+
+### The OK
+
+`analyze` is refused, with a text that tells Claude to ask first, unless in this
+session this copy of the plugin saw the command with the first word `optimize`,
+then a `look` that answered with the numbers, then a prompt from a person.
+Whether the person said yes is for Claude to judge, and the skill says to go on
+only after a yes. `settings` needs no OK.
+
+**A person's prompt** is a `prompt.submit` whose `origin.kind` is `composer`,
+`bridge`, `slack-ping` or `sdk`, and that has no `command`. A prompt with any
+other origin, or with none, is not one. The prompt of the command itself has a
+`command`. `isMeta` changes nothing: the engine's `origin` says who sent it. The
+prompt counts from the moment the event fires. When it does not enter (the
+answer from beneath is a `drop`, or a failure), it is taken back.
+
+The state is a variable of `hooks/optimize.ts`, never `$.state`, so a reload
+starts over. It holds the last `look` that answered with the numbers.
+
+| State | Event | Next state |
+|---|---|---|
+| any | the command with the first word `optimize` | `typed` |
+| any | `session.end`, whatever its reason | `idle` |
+| `idle` | a `look` answers with the numbers | `idle` |
+| `typed`, `looked`, `answered` | a `look` answers with the numbers | `looked`, with that `look` |
+| any | a `look` that is refused, stopped or failed | no change |
+| `looked` | a person's prompt | `answered` |
+| `answered` | a prompt is taken back, and no other person's prompt since the `look` stands | `looked` |
+| `idle`, `typed`, `answered` | a person's prompt | no change |
+| any | `analyze`, `settings`, the command alone or with another word, a `session.start` that comes again in the same copy | no change |
+
+| State | What `analyze` answers |
+|---|---|
+| `idle` | `NO_COMMAND` |
+| `typed` | `NO_LOOK` |
+| `looked` | `NO_ANSWER` |
+| `answered` | the report |
+
+- One OK covers each later `analyze` on the same `look`, until something starts
+  it over.
+- Each command with `optimize` and each `session.end` starts a new round. A
+  `look` or an `analyze` that is still running when the round changes stops as
+  an aborted call does, answers `STOPPED`, and changes no state.
+- An `analyze` that is running when another `look` answers goes on: its OK was
+  given for its own `look`, and its report names its own window.
+- Of two `look`s at once, the last one that answers stands.
+- The state is checked before anything is read. A refused call opens no file,
+  and neither does `look`.
+
+**An abort.** `next.signal.aborted` and the round are looked at before each
+listing, before each read, after each read, and before the report is made. The
+call then answers `STOPPED`. A read under way runs to its end, and its bytes are
+dropped.
+
+**The engine's limit on a hook's own time** stands still while an engine call of
+the hook is in flight. So the wiring asks for the next range, or for the next
+file's first one, before it works on the bytes in hand. It reads at most four
+files at once, and lists at most eight folders at once.
+
+### Which files
+
+The logs are the `*.jsonl` files at any depth under `projects/` in Claude Code's
+configuration folder that were modified in the window.
+
+- **The configuration folder** is `CLAUDE_CONFIG_DIR`, or `.claude` in the home
+  folder, which `HOME` or else `USERPROFILE` names. A variable that is empty, or
+  whose read fails, counts as not set. Slashes at the end of a value are left
+  out, so `HOME=/` gives `/.claude`.
+- **The window** is fixed by `look`: `until` is the clock at its start, and
+  `since` is `until - days * 86400000`. A file is in the window when its
+  `mtimeMs` is `since` or later. `analyze` uses the same `since` and `until`,
+  and the same list of files with the sizes that `look` saw.
+- **The listing** takes an entry of kind `file` whose name ends with `.jsonl`,
+  and goes into each entry of kind `dir`. An entry of kind `other` is passed
+  over, so links are not followed. A folder that cannot be listed is counted
+  and passed over, `projects/` itself too: then there are no logs.
+- **The reading.** One answer of `$.fs.read` holds at most 4 MiB, so files are
+  read in ranges of 4 MiB (4,194,304 bytes), up to the size that `look` saw.
+  What was added to a file since is not read. A range that answers with fewer
+  bytes than asked is the end of the file: a file that became shorter gives the
+  rows that it still has.
+- **The wiring reads bytes** (`{ as: 'bytes' }`), not text: a range of text that
+  cuts a character gives U+FFFD at that edge. It decodes the base64 with
+  `Uint8Array.fromBase64`.
+- **A file that cannot be read**, at any of its ranges, is counted and passed
+  over whole: none of its rows counts. A file that is gone since the `look` is
+  one of these.
+
+`look` answers, for example:
+
+    1,204 session logs were modified in the last 30 days, 6.2 GB in all. None was opened: only names, sizes and dates were looked at.
+    Tell the user these numbers, what `analyze` will read and what of it reaches you. Ask for an OK in your reply and end your turn. Call `analyze` only after a yes.
+
+- A size is `less than 1 MB` below 1,000,000 bytes, then whole megabytes
+  (`118 MB`), and from 1,000,000,000 bytes on gigabytes with one decimal. Both
+  are rounded, a half up, and the unit is chosen before the rounding. A size has
+  no comma (`1000 MB`).
+- With folders that could not be listed, a line between the two says
+  `2 folders could not be listed: their logs are not counted.`
+- With no log, the first line is the first one below. In the state `idle` the
+  last line is the second one, since `analyze` would be refused. With no log the
+  last line, in every state, is the third one. It still is a `look` that
+  answered.
+
+      No session log was modified in the last 30 days.
+      The user has not typed /agent-keepalive optimize in this session, so `analyze` is refused: ask the user to type it.
+      Tell the user that there is nothing to read, and stop.
+
+- One of a thing is written in the singular in every text of this command, with
+  `1` before it, and nothing else of the sentence changes:
+
+      1 session log was modified in the last 1 day, 5 MB in all. None was opened: only names, sizes and dates were looked at.
+      1 folder could not be listed: its logs are not counted.
+      1 run never wrote to the cache and is in no row.
+
+### What is taken from a row
+
+A line ends at a newline byte (`0x0A`), which is never a part of a longer
+character. The last line of a file needs none. So the cut between two ranges can
+fall anywhere: the reader keeps the bytes after the last newline, and puts them
+before the next range. What it answers depends on the file's bytes alone, and
+not on where they were cut.
+
+Each line that is not blank is parsed. Bytes that are not UTF-8 are replaced, as
+`TextDecoder` does. These steps come in this order:
+
+1. A line that does not parse is a broken row. So is one that is too long for the
+   engine to hold as one text. The reader itself has no limit.
+2. A line that is not an object with `type` `assistant`, a `message` that is an
+   object, and a `message.usage` that is an object (not an array) is another
+   kind of row. It is passed over and not counted.
+3. A row with the model `<synthetic>` is left out, and not counted.
+4. A row whose `message.id` is not a text, or is empty, or whose `timestamp` is
+   not a text that `Date.parse` reads, is a broken row.
+5. A row older than the window (`timestamp` before `since`) is left out, and not
+   counted. One at `since` is in the window.
+
+Broken rows are counted and passed over.
+
+**The token counts of a row.** `R` is `cache_read_input_tokens`, `I` is
+`input_tokens`. `W` is the larger of `cache_creation_input_tokens` and the sum
+of the two parts of `cache_creation`: `ephemeral_5m_input_tokens` and
+`ephemeral_1h_input_tokens`. So a split that is absent, or that does not add up,
+loses no written token. `W1` is the part `ephemeral_1h_input_tokens`. A count
+that is missing, or that is not a whole number from 0 to 2^53 - 1, is 0. Such a
+row still counts.
+
+**A request** is the rows of one log with one `message.id`, also when other rows
+stand between them. Its start is the earliest time of its rows, its end the
+latest, and each of its token counts (`R`, `W`, `W1`, `I`) the largest of its
+rows. Its model is that of the first of its rows, in the log's order, that has
+one that is a text and not empty. Its `entrypoint` and `cwd` are those of its
+first row in the log's order, and of no other. One that is empty, or not a text,
+counts as missing.
+
+### Runs
+
+**A run** is the requests of one log and one kind.
+
+- A request is a *helper*'s when its log is under a `subagents` folder, or one
+  of its rows has `isSidechain: true`. Only the folders between `projects/` and
+  the file are looked at, and the name must be exactly `subagents`. So an id
+  whose rows in one log are of two kinds is one request, a helper's.
+- The other requests of a log are one run: *headless* when its `entrypoint`
+  starts with `sdk` (`claude -p` and the Agent SDK), else a *main
+  conversation*. The run's `entrypoint` is that of its first request, and of no
+  other. When it is missing, the run is a main conversation.
+- A run's project folder is the `cwd` of its first request, and of no other. When
+  it is missing, the folder is unknown.
+- The requests of a run are in the order of their starts. Those with one start
+  are in the log's order. Rows out of order in time so change nothing.
+
+**A request in several logs** (a resumed or forked session copies rows) counts
+once, with the wait before it, in the log that owns it: of the logs that hold
+it, the one whose first row is the oldest (the earliest start among the log's
+requests, of any kind), then the one with the smallest path (compared by code
+units). In the other logs it counts for nothing, but it still is the request
+before the next one. So the report does not depend on the order in which the
+files were read.
+
+- The kinds do not matter for this: an id that is a helper's in one log and a
+  main conversation's in another has one owner.
+- A log that cannot be read, or whose rows of the id are all older than the
+  window, does not hold the id.
+- A copied request, though it counts for nothing, is one of its run's requests
+  for the run's `entrypoint`, folder and lifetime, and for the lifetime of the
+  requests around it.
+- A run none of whose requests is owned by its log is no run, and is in no
+  count.
+
+**The lifetime of a request.** One that wrote (`W` above 0) has `1h` when it
+wrote to the one-hour cache (`W1` above 0), else `5m`: it wrote only to the
+five-minute one, or the log does not say which. One that wrote nothing has that
+of the request before it in its run, or, with no lifetime before it, that of the
+first request after it that wrote. A run's lifetime is that of its last request
+that wrote.
+
+A run that never wrote is in no row, no cost and no advice: one line under the
+table gives the number of such runs.
+
+**A wait** belongs to its second request. It is the gap between the end of one
+request and the start of the next in one run, when all of these hold:
+
+1. The gap is 300,000 ms or more. Two requests that overlap have a gap below 0,
+   which is no wait.
+2. Both have one model: each names a model, and the two are equal.
+3. The first had more than 1,000 tokens in the cache: `C`, its `R + W`.
+4. The second sent (`R + W + I`) at least half of `C`. A smaller one means that
+   the conversation was compacted or cleared.
+
+The cache was *lost* when the second read less than half of `C`. The lost tokens
+are the smaller of `C` minus what it read and what it wrote.
+
+### The cost of each choice
+
+The cost is that of the cache alone: its writes and its reads, in weighted
+tokens. A five-minute write is 1.25 and a one-hour write 2. Uncached input and
+output are the same in every choice, and are in no figure. `p` is `readPrice` of
+the request's own model, 0.1 with none. For each request, and the wait before
+it, if any (*before* is the lifetime of the request before the wait):
+
+| Choice | Each request | A wait before it |
+|---|---|---|
+| Five minutes (main conversations and headless runs) | `1.25 W + p R` | not lost, before `1h`: add `(1.25 - p) * min(R, C)` |
+| One hour | `2 W + p R` | lost, shorter than 60 minutes, before not `1h`: take off `(2 - p) * lost`. Not lost, 60 minutes or longer, before not `1h` (pings kept it): add `(2 - p) * min(R, C)` |
+| Five minutes with pings (helpers only) | `1.25 W + p R` | see below |
+
+Helpers have two choices, one hour and five minutes with pings. Five minutes
+without pings is not one of them, and is not in the report for them.
+
+With pings, a wait of `g` ms gets `k = floor(g / pingAfterStartMs)` of them, and
+at most `m`, the give-up point: 49, 24 and 12 for the read prices 0.025, 0.05
+and 0.1. That is `ceil((1.25 - p) / p)`; the code takes these three numbers, not
+a division in floating point.
+
+- `k <= m`: add `k * p * C`. When it was lost, and before was not `1h` or the
+  wait was 60 minutes or longer, take off `(1.25 - p) * lost`.
+- `k > m`: add `m * p * C`, and `(1.25 - p) * min(R, C)` when it was not lost.
+
+These are estimates: they change only what the lifetime changes. So for a main
+conversation or a headless run whose writes were all of one lifetime, the cost at
+that lifetime is what its cache did cost: `1.25` or `2` for each token written,
+and `p` for each token read.
+
+**Exact numbers.** The core counts costs in fortieths of a weighted token. Then
+1.25 is 50, 2 is 80, and the three read prices are 1, 2 and 4, so each cost of
+whole token counts is a whole number, and a comparison at a limit is exact. Only
+the report's text divides by 40.
+
+**The side of each limit:**
+
+| Limit | On the limit |
+|---|---|
+| 300 s between two requests | a wait |
+| 60 minutes of a wait | "60 minutes or longer" |
+| 1,000 tokens in the cache (`C`) | no wait |
+| the second sent half of `C` (`2 * (R + W + I) = C`) | a wait |
+| the second read half of `C` (`2 * R = C`) | not lost |
+| `k = m` | as `k <= m` |
+| a saving of 5% (`20 * saving = cost`) | a change, or an exception |
+
+### The advice
+
+A run's *cost now* is its cost at its own lifetime. For a helper on five
+minutes, that is five minutes with pings. A change is advised only when it saves
+5% or more of the cost now of its group, and more than 0. Otherwise the advice
+is "change nothing".
+
+There are four groups: main conversations, headless runs on five minutes,
+headless runs on one hour, and helpers. A group's cost now is the sum of its
+runs' costs now, each at its own lifetime, also when the group has runs of both.
+A group with no run has no row and no advice.
+
+- **Main conversations**: one lifetime for all of them, the cheaper. The change
+  is `promptCacheTtl` in the user's settings. No pings.
+- **Helpers**: five minutes with pings, or one hour, the cheaper. The change is
+  `subagentPromptCacheTtl`. The report says that with one hour the pings stop by
+  themselves, and that the setting covers every request outside the main
+  conversation.
+- **Headless runs**, in two groups by the lifetime in use, since runs that are
+  billed in different ways have different defaults: one lifetime for the group,
+  with at most five project folders as exceptions. For each of the two
+  lifetimes, as the base, take as exceptions the five folders that save most
+  with the other one, among those that save 5% or more of their cost at the
+  base, and more than 0. The cheaper of the two results is the advice. The
+  change is `CLAUDE_CODE_PROMPT_CACHE_TTL` in what starts the runs: the user's
+  settings do not reach a run with `--bare` or with `--setting-sources` that
+  leaves the user's out. Claude names the line and does not look for the
+  launcher unless the user asks.
+- When the advice for main conversations is a change, the report also says what
+  that setting would do to the headless runs, since `promptCacheTtl` covers them
+  too: the cost now of both headless groups together, and their cost with every
+  run on that lifetime. With no headless run it says nothing of it.
+
+**Ties.**
+
+- Main conversations and helpers: two choices that cost the same give "change
+  nothing".
+- The two results of a headless group: the one with fewer exceptions, then the
+  one whose base is the lifetime in use. The two are often equal: with five
+  folders or fewer on each side, both bases lead to the best lifetime for each
+  folder.
+- Folders that save the same come in the order of their paths, by code units,
+  and the temporary folders last.
+
+### The folders
+
+- **Temporary folders.** All temporary folders are one folder, called "temporary
+  folders": `/tmp`, `/private/tmp`, `/var/folders`, `/private/var/folders`, what
+  `TMPDIR`, `TEMP` or `TMP` names, and everything below each. To compare, `\` is
+  read as `/`, and slashes at the end are left out. A variable counts only when
+  what is left is an absolute path below the root: it starts with `/`, or with a
+  drive letter, a colon and a slash. Whole names are compared, so `/tmpfiles` is
+  not a temporary folder.
+- **The letters' case.** A path that starts with a drive letter, a colon and a
+  slash or a backslash is compared without regard to the case of its letters, as
+  Windows does. In every other path the case must be equal. Project folders on a
+  drive that are equal in this comparison are one folder, written as the smallest
+  of its spellings by code units.
+- **The home folder** is `HOME`, or else `USERPROFILE`, without a slash at the
+  end. A path that is the home folder, or below it (compared as the temporary
+  folders are), is written with `~` in its place. An empty home folder or `/`
+  replaces nothing.
+- **Cleaning**, in this order: the home folder becomes `~`; each character of the
+  Unicode categories Cc, Cf, Cs, Zl and Zp becomes `?`; each `"` becomes `'`; a
+  path of more than 200 characters (code points) keeps its first 99 and its last
+  100, with `…` between them. Then it stands in `"` quotes, which the 200 do not
+  count.
+- Runs whose folder is unknown count in every total and are never an exception:
+  nobody could act on it.
+- The name "temporary folders" does not stand in quotes.
+- Two folders are one only when their paths are equal as the logs give them.
+  They are compared before the cleaning.
+
+### What is in force
+
+For the main conversation and for everything else, the first of these that is
+set decides (Claude Code's docs, "Choose the TTL yourself"):
+
+| Level | Main conversation | Everything else | Value |
+|---|---|---|---|
+| 1 | `FORCE_PROMPT_CACHING_5M` | the same | `5m` |
+| 2 | `CLAUDE_CODE_PROMPT_CACHE_TTL` | `CLAUDE_CODE_SUBAGENT_PROMPT_CACHE_TTL` | its value |
+| 3 to 7 | `promptCacheTtl` | `subagentPromptCacheTtl` | its value, from the highest source that has it: `policy`, `flag`, `local`, `project`, `user` |
+| 8 | `ENABLE_PROMPT_CACHING_1H` | the same | `1h` |
+| 9 | the default | the same | not known |
+
+- For the two `..._TTL` variables and the two settings, a value other than `5m`
+  and `1h` counts as not set, at its own level only: the next level decides.
+- The other variables are switches: on with `1`, `true`, `yes` or `on`, in any
+  case of the letters. Any other value is off.
+- The default depends on how the use is billed, which the plugin does not know.
+- When the switch `DISABLE_PROMPT_CACHING` is on, caching is off.
+
+The wiring reads each source with `$.settings.read({ source })`, and each
+variable with `$.env.get` and its literal name. It takes the two keys from a
+source's answer, and nothing else. A read that fails counts as not set, and the
+answer names that level (below). The levels hold for the session's own folder:
+in another project, that project's files count.
+
+The user's settings file is `settings.json` in the configuration folder ("Which
+files"). Its path is written with `~` for the home folder, cleaned as a folder's
+is but not cut, in quotes.
+
+Each level in words (`<where>`):
+
+| Level | `<where>` |
+|---|---|
+| a variable | `the environment variable <its name>` |
+| `policy` | `<key> in the managed settings` |
+| `flag` | `<key> in the settings given with --settings` |
+| `local` | `<key> in the project's local settings file` |
+| `project` | `<key> in the project's settings file` |
+| `user` | `<key> in the user's settings file` |
+
+`<in force>` is `<value>, from <where>`, and for the default it is
+
+    the default, which depends on how the use is billed; the lifetime in use in the report's table shows what it was
+
+`settings` answers:
+
+    Main conversation: 1h, from promptCacheTtl in the user's settings file.
+    Everything else, helpers too: the default, which depends on how the use is billed; the lifetime in use in the report's table shows what it was.
+    The user's settings file: "~/.claude/settings.json".
+
+- With caching off, one more line stands before the others: the first one below.
+- A lifetime that `policy` decides has the second sentence after its own.
+- With reads that failed, the last line is the third one. It names them in the
+  order of the levels, `DISABLE_PROMPT_CACHING` last. `<what>` is `<where>`
+  without `<key> in `.
+
+      Prompt caching is off: the environment variable DISABLE_PROMPT_CACHING is set.
+      Only whoever manages the managed settings can change it.
+      Could not be read, and counted as not set: <what>, <what>.
+
+- With no configuration folder, the line of the file is left out.
+
+**When no change is offered.** The first rule that applies decides, for main
+conversations and for helpers each:
+
+1. Caching is off: the report gives no advice at all.
+2. The advice is "change nothing": there is nothing to offer.
+3. The advised value is in force already: the report says so, and that the
+   window still holds older runs.
+4. Something above the user's file decides (levels 1 to 6): a change of that
+   file has no effect. The report says what decides, and Claude does not offer
+   the change. For a managed setting it says that only whoever manages it can
+   change it.
+5. Otherwise the change is offered. The levels `user`, 8 and 9 do not stop it.
+
+For headless runs only rule 1 and rule 2 hold: what is in force where they are
+started is not known here.
+
+### The report
+
+One whole report, with made-up numbers:
+
+    # Prompt cache lifetime: the last 30 days
+
+    From 2026-11-22 to 2026-12-22 (UTC), 1,204 session logs. The costs are those of the cache alone, its writes and its reads, in weighted tokens (1 is one uncached input token).
+
+    | Kind of runs | Lifetime in use | Runs | Requests | Waits | Lost | Written again | Cost now | At 5 minutes | At 1 hour | At 5 minutes with pings |
+    |---|---|---|---|---|---|---|---|---|---|---|
+    | Main conversations | 5 minutes (36), 1 hour (4) | 40 | 5,210 | 310 | 96 | 48.2M | 351.4M | 362.0M | 246.0M | - |
+    | Headless runs, 5 minutes | 5 minutes | 64 | 1,920 | 18 | 15 | 1.4M | 32.0M | 32.0M | 38.4M | - |
+    | Headless runs, 1 hour | 1 hour | 20 | 240 | 2 | 0 | 0 | 5.0M | 3.4M | 5.0M | - |
+    | Helpers | 5 minutes | 210 | 6,300 | 140 | 9 | <0.1M | 88.0M | - | 96.2M | 88.0M |
+
+    A wait is 5 minutes or more between two requests of one run. It is lost when the cache was gone after it. 7 runs never wrote to the cache and are in no row.
+
+    ## Recommendations
+
+    - Main conversations: 1 hour. It saves about 105.4M (29.9%).
+      In force now: the default, which depends on how the use is billed; the lifetime in use in the report's table shows what it was.
+      The change: "promptCacheTtl": "1h" in the user's settings file, "~/.claude/settings.json".
+      This setting covers headless runs too, where they read the user's settings: the cost of all of them would go from 37.0M to 43.4M.
+    - Headless runs, 5 minutes: 5 minutes, and 1 hour in the folders below. It saves about 4.0M (12.5%).
+      1 hour in "~/work/nightly": saves about 3.1M.
+      1 hour in temporary folders: saves about 0.9M.
+      The change: CLAUDE_CODE_PROMPT_CACHE_TTL=1h in what starts the runs in these folders. The user's settings do not reach a run with --bare, or with --setting-sources that leaves the user's out.
+    - Headless runs, 1 hour: 5 minutes. It saves about 1.6M (32.0%).
+      The change: CLAUDE_CODE_PROMPT_CACHE_TTL=5m in what starts the runs. The user's settings do not reach a run with --bare, or with --setting-sources that leaves the user's out.
+    - Helpers: change nothing. No other choice costs less.
+
+    ## What this report cannot see
+
+    - Runs that keep no log (--bare, --no-session-persistence).
+    - Logs that Claude Code has removed (cleanupPeriodDays, 30 days by default).
+    - Logs of other computers and of cloud sessions.
+    - What could not be read: 1 log, 0 folders, 3 rows.
+    - The costs are estimates in API price ratios. They change only what the lifetime changes.
+
+**The numbers.**
+
+- Costs and token sums are in millions with one decimal (`105.4M`), rounded, a
+  half up. Above 0 and below 100,000 it is `<0.1M`. 0 is `0`.
+- Whole counts, and the millions, have a comma between thousands (`2,583.1M`).
+- A saving is in M and in percent of the cost now, with one decimal, rounded
+  down: so 4.97% is `4.9%`, and never looks like the 5% that a change needs.
+- The two dates are those of `since` and `until`, in UTC.
+- The number of session logs is that of the logs that were read.
+
+**The table.** The rows come in the order of the example, only for the groups
+that have runs. Requests, waits, lost waits and tokens count what the group's
+logs own. "Written again" is the sum of the lost tokens. "Lifetime in use" has
+the number of runs of each only when the group has both, five minutes first. A
+choice that a kind does not have is `-`.
+
+**The recommendations** come in the order main conversations, headless runs on
+five minutes, headless runs on one hour, helpers. `<kind>` is the first cell of
+the group's row. A group's first line is one of these:
+
+| When | Line |
+|---|---|
+| a change to one lifetime | `- <kind>: 1 hour. It saves about 105.4M (29.9%).` |
+| the same, for helpers to five minutes | `- Helpers: 5 minutes, with this plugin's pings. It saves about 105.4M (29.9%).` |
+| a change with exceptions | `- <kind>: 5 minutes, and 1 hour in the folders below. It saves about 4.0M (12.5%).` |
+| verdict `cheapest`: no other choice saves anything | `- <kind>: change nothing. No other choice costs less.` |
+| verdict `small`: the best one saves less than 5% | `- <kind>: change nothing. The best change would save about 1.1M (0.4%), less than 5%.` |
+| verdict `tie` | `- <kind>: change nothing. The two choices cost the same.` |
+| no run | `- <kind>: no run in the window.` |
+
+With no headless run at all the line is one for both groups, and its `<kind>` is
+`Headless runs`. When only one of the two headless groups has runs, the other one
+has no line.
+
+Under a change for main conversations or helpers stand these lines, each with
+two spaces before it:
+
+1. `In force now: <in force>.`
+2. The first of these that applies ("When no change is offered", rules 3 to 5).
+   The third one is for `policy`, the second one for any other level above the
+   user's file. `<value>` is the advised value.
+
+       No change is needed: <value> is in force already. The window still holds older runs.
+       No change is offered: a change of the user's settings file has no effect, because something above it decides.
+       No change is offered: a change of the user's settings file has no effect, because something above it decides. Only whoever manages the managed settings can change it.
+       The change: "<key>": "<value>" in the user's settings file, <path>.
+
+3. For main conversations, when there are headless runs, the first line below.
+   For helpers the second one, and for one hour the third one in its place.
+
+       This setting covers headless runs too, where they read the user's settings: the cost of all of them would go from 37.0M to 43.4M.
+       This setting covers every request outside the main conversation.
+       This setting covers every request outside the main conversation. With 1 hour the pings stop by themselves.
+
+Under a change for headless runs stand, with two spaces before each:
+
+1. A line for each exception, `1 hour in <folder>: saves about 3.1M.`, the
+   largest saving first. The saving is that of the folder, against its cost at
+   the base.
+2. One of these: the base is a new lifetime for all; the base is a new
+   lifetime, with exceptions; the base is the lifetime in use, with exceptions.
+
+       The change: CLAUDE_CODE_PROMPT_CACHE_TTL=1h in what starts the runs.
+       The change: CLAUDE_CODE_PROMPT_CACHE_TTL=1h in what starts the runs, and CLAUDE_CODE_PROMPT_CACHE_TTL=5m for these folders.
+       The change: CLAUDE_CODE_PROMPT_CACHE_TTL=1h in what starts the runs in these folders.
+
+   In the third one the value is that of the exceptions. After each of the three
+   stands this sentence, on the same line:
+
+       The user's settings do not reach a run with --bare, or with --setting-sources that leaves the user's out.
+
+With reads of the settings that failed, the line `Could not be read, and counted
+as not set: ...` of the `settings` answer stands before the first
+recommendation, or before the line that takes the place of all of them, with an
+empty line after it.
+
+With caching off, one line stands in place of all recommendations. With no run
+in any group, the second line below stands in place of the table and of the two
+sentences on waits; the sentence on runs that never wrote follows on the same
+line. That sentence is in every report, also with 0.
+
+    Prompt caching is off (the environment variable DISABLE_PROMPT_CACHING is set), so there is no advice.
+    There is no run in the window that wrote to the cache.
+
+### The interface
+
+`agent-keepalive/hooks/core/optimize.ts` exports these. The functions are pure
+and leave their input unchanged. The one thing with a state of its own is a log's
+reader. `Ttl` is that of `index.ts`.
+
+- `RANGE_BYTES = 4194304`, `COST_UNITS = 40`,
+  `TOOL: { name; description; inputSchema; isDeferred }` (the registration), and
+  `TEXTS` (the fixed texts, by their names).
+- `isOptimize(command: string, args: string) -> boolean`: the command with the
+  first word `optimize`.
+- `isPersonsPrompt(e: { origin?: { kind?: unknown }; command?: unknown }) -> boolean`.
+- `daysOf(value: unknown) -> number | null`: 30 for `undefined`, null for a value
+  that is refused.
+- `placesOf(env: PlaceEnv) -> Places`. `PlaceEnv` has the six variables
+  `CLAUDE_CONFIG_DIR`, `HOME`, `USERPROFILE`, `TMPDIR`, `TEMP` and `TMP`, each
+  `string | undefined`.
+  `Places = { config?: string; home?: string; temp: string[] }`: the
+  configuration folder, the home folder, and the temporary roots, the four fixed
+  ones first.
+- `logReader(path: string, since: number) -> LogReader`, with
+  `LogReader = { push(bytes: Uint8Array): void; end(): Log }`. `path` is the
+  log's path below `projects/`, with `/` between the names.
+- `Log = { path: string; requests: LogRequest[]; broken: number }`, the requests
+  in the order of their first rows.
+- `LogRequest = { id: string; start: number; end: number; model?: string; entrypoint?: string; cwd?: string; isSidechain: boolean; read: number; write: number; writeHour: number; input: number }`.
+- `runsOf(logs: readonly Log[]) -> { runs: Run[]; neverWrote: number }`: the runs
+  in the order of their paths, a log's helper run last.
+- `Run = { path: string; kind: 'main' | 'headless' | 'helper'; ttl: Ttl; folder?: string; requests: RunRequest[] }`.
+  `requests` holds only those that the log owns.
+- `RunRequest = { id: string; ttl: Ttl; model?: string; read: number; write: number; wait?: Wait }`.
+- `Wait = { ms: number; cached: number; before: Ttl; isLost: boolean; lost: number }`.
+  `cached` is `C`. `lost` is 0 when the wait was not lost.
+- `costOf(run: Run, choice: Choice) -> number`, with
+  `Choice = '5m' | '1h' | 'pings'`: in fortieths of a weighted token.
+- `costNow(run: Run) -> number`.
+- `adviceOf(runs: readonly Run[], places: Places) -> Analysis`, with
+  `Analysis = { groups: Group[]; headless?: { now: number; then: number } }`.
+  `groups` has only those with runs, in the table's order. `headless` is there
+  when the advice for main conversations is a change and there are headless
+  runs.
+- `Group = { name: 'main' | 'headless-5m' | 'headless-1h' | 'helpers'; runs: { '5m': number; '1h': number }; requests: number; waits: number; lostWaits: number; lostTokens: number; now: number; at: { '5m'?: number; '1h': number; pings?: number }; advice: Advice }`.
+- `Advice = { verdict: 'change' | 'small' | 'cheapest' | 'tie'; to: Ttl; cost: number; saving: number; exceptions: { folder: string; saving: number }[] }`.
+  `to` is the lifetime of the best result (for helpers `5m` is five minutes with
+  pings, for headless runs it is the base; in a tie, `5m`), `cost` its cost, and
+  `saving` the cost now minus it. `folder` is as the report writes it.
+  `exceptions` is empty unless the verdict is `change`. The verdict is `tie`
+  only for main conversations and helpers; else `cheapest` for a saving of 0 or
+  less, `small` below 5%, and `change`.
+- `folderName(path: string, places: Places) -> string`: as the report
+  writes it, its quotes too.
+- `inForce(values: CacheValues) -> InForce`.
+  `CacheValues = { env: Record<CacheVariable, string | null | undefined>; settings: Record<Source, { promptCacheTtl?: unknown; subagentPromptCacheTtl?: unknown } | null> }`.
+  `CacheVariable` is one of the five variables of "What is in force", and
+  `Source = 'policy' | 'flag' | 'local' | 'project' | 'user'`. A null is a read
+  that failed.
+- `InForce = { isOff: boolean; main: Deciding; others: Deciding; unread: Level[] }`,
+  with `Deciding = { level: Level; ttl?: Ttl }` (no `ttl` for the default) and
+  `Level = CacheVariable | Source | 'default'`.
+- `offerOf(to: Ttl, deciding: Deciding) -> 'offer' | 'in-force' | 'above'`: rules
+  3 to 5 of "When no change is offered".
+- `lookText(input: { days: number; logs: number; bytes: number; unlisted: number; isTyped: boolean }) -> string`.
+- `settingsText(force: InForce, places: Places) -> string`.
+- `reportText(input: { days: number; since: number; until: number; logs: number; unread: { logs: number; folders: number; rows: number }; neverWrote: number; analysis: Analysis; force: InForce; places: Places }) -> string`.
+
+`agent-keepalive/hooks/optimize.ts` exports what `register.ts` registers. The
+engine refuses a second hook without a matcher on one event, so the hooks on
+`session.end` and `command.run` stand in `register.ts` and call these:
+
+- `commandTyped($, e, isWorking: boolean) -> Promise<void>`: called before
+  `next(e)`. It never throws.
+- `sessionOver() -> void`: called first in the hook on `session.end`, before
+  `next(e)`.
+- `promptSubmitted: Hook<'prompt.submit'>`.
+- `toolRun`, the hook on `tool.run` with the matcher
+  `{ tool: 'mcp__agent-keepalive__optimize' }`, and `toolFailed`, its `.catch`
+  handler.
+
+Every function that takes `$` stands at the top level of its module (Edge cases,
+"The wiring").

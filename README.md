@@ -52,6 +52,36 @@ prompt and tools, and not its one message. When that message is so large that
 the first ping costs more than it saves, the plugin notes it in its log and
 leaves the helper alone until its next request.
 
+## Advice on the cache lifetime
+
+`/agent-keepalive optimize` looks at your past sessions and says which prompt
+cache lifetime would have cost least, five minutes or one hour, for each kind
+of run: your main conversations, headless runs (`claude -p` and the Agent SDK)
+and helpers. `/agent-keepalive optimize 90` looks at the last 90 days (1 to
+365; 30 when you give no number).
+
+1. Claude tells you how many session logs there are and how large they are, and
+   what the plugin will take from them. Then it asks. No log is opened before
+   you answer.
+2. You get a table and one recommendation for each kind of run. "Change
+   nothing" is one of them.
+3. When a setting should change, Claude shows you the line and the file, and
+   edits the file only if you say yes.
+
+**What it reads.** From the logs on this computer: the times, the token counts,
+the models, the message ids, the project folders, how each run was started and
+whether a helper made the request. It keeps and shows no text of a message. The
+plugin sends nothing anywhere, and makes no model call for this.
+
+**What reaches Claude.** The report, as with every tool: counts, token sums and
+percentages, the cache settings with their values and where they come from, the
+path of your settings file, and the paths of at most five project folders for
+each of the two groups of headless runs.
+
+The costs are estimates in API price ratios. The report does not see runs that
+keep no log, logs that Claude Code has removed (after 30 days by default), or
+sessions on other computers and in the cloud.
+
 ## Requirements
 
 Claude Code 2.1.339 or later. On an older version the plugin does nothing,
