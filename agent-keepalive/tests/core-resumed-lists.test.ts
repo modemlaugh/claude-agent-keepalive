@@ -7,14 +7,14 @@
 // at the start failed): the result still counts, and a malformed part is left
 // out, as the merge leaves it out.
 import { test, expect } from 'claude-code/testing'
-import { initialState, tick, launched, stepStarted, stepFinished } from '../hooks/core'
+import { initialState, pingSettled, tick } from '../hooks/core'
 import type { AgentView, CoreState, LogRecord } from '../hooks/core'
 import { calibration, config, helper, T0, DUE, REUSED, REWRITTEN } from './core-fixtures'
 
 const cfg = config()
 const A = '/projects/app'
 const typed = (id: string, at: number, type = 'x'): AgentView => ({ ...helper(id, at), type })
-const run = (s: CoreState, now: number, agents: AgentView[], project?: string) => tick(s, { now, agents, depthLimit: 5, config: cfg, project })
+const run = (s: CoreState, now: number, agents: AgentView[], project?: string) => tick(s, { now, agents, config: cfg, project })
 const typeLines = (logs: readonly LogRecord[]) => logs.filter(l => l.event === 'calibrate' && (l.agentType !== undefined || l.reason === 'unshared' || l.reason === 'unshared-end'))
 
 // a resumed unsharedMarked that is not a list of strings counts as empty
@@ -39,15 +39,13 @@ for (const [good, lines] of [[['x'], []], [[], [['x', 'unshared']]], [['w', 'x']
   })
 }
 
-/** a ping of helper h (type x) launched in A, its calibration list then set to `list`, its first step's result `usage` */
+/** a ping of helper h (type x) launched in A, its calibration list then set to `list`, its result `usage` */
 function resultWith(list: unknown, usage = REUSED) {
   const t = run(initialState('s', calibration()), T0 + DUE, [typed('h', T0)], A)
-  let s = launched(t.state, { key: t.launches[0]!.key, pingId: 'p', at: T0 + DUE, config: cfg }).state
-  s = { ...s, calibration: { ...s.calibration, unshared: list as never } }
-  s = stepStarted(s, { pingId: 'p', index: 0, at: T0 + DUE + 1000 }).state
-  return stepFinished(s, { pingId: 'p', index: 0, at: T0 + DUE + 2000, usage, serverToolUses: 0, config: cfg })
+  const s = { ...t.state, calibration: { ...t.state.calibration, unshared: list as never } }
+  return pingSettled(s, { id: t.launches[0]!.id, result: { ran: true, usage }, requestAt: T0 + DUE + 1000, at: T0 + DUE + 2000, config: cfg })
 }
-const P = (zero: boolean) => ({ project: A, type: 'x', seen: [{ id: 'p', at: T0 + DUE + 2000, zero }] })
+const P = (zero: boolean) => ({ project: A, type: 'x', seen: [{ id: 'h@1270000', at: T0 + DUE + 2000, zero }] })
 const GOOD = { project: '/projects/b', type: 'y', seen: [{ id: 'g', at: T0, zero: true }] }
 
 for (const [bad, kept] of [
@@ -72,5 +70,5 @@ for (const [bad, kept] of [
 test('a well-formed calibration list reaches the result as it is', () => {
   const list = [GOOD, { project: A, type: 'w', seen: [] }, { project: A, type: 'x', seen: [{ id: 'q', at: T0, zero: true }] }]
   const r = resultWith(list, REWRITTEN)
-  expect(r.state.calibration.unshared).toEqual([GOOD, { project: A, type: 'w', seen: [] }, { project: A, type: 'x', seen: [{ id: 'q', at: T0, zero: true }, { id: 'p', at: T0 + DUE + 2000, zero: true }] }].sort((a, b) => (a.project < b.project ? -1 : a.project > b.project ? 1 : a.type < b.type ? -1 : 1)))
+  expect(r.state.calibration.unshared).toEqual([GOOD, { project: A, type: 'w', seen: [] }, { project: A, type: 'x', seen: [{ id: 'q', at: T0, zero: true }, { id: 'h@1270000', at: T0 + DUE + 2000, zero: true }] }].sort((a, b) => (a.project < b.project ? -1 : a.project > b.project ? 1 : a.type < b.type ? -1 : 1)))
 })

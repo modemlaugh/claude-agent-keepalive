@@ -21,16 +21,16 @@ describe('exact counts: the line under a tenth', () => {
   test('two in-time rewritten pings whose exact prefix passes 2^53 add two observations, and no third ping launches', () => {
     const second = T0 + 280_000
     const third = second + 285_000
-    const a = wholePing(fresh(), T0 + DUE, [row(T0)], 'p', T0 + DUE + 1_000, under())
+    const a = wholePing(fresh(), T0 + DUE, [row(T0)], T0 + DUE + 1_000, under())
     expect(lines(a.logs, 'ping')[0]?.outcome).toBe('rewritten')
     expect(lines(a.logs, 'calibrate', 'miss')).toEqual([])
-    const b = wholePing(a.state, second + DUE, [row(second)], 'q', second + DUE + 1_000, under())
+    const b = wholePing(a.state, second + DUE, [row(second)], second + DUE + 1_000, under())
     expect(lines(b.logs, 'ping')[0]?.outcome).toBe('rewritten')
     expect(lines(b.logs, 'calibrate', 'miss')).toEqual([])
     expect(b.state.calibration.unshared).toEqual([{
       project: '/projects/demo',
       type: 'restricted',
-      seen: [{ id: 'p', at: T0 + DUE + 2_000, zero: true }, { id: 'q', at: second + DUE + 2_000, zero: true }],
+      seen: [{ id: 'a@1270000', at: T0 + DUE + 2_000, zero: true }, { id: 'a@1550000', at: second + DUE + 2_000, zero: true }],
     }])
     const marked = tickAt(b.state, second + DUE + 10_000, [row(second)])
     expect(marked.state.unsharedMarked).toEqual(['restricted'])
@@ -50,7 +50,7 @@ describe('exact counts: the outcome', () => {
     // 2 * W = 2^53 < P = 2^53 + 1; the number sum P rounds to 2^53
     const u = big(0, 2 ** 52, 2 ** 52 + 1)
     expect(classify(u)).toBe('partly')
-    const r = wholePing(fresh(), T0 + DUE, [row(T0)], 'p', T0 + DUE + 1_000, u)
+    const r = wholePing(fresh(), T0 + DUE, [row(T0)], T0 + DUE + 1_000, u)
     expect(lines(r.logs, 'ping')[0]?.outcome).toBe('partly')
     expect(r.state.calibration.unshared ?? []).toEqual([])
   })
@@ -68,13 +68,13 @@ describe('exact counts: the outcome', () => {
 describe('exact counts: the large write', () => {
   test('a write just under a tenth of an exact prefix past 2^53 does not suspend the generation', () => {
     // 10 * W = 9007199254741000 < P = 9007199254741001; the number sum P rounds to 10 * W
-    const r = wholePing(fresh(), T0 + DUE, [row(T0)], 'p', T0 + DUE + 1_000, big(0, 900_719_925_474_100, 8_106_479_329_266_901))
+    const r = wholePing(fresh(), T0 + DUE, [row(T0)], T0 + DUE + 1_000, big(0, 900_719_925_474_100, 8_106_479_329_266_901))
     expect(lines(r.logs, 'ping')[0]?.outcome).toBe('partly')
     expect(lines(r.logs, 'stop', 'suspended')).toEqual([])
     expect(r.state.helpers.a?.mark).toBeUndefined()
   })
   test('a write of exactly a tenth of a prefix past 2^53 suspends it (control)', () => {
-    const r = wholePing(fresh(), T0 + DUE, [row(T0)], 'p', T0 + DUE + 1_000, big(0, 900_719_925_474_100, 8_106_479_329_266_900))
+    const r = wholePing(fresh(), T0 + DUE, [row(T0)], T0 + DUE + 1_000, big(0, 900_719_925_474_100, 8_106_479_329_266_900))
     expect(lines(r.logs, 'ping')[0]?.outcome).toBe('partly')
     expect(lines(r.logs, 'stop', 'suspended')).toHaveLength(1)
   })
@@ -106,7 +106,7 @@ describe('exact counts: a count that is not a safe non-negative integer keeps th
       const u: Usage = usage({ read, write, input })
       const outcome = numberOutcome(read, write, input)
       expect(classify(u)).toBe(outcome)
-      const r = wholePing(fresh(), T0 + DUE, [row(T0)], 'p', T0 + DUE + 1_000, u)
+      const r = wholePing(fresh(), T0 + DUE, [row(T0)], T0 + DUE + 1_000, u)
       expect(lines(r.logs, 'ping')[0]?.outcome).toBe(outcome)
       const p = read + write + input
       const observed = outcome === 'reused' || (outcome === 'rewritten' && 10 * read < p)

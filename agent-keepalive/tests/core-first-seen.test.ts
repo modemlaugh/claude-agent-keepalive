@@ -1,9 +1,9 @@
 import { test, expect } from 'claude-code/testing'
-import { initialState, tick, launched, stepStarted, stepFinished } from '../hooks/core'
+import { initialState, tick } from '../hooks/core'
 import type { CoreState, AgentView } from '../types'
-import { calibration, config, helper, T0, DUE, REUSED, REWRITTEN } from './core-fixtures'
+import { calibration, config, helper, T0, DUE, REUSED, REWRITTEN, measure } from './core-fixtures'
 const cfg = config()
-const run = (s: CoreState, agents: AgentView[], project?: string, now = T0) => tick(s, { agents, project, now, config: cfg, depthLimit: 5 })
+const run = (s: CoreState, agents: AgentView[], project?: string, now = T0) => tick(s, { agents, project, now, config: cfg })
 const bare = { ...helper('h', T0), lastRequest: undefined }
 const sightings = (s: CoreState) => (s as CoreState & { firstSeen?: Record<string, string | null> }).firstSeen
 for (const project of ['/A', undefined]) for (const usage of [REUSED, REWRITTEN]) {
@@ -13,9 +13,7 @@ for (const project of ['/A', undefined]) for (const usage of [REUSED, REWRITTEN]
     const t = run(first, [helper('h', T0)], '/B', T0 + DUE)
     expect(t.state.helpers.h!.project).toBe(project)
     expect(sightings(t.state)).toEqual({})
-    let s = launched(t.state, { key: t.launches[0]!.key, pingId: 'p', at: T0 + DUE, config: cfg }).state
-    s = stepStarted(s, { pingId: 'p', index: 0, at: T0 + DUE }).state
-    s = stepFinished(s, { pingId: 'p', index: 0, at: T0 + DUE + 1, usage, serverToolUses: 0, config: cfg }).state
+    const s = measure(t.state, t.launches[0]!.id, T0 + DUE, usage).state
     expect(s.calibration.unshared ?? []).toEqual([])
   })
 }

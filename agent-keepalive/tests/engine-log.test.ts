@@ -4,10 +4,10 @@
 // shows a toast, and the plugin keeps working.
 import { describe, expect, test } from 'claude-code/testing'
 import { PING_PROMPT } from '../hooks/core'
-import { LOG, LONG, OPUS, SECOND, SESSION, T0, at, logLines, pingOf, report, row, runPing, session, step, toolCall } from './engine-harness'
+import { LOG, LONG, OPUS, REUSED, SECOND, SESSION, T0, answer, answered, apiError, at, callsOf, emptyReply, logLines, release, row, session, thrown, toolCall } from './engine-harness'
 
 describe('the log', () => {
-  test("a ping line at the first step's result, with the helper's tool call in progress; lines accumulate across pings", { timeoutMs: LONG }, async ($, on) => {
+  test("a ping line at the ping's result, with the helper's tool call in progress; lines accumulate across pings", { timeoutMs: LONG }, async ($, on) => {
     const w = await session($, on, { helpersAfterFirstTick: true, agents: [row('helper-a')] })
     // helper-a starts a long command in the background, and the engine holds
     // it while it runs.
@@ -18,9 +18,6 @@ describe('the log', () => {
     await w.clock.settle()
 
     await at(w, 275 * SECOND - 1)
-    const first = pingOf(w, 'helper-a')
-    await w.clock.advance(2 * SECOND)
-    await step($, first, 0)
     const after = logLines(w).filter(one => one.event === 'ping')
     expect(after).toHaveLength(1)
     expect(after[0]).toMatchObject({
@@ -31,7 +28,7 @@ describe('the log', () => {
       gen: T0,
       model: OPUS,
       ttl: '5m',
-      ping: first,
+      ping: 'helper-a@1270000',
       outcome: 'reused',
       read: 99_000,
       write: 500,
@@ -41,16 +38,11 @@ describe('the log', () => {
       pendingTimeoutMs: 600_000,
       pendingBackground: true,
     })
-    await step($, first, 1)
-    await w.clock.advance(SECOND)
-    await report($, w, first)
 
-    // the next ping: 270 s after the first one's request, which renewed the cache.
-    await at(w, 555 * SECOND - 1)
-    const second = pingOf(w, 'helper-a', 2)
-    await runPing($, w, second)
+    // the next ping: 270 s after the first one's start, which renewed the cache.
+    await at(w, 545 * SECOND - 1)
     const pings = logLines(w).filter(one => one.event === 'ping')
-    expect(pings.map(one => one.ping)).toEqual([first, second])
+    expect(pings.map(one => one.ping)).toEqual(['helper-a@1270000', 'helper-a@1540000'])
     expect(pings[0]).toEqual(after[0])
 
     const text = w.files.get(LOG) ?? ''
@@ -64,13 +56,39 @@ describe('the log', () => {
 
   test('a failed write: one toast for the session, and later pings still launch', { timeoutMs: LONG }, async ($, on) => {
     const w = await session($, on, { helpersAfterFirstTick: true, agents: [row('helper-a')], isWriteBroken: true })
-    await at(w, 275 * SECOND - 1)
-    await runPing($, w, pingOf(w, 'helper-a'))
-    await at(w, 555 * SECOND - 1)
-    const second = pingOf(w, 'helper-a', 2)
-    await runPing($, w, second)
-    expect(w.steps.filter(one => one.agentId === second && one.index > 0), 'the plugin still ends its steps').toEqual([])
+    await at(w, 545 * SECOND - 1)
+    expect(callsOf(w, 'helper-a').map(one => one.at)).toEqual([1_270_000, 1_540_000])
     expect(w.writes).toEqual([])
     expect(w.toasts).toHaveLength(1)
+  })
+
+  test("no log line, state value or store value holds the ping's prompt or the reply's text", { timeoutMs: LONG }, async ($, on) => {
+    const secret = 'zebra-7f3'
+    const w = await session($, on, { helpersAfterFirstTick: true, agents: [row('helper-a'), row('helper-b'), row('helper-c')] })
+    answer(w, 'helper-a', answered(REUSED, { text: secret, content: [{ type: 'text', text: secret }] }))
+    answer(w, 'helper-b', thrown(secret))
+    answer(w, 'helper-c', apiError(secret))
+    await at(w, 275 * SECOND)
+    const kinds = logLines(w).filter(one => one.event !== 'calibrate').map(one => [one.helper, one.event, one.outcome ?? one.reason])
+    expect(kinds).toContainEqual(['helper-a', 'ping', 'reused'])
+    expect(kinds).toContainEqual(['helper-b', 'skip', 'refused'])
+    expect(kinds).toContainEqual(['helper-c', 'ping', 'failed'])
+    expect(w.stateSets.length).toBeGreaterThan(0)
+    expect(w.storeSets.length).toBeGreaterThan(0)
+    const places = { log: [...w.files.values()], state: w.stateSets.map(one => JSON.stringify(one.value)), store: w.storeSets.map(one => JSON.stringify(one.value)) }
+    const found = Object.entries(places).flatMap(([place, texts]) =>
+      [secret, 'automated keepalive check', 'single word ok'].filter(text => texts.some(one => one.includes(text))).map(text => [place, text]),
+    )
+    expect(found).toEqual([])
+  })
+
+  test('a result is saved in the state, then in the store, then in the log', async ($, on) => {
+    const w = await session($, on, { agents: [row('helper-a')] })
+    answer(w, 'helper-a', 'held')
+    await at(w, 272 * SECOND)
+    const before = w.engineCalls.length
+    await release(w, 'helper-a', emptyReply(REUSED))
+    const saves = w.engineCalls.slice(before).filter(one => one === 'state.set' || one === 'store.set' || one === 'fs.write')
+    expect([...new Set(saves)]).toEqual(['state.set', 'store.set', 'fs.write'])
   })
 })

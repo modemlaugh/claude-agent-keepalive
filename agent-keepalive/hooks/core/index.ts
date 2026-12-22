@@ -9,6 +9,7 @@ import type {
   PendingTool,
   AgentView,
   Usage,
+  PingResult,
   Outcome,
   StopReason,
   SkipReason,
@@ -34,6 +35,7 @@ export type {
   PendingTool,
   AgentView,
   Usage,
+  PingResult,
   Outcome,
   StopReason,
   SkipReason,
@@ -68,7 +70,6 @@ export const DEFAULT_CONFIG: Config = {
   deadlineMs: 60000,
   backoffBaseMs: 30000,
   backoffMaxMs: 600000,
-  maxLaunchFailures: 2,
   maxUnsharedPings: 2,
   unsharedForgetMs: 2592000000,
 }
@@ -77,6 +78,24 @@ export const DEFAULT_CONFIG: Config = {
 export const PING_PROMPT =
   'This is an automated keepalive check from the agent-keepalive plugin, not a task. ' +
   'Reply with the single word ok, and use no tools.'
+
+/** The first Claude Code version the plugin runs on. */
+export const MIN_VERSION = '2.1.339'
+
+/** the three numbers a version starts with. what follows a release number (`-dev`) is ignored */
+function numbersOf(version: unknown): number[] | undefined {
+  const match = typeof version === 'string' ? /^(\d+)\.(\d+)\.(\d+)(?![\w.])/.exec(version) : null
+  return match?.slice(1).map(Number)
+}
+
+/** whether a Claude Code version is `MIN_VERSION` or later; false for one that cannot be read */
+export function isSupported(version: unknown): boolean {
+  const numbers = numbersOf(version)
+  if (numbers === undefined) return false
+  const least = numbersOf(MIN_VERSION)!
+  const i = numbers.findIndex((n, k) => n !== least[k])
+  return i === -1 || numbers[i]! > least[i]!
+}
 
 // ---------------------------------------------------------------------------
 // small helpers. the state is plain JSON, so a JSON round trip is a full copy:
@@ -93,14 +112,6 @@ const own = <T>(record: Record<string, T>, key: string): T | undefined =>
 
 const requestOf = (row: AgentView): AgentView['lastRequest'] =>
   Number.isFinite(row.lastRequest?.at) ? row.lastRequest : undefined
-
-/** adds a request start of one of the helper's pings to its memory, which keeps the 10 latest
- * starts, in ascending order, whatever order the list and the events give them in */
-function remember(h: HelperState, at: number): void {
-  const starts = h.pingStarts ?? []
-  if (starts.includes(at)) return
-  h.pingStarts = [...starts, at].sort((a, b) => a - b).slice(-10)
-}
 
 /** removes the keys that hold undefined, so a record carries only the fields it has */
 function strip<T extends object>(o: T): T {
@@ -127,24 +138,10 @@ function rowsById(agents: readonly AgentView[]): Map<string, AgentView> {
   return rows
 }
 
-/** the request starts of this plugin's ping rows, by the helper they fork */
-function pingRowStarts(agents: readonly AgentView[]): Map<string, Set<number>> {
-  const starts = new Map<string, Set<number>>()
-  for (const a of rowsById(agents).values()) {
-    if (!a.own || a.parentId === undefined || requestOf(a) === undefined) continue
-    const set = starts.get(a.parentId) ?? new Set<number>()
-    set.add(requestOf(a)!.at)
-    starts.set(a.parentId, set)
-  }
-  return starts
-}
+/** the pings in flight, in ascending order of helper id: a helper has at most one */
+const pingsByHelper = (state: CoreState): PingState[] => Object.values(state.pings).sort((a, b) => byString(a.helperId, b.helperId))
 
-/** true for a row whose `startTime` is known and at or after `at` */
-const startedAtOrAfter = (row: AgentView, at: number): boolean => Number.isFinite(row.startTime) && row.startTime! >= at
-
-function findPing(state: CoreState, pingId: string): PingState | undefined {
-  return Object.values(state.pings).find(p => p.pingId === pingId)
-}
+const deadlineOf = (ping: PingState, config: Config): number => ping.launchAt + config.deadlineMs
 
 // ---------------------------------------------------------------------------
 // calibration (docs/design.md, "Calibration")
@@ -247,7 +244,7 @@ function pingLine(state: CoreState, ping: PingState, at: number, pingAfterMs: nu
     gen: ping.gen,
     model: ping.model,
     ttl: ping.ttl,
-    ping: ping.pingId,
+    ping: ping.id,
     launchAt: ping.launchAt,
     latenessMs: ping.latenessMs,
     ...more,
@@ -258,15 +255,14 @@ function pingLine(state: CoreState, ping: PingState, at: number, pingAfterMs: nu
   })
 }
 
-function failedLine(state: CoreState, ping: PingState, at: number, reason: FailReason): LogRecord {
-  return pingLine(state, ping, at, state.calibration.pingAfterMs, { outcome: 'failed', reason })
+function failedLine(state: CoreState, ping: PingState, at: number, reason: FailReason, more: Partial<LogRecord> = {}): LogRecord {
+  return pingLine(state, ping, at, state.calibration.pingAfterMs, { ...more, outcome: 'failed', reason })
 }
 
 // ---------------------------------------------------------------------------
 // the terms (docs/design.md, "Terms" and "A ping's outcome")
 
-export function classify(usage: Usage | null): Outcome {
-  if (usage === null) return 'unknown'
+export function classify(usage: Usage): Outcome {
   const x = exactCounts(usage)
   if (x !== undefined) {
     if (x.r + x.w === 0n) return 'uncached'
@@ -293,21 +289,17 @@ const READ_PRICES: readonly (readonly [RegExp, number])[] = [
 ]
 const STANDARD_READ_PRICE = 0.1
 
-export function readPrice(model: string): number {
+export function readPrice(model: string | undefined): number {
   if (typeof model !== 'string') return STANDARD_READ_PRICE
   return READ_PRICES.find(([id]) => id.test(model))?.[1] ?? STANDARD_READ_PRICE
 }
 
-export function weightedCost(usage: Usage): number {
-  const w5m = usage.ephemeral_5m_input_tokens ?? 0
-  const w1h = usage.ephemeral_1h_input_tokens ?? 0
-  // the part of the write the usage does not split is priced as a five-minute write
-  const rest = Math.max(0, usage.cache_creation_input_tokens - w5m - w1h)
+/** a ping's usage does not split its write by cache lifetime: each write is priced as a five-minute write */
+export function weightedCost(usage: Usage, model: string | undefined): number {
   return (
     usage.input_tokens +
-    1.25 * (w5m + rest) +
-    2 * w1h +
-    readPrice(usage.model) * usage.cache_read_input_tokens +
+    1.25 * usage.cache_creation_input_tokens +
+    readPrice(model) * usage.cache_read_input_tokens +
     5 * usage.output_tokens
   )
 }
@@ -380,7 +372,7 @@ const unshared = (entry: UnsharedEntry, config: Config): boolean => entry.seen.l
 
 export function initialState(session: string, calibration?: Calibration, config: Config = DEFAULT_CONFIG): CoreState {
   return {
-    v: 1,
+    v: 2,
     session,
     unsharedMarked: [],
     helpers: Object.create(null),
@@ -388,13 +380,11 @@ export function initialState(session: string, calibration?: Calibration, config:
     calibration: calibration !== undefined ? copyOf(calibration) : { pingAfterMs: config.pingAfterStartMs, delays: [], lateness: [] },
     backoffUntil: 0,
     backoffMs: 0,
-    nextKey: 0,
   }
 }
 
-/** a helper's state at the start of a generation; the permanent mark, the launch failures and the
- * project the core first saw the helper in carry over. `project` is the core's project, for a helper
- * seen for the first time */
+/** a helper's state at the start of a generation; the project the core first saw the helper in carries
+ * over. `project` is the core's project, for a helper seen for the first time */
 function startGeneration(row: AgentView, request: NonNullable<AgentView['lastRequest']>, before: HelperState | undefined, project: string | undefined): HelperState {
   return strip<HelperState>({
     id: row.id,
@@ -406,41 +396,32 @@ function startGeneration(row: AgentView, request: NonNullable<AgentView['lastReq
     ttl: request.cacheTtl,
     spent: 0,
     pings: 0,
-    permanent: before?.permanent,
-    launchFailures: before?.launchFailures ?? 0,
     warm: false,
     logged: [],
   })
-}
-
-/** depth along parentId in the list: 1 with no parent, 2 under a parent not in the list */
-function depthOf(id: string, rows: Map<string, AgentView>): number {
-  let depth = 1
-  let row = rows.get(id)
-  const seen = new Set<string>([id])
-  while (row?.parentId !== undefined) {
-    depth++
-    const parent = rows.get(row.parentId)
-    // a parent not in the list ends the count; so does a loop in malformed input
-    if (parent === undefined || seen.has(parent.id)) break
-    seen.add(parent.id)
-    row = parent
-  }
-  return depth
 }
 
 // ---------------------------------------------------------------------------
 // the tick (docs/design.md, "Order within a tick")
 
 export function tick(state: CoreState, input: TickInput): TickOutput {
-  const { now, agents, depthLimit, config } = input
+  const { now, agents, config } = input
   const s = copyOf(state)
   if (input.project !== undefined) s.project = input.project
+  const closedLogs: LogRecord[] = []
   const calibrateLogs: LogRecord[] = []
   const deadlineLogs: LogRecord[] = []
   const helperLogs: LogRecord[] = []
   const launches: Launch[] = []
-  const stops: string[] = []
+
+  // 0. the pings that a copy of the plugin finds in flight at its first tick: their results go to the
+  // copy that made the calls, so this one closes them
+  if (input.firstTick) {
+    for (const ping of pingsByHelper(s)) {
+      closedLogs.push(failedLine(s, ping, now, 'reload'))
+      delete s.pings[ping.id]
+    }
+  }
 
   // 1. the tick's lateness
   let latenessMs = 0
@@ -465,86 +446,53 @@ export function tick(state: CoreState, input: TickInput): TickOutput {
   }
   s.unsharedMarked = marked
 
-  // a ping with no id yet takes the id of an own row of its helper that no ping holds and that
-  // started at or after its launch: the row of an earlier ping started before it. the lowest id first
   const rows = rowsById(agents)
-  for (const ping of Object.values(s.pings)) {
-    if (ping.pingId !== undefined) continue
-    const row = [...rows.values()]
-      .filter(a => a.own && a.parentId === ping.helperId && startedAtOrAfter(a, ping.launchAt) && findPing(s, a.id) === undefined)
-      .sort((a, b) => byString(a.id, b.id))[0]
-    if (row !== undefined) {
-      ping.pingId = row.id
-      const h = own(s.helpers, ping.helperId)
-      if (h !== undefined) h.launchFailures = 0
-    }
-  }
 
   // 2. the deadlines of the pings in flight
-  const inFlight = Object.values(s.pings).sort(
-    (a, b) => byString(a.helperId, b.helperId) || a.launchAt - b.launchAt || byString(a.key, b.key),
-  )
   let deadlineFailed = false
-  for (const ping of inFlight) {
-    if (now < ping.launchAt + config.deadlineMs) continue
-    if (ping.pingId !== undefined) stops.push(ping.pingId)
-    if (!ping.measured) {
-      deadlineLogs.push(failedLine(s, ping, now, 'deadline'))
-      deadlineFailed = true
-    }
-    delete s.pings[ping.key]
+  for (const ping of pingsByHelper(s)) {
+    if (now < deadlineOf(ping, config)) continue
+    deadlineLogs.push(failedLine(s, ping, now, 'deadline'))
+    deadlineFailed = true
+    delete s.pings[ping.id]
   }
   if (deadlineFailed) startOrDoubleBackoff(s, now, config)
 
   // 3. each helper's generation, eligibility and marks, in ascending order of id
-  const pingStarts = pingRowStarts(agents)
   for (const id of Object.keys(s.helpers)) {
     const row = rows.get(id)
-    if (row === undefined || row.own || isEnded(row.status)) delete s.helpers[id]
+    if (row === undefined || isEnded(row.status)) delete s.helpers[id]
   }
   const firstSeen: Record<string, string | null> = Object.create(null)
   if (s.firstSeen !== null && typeof s.firstSeen === 'object' && !Array.isArray(s.firstSeen)) {
     for (const [id, project] of Object.entries(s.firstSeen)) {
       const row = rows.get(id)
-      if ((typeof project === 'string' || project === null) && row !== undefined && !row.own && !isEnded(row.status) && own(s.helpers, id) === undefined) firstSeen[id] = project
+      if ((typeof project === 'string' || project === null) && row !== undefined && !isEnded(row.status) && own(s.helpers, id) === undefined) firstSeen[id] = project
     }
   }
   s.firstSeen = firstSeen
   const busy = new Set(Object.values(s.pings).map(p => p.helperId))
   const due: { h: HelperState; row: AgentView; latest: number }[] = []
-  const ids = [...rows.keys()].filter(id => !rows.get(id)!.own).sort(byString)
+  const ids = [...rows.keys()].sort(byString)
   for (const id of ids) {
     const row = rows.get(id)!
     if (isEnded(row.status)) continue
     const request = requestOf(row)
     let h = own(s.helpers, id)
     if (h === undefined && own(firstSeen, id) === undefined) firstSeen[id] = input.firstTick ? null : s.project ?? null
-    const listed = pingStarts.get(id) ?? new Set<number>()
     if (request !== undefined) {
       if (h === undefined) {
         h = s.helpers[id] = startGeneration(row, request, undefined, firstSeen[id] ?? undefined)
         delete firstSeen[id]
-      }
-      // a request of a listed own ping row of the helper, or of one the memory still holds, is no new generation
-      else if (request.at !== h.gen && !listed.has(request.at) && !(h.pingStarts ?? []).includes(request.at)) {
+      } else if (request.at !== h.gen) {
         h = s.helpers[id] = startGeneration(row, request, h, s.project)
       }
     }
     if (h === undefined) continue
     h.type = row.type
-    for (const at of listed) remember(h, at)
 
-    // rules 1 to 3 are silent; rules 4 and 5 log a stop line
+    // rules 1 and 2 are silent; rule 3 logs a stop line
     if (!isActive(row.status) || request?.cacheTtl !== '5m') continue
-    if (depthOf(id, rows) >= depthLimit) {
-      onceLine(s, h, now, 'stop', 'depth', row.pendingTool, helperLogs)
-      continue
-    }
-    if (h.permanent !== undefined) {
-      onceLine(s, h, now, 'stop', h.permanent, row.pendingTool, helperLogs)
-      continue
-    }
-
     if (row.type !== undefined && s.calibration.unshared?.some(entry => s.project !== undefined && entry.project === s.project && entry.type === row.type && unshared(entry, config))) {
       onceLine(s, h, now, 'stop', 'unshared', row.pendingTool, helperLogs)
       continue
@@ -561,7 +509,7 @@ export function tick(state: CoreState, input: TickInput): TickOutput {
       continue
     }
     // the give-up point, once a ping of this generation measured the prefix; never for the first ping
-    if (h.pings > 0 && h.prefix !== undefined && h.spent >= (1.25 - readPrice(h.model ?? '')) * h.prefix) {
+    if (h.pings > 0 && h.prefix !== undefined && h.spent >= (1.25 - readPrice(h.model)) * h.prefix) {
       h.mark = 'exhausted'
       onceLine(s, h, now, 'stop', 'exhausted', row.pendingTool, helperLogs)
       continue
@@ -569,8 +517,10 @@ export function tick(state: CoreState, input: TickInput): TickOutput {
     due.push({ h, row, latest })
   }
 
-  // 4. the due pings launch, nearest latest first, then by id: the back-off first, then a slot
-  due.sort((a, b) => a.latest - b.latest || byString(a.h.id, b.h.id))
+  // 4. the due pings launch: the back-off first, then a slot. the helpers refused in this generation
+  // come last, so that they keep no slot from another one; then nearest latest first, then by id
+  const refused = (h: HelperState): number => (h.logged.includes('refused') ? 1 : 0)
+  due.sort((a, b) => refused(a.h) - refused(b.h) || a.latest - b.latest || byString(a.h.id, b.h.id))
   let taken = Object.keys(s.pings).length
   for (const { h, row } of due) {
     if (now < s.backoffUntil) {
@@ -581,10 +531,14 @@ export function tick(state: CoreState, input: TickInput): TickOutput {
       onceLine(s, h, now, 'skip', 'no-slot', row.pendingTool, helperLogs)
       continue
     }
-    const key = `launch-${s.nextKey}`
-    s.nextKey++
-    s.pings[key] = strip<PingState>({
-      key,
+    // a clock that went back can give a time again. the result of a ping whose id an observation
+    // holds would not count, so the launch takes the first time whose id is free
+    const seen = wellFormed(s.calibration.unshared).flatMap(entry => entry.seen)
+    let launchAt = now
+    while (seen.some(o => o.id === `${h.id}@${launchAt}`)) launchAt++
+    const id = `${h.id}@${launchAt}`
+    s.pings[id] = strip<PingState>({
+      id,
       helperId: h.id,
       project: s.project,
       helperProject: h.project,
@@ -593,135 +547,108 @@ export function tick(state: CoreState, input: TickInput): TickOutput {
       base: h.base,
       model: h.model,
       ttl: h.ttl,
-      launchAt: now,
+      launchAt,
       latenessMs,
-      measured: false,
-      logged: false,
       pendingTool: row.pendingTool !== undefined ? copyOf(row.pendingTool) : undefined,
     })
     h.pings++
     taken++
-    launches.push(strip<Launch>({ key, helperId: h.id, effort: row.lastRequest?.effort }))
+    launches.push({ id, helperId: h.id })
   }
 
   // the lines of the helpers come in ascending order of id (the sort is stable)
   helperLogs.sort((a, b) => byString(a.helper ?? '', b.helper ?? ''))
-  return { state: s, launches, stops, logs: [...calibrateLogs, ...deadlineLogs, ...helperLogs] }
+  return { state: s, launches, logs: [...closedLogs, ...calibrateLogs, ...deadlineLogs, ...helperLogs] }
 }
 
 // ---------------------------------------------------------------------------
 // a ping's life (docs/design.md, "A ping's life" and "A ping's outcome")
 
-export function launched(state: CoreState, input: { key: string; pingId: string; at: number; config: Config }): Logged {
-  const s = copyOf(state)
-  const ping = own(s.pings, input.key)
-  if (ping !== undefined && ping.pingId === undefined && findPing(s, input.pingId) === undefined) {
-    ping.pingId = input.pingId
-    const h = own(s.helpers, ping.helperId)
-    if (h !== undefined) h.launchFailures = 0
-  }
-  return { state: s, logs: [] }
+const COUNTS = ['input_tokens', 'output_tokens', 'cache_read_input_tokens', 'cache_creation_input_tokens'] as const
+
+/** the four counts of a well-formed usage, and nothing else of it; undefined for any other value */
+function countsOf(usage: unknown): Usage | undefined {
+  if (usage === null || typeof usage !== 'object') return undefined
+  const given = usage as Record<string, unknown>
+  if (!COUNTS.every(k => Number.isFinite(given[k]) && (given[k] as number) >= 0)) return undefined
+  return Object.fromEntries(COUNTS.map(k => [k, given[k]])) as Usage
 }
 
-export function launchFailed(
+/** keeps the counts and the model of a ping that ran, so that the reply's text goes no further */
+export function readResult(result: unknown): PingResult {
+  if (result === null || typeof result !== 'object') return { ran: false, reason: 'other' }
+  const { isAnswered, reason, usage, model } = result as Record<string, unknown>
+  if (isAnswered === true || reason === 'empty-reply') {
+    const counts = countsOf(usage)
+    // with no counts no outcome can be given
+    if (counts === undefined) return { ran: false, reason: 'other' }
+    return typeof model === 'string' && model !== '' ? { ran: true, usage: counts, model } : { ran: true, usage: counts }
+  }
+  if (reason === 'api-error') return { ran: false, reason: 'api-error' }
+  if (reason === 'aborted') return { ran: false, reason: 'timeout' }
+  return { ran: false, reason: 'other' }
+}
+
+/** the ping of a result or a refusal that counts: it is in flight, and `at` is before its deadline */
+function pingOf(state: CoreState, id: string, at: number, config: Config): PingState | undefined {
+  const ping = own(state.pings, id)
+  return ping !== undefined && at < deadlineOf(ping, config) ? ping : undefined
+}
+
+export function pingSettled(
   state: CoreState,
-  input: { key: string; reason: 'launch-denied' | 'launch-error'; at: number; config: Config },
+  input: { id: string; result: PingResult; requestAt: number; at: number; config: Config },
 ): Logged {
-  const { key, reason, at, config } = input
+  const { id, result, requestAt, at, config } = input
   const s = copyOf(state)
-  const ping = own(s.pings, key)
+  const ping = pingOf(s, id, at, config)
   if (ping === undefined) return { state: s, logs: [] }
-  delete s.pings[key]
-  // a launch failure is a fact about the helper itself: it counts in any generation
-  const helper = own(s.helpers, ping.helperId)
-  if (helper !== undefined) {
-    helper.launchFailures++
-    if (helper.launchFailures >= config.maxLaunchFailures && helper.permanent === undefined) helper.permanent = 'unforkable'
+  delete s.pings[id]
+  const delayMs = Math.max(0, requestAt - ping.launchAt)
+  if (!result.ran) {
+    startOrDoubleBackoff(s, at, config)
+    return { state: s, logs: [failedLine(s, ping, at, result.reason, { requestAt, delayMs })] }
   }
-  const line = failedLine(s, ping, at, reason)
-  startOrDoubleBackoff(s, at, config)
-  return { state: s, logs: [line] }
-}
 
-export function stepStarted(
-  state: CoreState,
-  input: { pingId: string; index: number; at: number },
-): { state: CoreState; answer: 'pass' | 'end' } {
-  const s = copyOf(state)
-  const ping = findPing(s, input.pingId)
-  const answer = input.index === 0 && (ping === undefined || (!ping.measured && ping.requestAt === undefined)) ? 'pass' : 'end'
-  if (ping !== undefined && answer === 'pass') {
-    ping.requestAt = input.at
-    const h = own(s.helpers, ping.helperId)
-    if (h !== undefined && h.gen === ping.gen) remember(h, input.at)
-  }
-  return { state: s, answer }
-}
-
-export function stepFinished(
-  state: CoreState,
-  input: { pingId: string; index: number; at: number; usage: Usage | null; serverToolUses: number; config: Config },
-): Logged {
-  const { pingId, index, at, usage, serverToolUses, config } = input
-  const s = copyOf(state)
-  const ping = index === 0 ? findPing(s, pingId) : undefined
-  if (ping === undefined || ping.measured || at >= ping.launchAt + config.deadlineMs) return { state: s, logs: [] }
-
-  // with no step start seen, the result's own time is the best known first-step time
-  const requestAt = ping.requestAt ?? at
-  ping.requestAt = requestAt
-  ping.measured = true
-  ping.logged = true
-
+  const { usage } = result
   const outcome = classify(usage)
-  const cost = usage !== null ? weightedCost(usage) : 0
-  const prefix = usage !== null ? prefixOf(usage) : undefined
+  const cost = weightedCost(usage, result.model ?? ping.model)
+  const prefix = prefixOf(usage)
   const pingAfterMs = s.calibration.pingAfterMs
 
-  // calibration learns from every ping: the delay rule first, then a confirmed miss
+  // calibration learns from every ping that ran: the delay rule first, then a confirmed miss
   const calibrateLogs: LogRecord[] = []
-  const delayMs = Math.max(0, requestAt - ping.launchAt)
   s.calibration.delays = withSample(s.calibration.delays, delayMs, config.samples)
   applyDelayRule(s, at, config, calibrateLogs)
   const miss = outcome === 'rewritten' && requestAt > ping.base + config.ttlMs - config.lateToleranceMs
   if (miss) applyMiss(s, at, config, calibrateLogs)
 
   const { helper, current } = standing(s, ping)
-  // a server-side tool is a fact about the helper itself: it counts in any generation
-  if (helper !== undefined && serverToolUses > 0 && helper.permanent === undefined) helper.permanent = 'server-tools'
-
-  const stopLogs: LogRecord[] = []
   // only a ping of a helper first seen in the ping's own project says something about that project
-  if (ping.project !== undefined && ping.helperProject === ping.project && ping.type !== undefined && (outcome === 'reused' || (current && outcome === 'rewritten' && !miss && usage !== null && readUnderTenth(usage)))) {
+  if (ping.project !== undefined && ping.helperProject === ping.project && ping.type !== undefined && (outcome === 'reused' || (current && outcome === 'rewritten' && !miss && readUnderTenth(usage)))) {
     const entries = wellFormed(s.calibration.unshared)
     const before = entries.find(one => one.project === ping.project && one.type === ping.type)
-    if (!before?.seen.some(o => o.id === pingId)) {
-      const seen = [...(before?.seen ?? []), { id: pingId, at, zero: outcome !== 'reused' }]
+    if (!before?.seen.some(o => o.id === id)) {
+      const seen = [...(before?.seen ?? []), { id, at, zero: outcome !== 'reused' }]
         .sort((a, b) => a.at - b.at || (a.id < b.id ? -1 : a.id > b.id ? 1 : 0)).slice(-config.maxUnsharedPings)
       const entry = { project: ping.project, type: ping.type, seen }
       s.calibration.unshared = [...entries.filter(one => one.project !== ping.project || one.type !== ping.type), entry].sort((a, b) => byString(a.project, b.project) || byString(a.type, b.type))
     }
   }
 
+  const stopLogs: LogRecord[] = []
   if (helper !== undefined && current) {
-    remember(helper, requestAt)
     helper.spent += cost
-    if (prefix !== undefined) helper.prefix = prefix
+    helper.prefix = prefix
     if (outcome === 'reused') {
       helper.base = requestAt
       helper.warm = true
-      helper.launchFailures = 0
       s.backoffMs = 0
       s.backoffUntil = 0
     } else if (miss) {
       // the ping wrote the prefix again
       helper.base = requestAt
-    } else if (
-      (outcome === 'rewritten' || outcome === 'partly') &&
-      usage !== null &&
-      largeWrite(usage) &&
-      helper.mark === undefined
-    ) {
+    } else if (outcome !== 'uncached' && largeWrite(usage) && helper.mark === undefined) {
       helper.mark = 'suspended'
       onceLine(s, helper, at, 'stop', 'suspended', ping.pendingTool, stopLogs)
     }
@@ -730,12 +657,10 @@ export function stepFinished(
   const line = pingLine(s, ping, at, pingAfterMs, {
     requestAt,
     delayMs,
-    read: usage?.cache_read_input_tokens,
-    write: usage?.cache_creation_input_tokens,
-    write5m: usage?.ephemeral_5m_input_tokens,
-    write1h: usage?.ephemeral_1h_input_tokens,
-    input: usage?.input_tokens,
-    output: usage?.output_tokens,
+    read: usage.cache_read_input_tokens,
+    write: usage.cache_creation_input_tokens,
+    input: usage.input_tokens,
+    output: usage.output_tokens,
     cost,
     prefix,
     outcome,
@@ -743,21 +668,20 @@ export function stepFinished(
   return { state: s, logs: [line, ...calibrateLogs, ...stopLogs] }
 }
 
-export function pingEnded(
-  state: CoreState,
-  input: { pingId: string; status: 'completed' | 'failed' | 'stopped'; at: number; config: Config },
-): Logged {
-  const { pingId, at, config } = input
+export function pingRefused(state: CoreState, input: { id: string; at: number; config: Config }): Logged {
+  const { id, at, config } = input
   const s = copyOf(state)
-  const ping = findPing(s, pingId)
+  const ping = pingOf(s, id, at, config)
   if (ping === undefined) return { state: s, logs: [] }
-  delete s.pings[ping.key]
-  if (ping.measured) return { state: s, logs: [] }
-  // no first-step result: failed, early unless its deadline had already passed
-  const reason: FailReason = at >= ping.launchAt + config.deadlineMs ? 'deadline' : 'ended-early'
-  const line = failedLine(s, ping, at, reason)
-  startOrDoubleBackoff(s, at, config)
-  return { state: s, logs: [line] }
+  delete s.pings[id]
+  const logs: LogRecord[] = []
+  const { helper, current } = standing(s, ping)
+  if (helper !== undefined && current) {
+    // a helper that left the list and came back has a new state, which never counted this ping
+    helper.pings = Math.max(0, helper.pings - 1)
+    onceLine(s, helper, at, 'skip', 'refused', ping.pendingTool, logs)
+  }
+  return { state: s, logs }
 }
 
 // ---------------------------------------------------------------------------
@@ -765,23 +689,15 @@ export function pingEnded(
 
 export function warmCount(state: CoreState, input: { now: number; agents: readonly AgentView[]; config: Config }): number {
   const { now, agents, config } = input
-  const pingStarts = pingRowStarts(agents)
   let n = 0
   for (const row of rowsById(agents).values()) {
-    if (row.own || !isActive(row.status) || requestOf(row) === undefined) continue
+    const request = requestOf(row)
+    if (!isActive(row.status) || request === undefined) continue
     const h = own(state.helpers, row.id)
     if (row.type !== undefined && state.calibration.unshared?.some(entry => state.project !== undefined && entry.project === state.project && entry.type === row.type && unshared(entry, config))) continue
     if (h === undefined || !h.warm || !(now < h.base + config.ttlMs)) continue
-    const at = requestOf(row)!.at
-    // the row shows the current generation, or a request of one of the helper's own pings:
-    // the base after a ping that reused or rewrote the prefix, a ping in flight, or a ping row in the list
-    const known =
-      at === h.gen ||
-      (h.pingStarts ?? []).includes(at) ||
-      at === h.base ||
-      (pingStarts.get(row.id)?.has(at) ?? false) ||
-      Object.values(state.pings).some(p => p.helperId === row.id && p.requestAt === at)
-    if (known) n++
+    // a row that shows a generation no tick has seen yet does not count
+    if (request.at === h.gen) n++
   }
   return n
 }

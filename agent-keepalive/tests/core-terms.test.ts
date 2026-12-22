@@ -48,32 +48,23 @@ describe('Terms: the read price', () => {
 
 describe('Terms: weighted tokens', () => {
   test('an uncached input token weighs 1', () => {
-    near(weightedCost(usage({ read: 0, write: 0, input: 100 })), 100)
+    near(weightedCost(usage({ read: 0, write: 0, input: 100 }), MODEL), 100)
   })
   test('an output token weighs 5', () => {
-    near(weightedCost(usage({ read: 0, write: 0, input: 0, output: 100 })), 500)
+    near(weightedCost(usage({ read: 0, write: 0, input: 0, output: 100 }), MODEL), 500)
   })
-  test('a cache read weighs the read price of the usage model (0.05)', () => {
-    near(weightedCost(usage({ read: 1_000, write: 0, input: 0, model: MODEL })), 50)
+  test('a cache read weighs the read price of the model given (0.05)', () => {
+    near(weightedCost(usage({ read: 1_000, write: 0, input: 0 }), MODEL), 50)
   })
-  test('a cache read weighs the read price of the usage model (0.1)', () => {
-    near(weightedCost(usage({ read: 1_000, write: 0, input: 0, model: OTHER_MODEL })), 100)
+  test('a cache read weighs the read price of the model given (0.1)', () => {
+    near(weightedCost(usage({ read: 1_000, write: 0, input: 0 }), OTHER_MODEL), 100)
   })
-  test('a cache write the usage does not split by lifetime weighs as a five-minute write (1.25)', () => {
-    near(weightedCost(usage({ read: 0, write: 100, input: 0 })), 125)
-  })
-  test('a split five-minute write weighs 1.25', () => {
-    near(weightedCost(usage({ read: 0, write: 100, input: 0, w5m: 100, w1h: 0 })), 125)
-  })
-  test('a split one-hour write weighs 2', () => {
-    near(weightedCost(usage({ read: 0, write: 100, input: 0, w5m: 0, w1h: 100 })), 200)
-  })
-  test('a split write weighs each part at its own price', () => {
-    near(weightedCost(usage({ read: 0, write: 400, input: 0, w5m: 100, w1h: 300 })), 725)
+  test('a cache write weighs as a five-minute write (1.25)', () => {
+    near(weightedCost(usage({ read: 0, write: 100, input: 0 }), MODEL), 125)
   })
   test('every kind adds up', () => {
     // 100 + 400 * 1.25 + 10000 * 0.05 + 20 * 5
-    near(weightedCost(usage({ read: 10_000, write: 400, input: 100, output: 20 })), 1_200)
+    near(weightedCost(usage({ read: 10_000, write: 400, input: 100, output: 20 }), MODEL), 1_200)
   })
 })
 
@@ -115,8 +106,5 @@ describe("A ping's outcome: classify", () => {
   })
   test('partly for any other usage', () => {
     expect(classify(usage({ read: 500, write: 200, input: 300 }))).toBe('partly')
-  })
-  test('unknown when the step ended with no usage', () => {
-    expect(classify(null)).toBe('unknown')
   })
 })

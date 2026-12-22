@@ -17,7 +17,7 @@ test('complete field kinds and string edges, seed 59301', () => {
   }
 })
 
-import { stepFinished } from '../hooks/core'
+import { pingSettled } from '../hooks/core'
 import { fresh, T0, REUSED, REWRITTEN } from './core-fixtures'
 
 test('string identity and ordering at merge and result insertion, seed 59303, 144 pairs', () => {
@@ -32,9 +32,9 @@ test('string identity and ordering at merge and result insertion, seed 59303, 14
     let state = fresh(undefined, cfg)
     const expected: unknown[] = []
     for (const observation of seen) {
-      state.helpers.h = { id: 'h', type, gen: T0, base: T0, spent: 0, pings: 0, launchFailures: 0, warm: false, logged: [] }
-      state.pings.k = { project: '/projects/demo', helperProject: '/projects/demo', key: 'k', helperId: 'h', type, pingId: observation.id, gen: T0, base: T0, launchAt: T0, requestAt: T0, latenessMs: 0, measured: false, logged: false }
-      state = stepFinished(state, { pingId: observation.id, index: 0, at: observation.at, usage: observation.zero ? REWRITTEN : REUSED, serverToolUses: 0, config: cfg }).state
+      state.helpers.h = { id: 'h', type, gen: T0, base: T0, spent: 0, pings: 0, warm: false, logged: [] }
+      state.pings[observation.id] = { id: observation.id, project: '/projects/demo', helperProject: '/projects/demo', helperId: 'h', type, gen: T0, base: T0, launchAt: T0, latenessMs: 0 }
+      state = pingSettled(state, { id: observation.id, result: { ran: true, usage: observation.zero ? REWRITTEN : REUSED }, requestAt: T0, at: observation.at, config: cfg }).state
       expected.push({ project: '/projects/demo', type, seen: [observation] })
       expect(state.calibration.unshared, `seed 59303 insertion ${a}/${b}`).toEqual(unsharedReference([expected], T0 + 1000, cfg))
     }

@@ -1,7 +1,7 @@
 import { expect, test } from 'claude-code/testing'
 import type { Calibration, CoreState, UnsharedEntry } from '../types'
 import { calibration } from './core-fixtures'
-import { acrossReload, session, at, row, step, pingOf, coreState, report, T0, statusLine } from './engine-harness'
+import { acrossReload, answer, session, at, row, release, coreState, T0, statusLine } from './engine-harness'
 
 const entries = (type: string, id: string, at = T0): UnsharedEntry[] => [{ project: '/projects/demo', type, seen: [{ id, at, zero: true }] }]
 const own = (w: Parameters<typeof coreState>[0]) => (coreState(w) as CoreState).calibration.unshared ?? []
@@ -10,10 +10,9 @@ for (const variant of ['empty', 'older', 'other-type'] as const) acrossReload(`s
   async ($, on, kept) => {
     const w = await session($, on, { helpersAfterFirstTick: true, kept, agents: [row('h')] })
     await at(w, 271000)
-    await step($, pingOf(w, 'h'), 0)
     const local = own(w)
     expect(local.length).toBe(1)
-    kept.store.set('calibration', calibration({ unshared: variant === 'empty' ? [] : entries(variant === 'older' ? 'general-purpose' : 'other', 'remote') }))
+    kept.store.set('calibration-from', calibration({ unshared: variant === 'empty' ? [] : entries(variant === 'older' ? 'general-purpose' : 'other', 'remote') }))
     return w
   },
   async ($, on, kept) => {
@@ -34,13 +33,14 @@ for (const [i, bad] of malformed.entries()) test(`startup sanitizes stored value
 
 for (const sameType of [false, true]) test(`save preserves both sessions' observations, same type ${sameType}`, async ($, on) => {
   const w = await session($, on, { helpersAfterFirstTick: true, agents: [row('h')] })
+  answer(w, 'h', 'held')
   await at(w, 271000)
   const remote = entries(sameType ? 'general-purpose' : 'remote', 'foreign', T0 + 270500)
-  w.store.set('calibration', calibration({ unshared: remote }))
-  await step($, pingOf(w, 'h'), 0)
-  const stored = w.store.get('calibration') as Calibration
-  expect(stored.unshared?.flatMap(e => e.seen.map(o => o.id)).sort()).toEqual(['foreign', 'ping-1'])
-  expect(own(w).flatMap(e => e.seen.map(o => o.id))).toEqual(['ping-1'])
+  w.store.set('calibration-from', calibration({ unshared: remote }))
+  await release(w, 'h')
+  const stored = w.store.get('calibration-from') as Calibration
+  expect(stored.unshared?.flatMap(e => e.seen.map(o => o.id)).sort()).toEqual(['foreign', 'h@1270000'])
+  expect(own(w).flatMap(e => e.seen.map(o => o.id))).toEqual(['h@1270000'])
   await at(w, 275000)
   expect(own(w)).toEqual(stored.unshared)
 })
@@ -51,41 +51,22 @@ class StoreSpy extends Map<string, unknown> {
   reads = 0
   override get(key: string): unknown { this.reads++; return super.get(key) }
 }
-test('between ticks result, start, report and spawn answer do not import stored facts', async ($, on) => {
+test("between ticks a ping's result does not import stored facts", async ($, on) => {
   const store = new StoreSpy()
-  const kept = { state: new Map(), files: new Map(), store, agents: [], now: null, minted: 0 }
-  const w = await session($, on, { kept, agents: [row('h')], spawnAnswerMs: 2000 })
+  const kept = { state: new Map(), files: new Map(), store, agents: [], now: null }
+  const w = await session($, on, { kept, agents: [row('h')] })
+  answer(w, 'h', 'held')
   await at(w, 271000)
   const remote = [{ project: '/projects/demo', type: 'remote', seen: [{ id: 'r1', at: T0, zero: true }, { id: 'r2', at: T0 + 1, zero: true }] }]
-  store.set('calibration', calibration({ unshared: remote }))
+  store.set('calibration-from', calibration({ unshared: remote }))
   const coreWrites = () => w.stateSets.filter(s => s.key === 'core').length
-  let reads = store.reads, writes = coreWrites()
-  const checkReads = () => {
-    expect(store.reads - reads).toBeLessThanOrEqual(coreWrites() - writes)
-    reads = store.reads; writes = coreWrites()
-  }
-  // Spawn answer at 272 s; any save may read, but cannot import.
-  await at(w, 272000)
-  expect(own(w)).toEqual([])
-  checkReads()
-  const id = pingOf(w, 'h')
-  // Pause inside the model answer: start has reached core, result has not.
-  let open!: () => void
-  w.gates.set(id, new Promise<void>(resolve => { open = resolve }))
-  const started = new Promise<void>(resolve => { w.onModelStep = resolve })
-  const pending = step($, id, 0)
-  await started
-  expect(own(w)).toEqual([])
-  checkReads()
-  open()
-  await pending
+  const reads = store.reads, writes = coreWrites()
+  await release(w, 'h')
+  expect(coreWrites()).toBe(writes + 1)
   expect(own(w).some(e => e.type === 'remote')).toBe(false)
-  checkReads()
-  await report($, w, id)
-  expect(own(w).some(e => e.type === 'remote')).toBe(false)
-  // A save reads the store once for each core persistence. Additional imports
-  // would read a second time, and would have exposed remote above.
-  checkReads()
+  // A save reads the store once for each core persistence. An import would read
+  // a second time, and would have exposed remote above.
+  expect(store.reads - reads).toBe(1)
   await at(w, 275000)
   expect(own(w).find(e => e.type === 'remote')).toEqual(remote[0])
 })

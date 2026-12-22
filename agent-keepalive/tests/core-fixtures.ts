@@ -9,7 +9,7 @@
 // to 10000, which moves nothing) or more than 35 seconds apart (a clock jump,
 // not recorded).
 import { expect } from 'claude-code/testing'
-import { DEFAULT_CONFIG, initialState, tick, launched, stepStarted, stepFinished, pingEnded } from '../hooks/core'
+import { DEFAULT_CONFIG, initialState, tick, pingRefused, pingSettled } from '../hooks/core'
 import type {
   AgentStatus,
   AgentView,
@@ -18,6 +18,7 @@ import type {
   CoreState,
   LogRecord,
   PendingTool,
+  PingResult,
   TickOutput,
   Ttl,
   Usage,
@@ -30,8 +31,6 @@ export const T0 = 1_000_000
 export const MODEL = 'claude-opus-5-5'
 /** a model with read price 0.1 */
 export const OTHER_MODEL = 'claude-opus-4-1'
-/** a nesting limit no test helper reaches unless the test says so */
-export const DEPTH = 5
 
 /** with DEFAULT_CONFIG: due = base + pingAfterStartMs */
 export const DUE = 270_000
@@ -53,8 +52,6 @@ export type HelperOptions = {
   status?: AgentStatus
   /** the cache lifetime of the last request; `null` leaves `cacheTtl` out */
   ttl?: Ttl | null
-  parentId?: string
-  effort?: string | number
   pendingTool?: PendingTool
   model?: string
 }
@@ -62,38 +59,25 @@ export type HelperOptions = {
 /** a helper row of the agent list. `at` is its `lastRequest.at`; `null` gives it no `lastRequest`. */
 export function helper(id: string, at: number | null, opts: HelperOptions = {}): AgentView {
   const model = opts.model ?? MODEL
-  const row: AgentView = { id, status: opts.status ?? 'running', kind: 'local_agent', model, own: false }
-  if (opts.parentId !== undefined) row.parentId = opts.parentId
+  const row: AgentView = { id, status: opts.status ?? 'running', kind: 'local_agent', model }
   if (opts.pendingTool !== undefined) row.pendingTool = opts.pendingTool
   if (at !== null) {
     const lastRequest: NonNullable<AgentView['lastRequest']> = { at, model }
     const ttl = opts.ttl === undefined ? '5m' : opts.ttl
     if (ttl !== null) lastRequest.cacheTtl = ttl
-    if (opts.effort !== undefined) lastRequest.effort = opts.effort
     row.lastRequest = lastRequest
   }
   return row
 }
 
-/** a row of the agent list for one of this plugin's pings (`own`), a fork of `parentId`. */
-export function pingRow(id: string, parentId: string, at: number | null): AgentView {
-  const row: AgentView = { id, status: 'running', kind: 'local_agent', model: MODEL, parentId, own: true }
-  if (at !== null) row.lastRequest = { at, model: MODEL, cacheTtl: '5m' }
-  return row
-}
-
-/** a step's usage. `read`, `write` and `input` make the prefix P; `w5m`/`w1h` split the write when given. */
-export function usage(u: { read: number; write: number; input: number; output?: number; w5m?: number; w1h?: number; model?: string }): Usage {
-  const out: Usage = {
+/** a result's usage. `read`, `write` and `input` make the prefix P. */
+export function usage(u: { read: number; write: number; input: number; output?: number }): Usage {
+  return {
     input_tokens: u.input,
     output_tokens: u.output ?? 0,
     cache_read_input_tokens: u.read,
     cache_creation_input_tokens: u.write,
-    model: u.model ?? MODEL,
   }
-  if (u.w5m !== undefined) out.ephemeral_5m_input_tokens = u.w5m
-  if (u.w1h !== undefined) out.ephemeral_1h_input_tokens = u.w1h
-  return out
 }
 
 /** reused: P = 100000, weighted cost 1000 + 99000 * 0.05 + 10 * 5 = 6000 */
@@ -107,65 +91,58 @@ export const PARTLY_SMALL = usage({ read: 85_000, write: 5_000, input: 10_000, o
 /** partly with a large write: P = 100000, W = 10000 (exactly 10%) */
 export const PARTLY_LARGE = usage({ read: 80_000, write: 10_000, input: 10_000, output: 10 })
 
-/** one tick */
-export function tickAt(state: CoreState, now: number, agents: readonly AgentView[], cfg: Config = DEFAULT_CONFIG, depthLimit: number = DEPTH): TickOutput {
-  return tick(state, { now, agents, depthLimit, config: cfg })
+/** one tick. `firstTick` as the wiring gives it: true at the first tick that a copy of it runs */
+export function tickAt(state: CoreState, now: number, agents: readonly AgentView[], cfg: Config = DEFAULT_CONFIG, firstTick?: boolean): TickOutput {
+  return tick(state, { now, agents, config: cfg, firstTick })
 }
 
 export type Run = { state: CoreState; logs: LogRecord[] }
 
-/** a tick that must launch exactly one ping, reported launched as `pingId` at the tick's time */
+/** a tick that must launch exactly one ping. `id` is the one the core gave it */
 export function launchOne(
   state: CoreState,
   now: number,
   agents: readonly AgentView[],
-  pingId: string,
   cfg: Config = DEFAULT_CONFIG,
-): Run & { key: string; helperId: string } {
+): Run & { id: string; helperId: string } {
   const t = tickAt(state, now, agents, cfg)
   expect(t.launches).toHaveLength(1)
-  const launch = t.launches[0]!
-  const l = launched(t.state, { key: launch.key, pingId, at: now, config: cfg })
-  return { state: l.state, logs: [...t.logs, ...l.logs], key: launch.key, helperId: launch.helperId }
+  return { state: t.state, logs: t.logs, ...t.launches[0]! }
 }
 
-/** the ping's first step: started at `requestAt` (answered `pass`), its result in at `requestAt + 1000` */
-export function measure(
+/** the ping ran: started at `requestAt`, its result in at `requestAt + 1000`. `model` is the one the result names */
+export function measure(state: CoreState, id: string, requestAt: number, u: Usage, cfg: Config = DEFAULT_CONFIG, model?: string): Run {
+  return pingSettled(state, { id, result: { ran: true, usage: u, model }, requestAt, at: requestAt + 1_000, config: cfg })
+}
+
+/** the ping's call resolved at `at` with a failure. it started at its launch */
+export function fail(
   state: CoreState,
-  pingId: string,
-  requestAt: number,
-  u: Usage | null,
+  id: string,
+  at: number,
+  reason: Extract<PingResult, { ran: false }>['reason'] = 'api-error',
   cfg: Config = DEFAULT_CONFIG,
-  serverToolUses = 0,
 ): Run {
-  const s = stepStarted(state, { pingId, index: 0, at: requestAt })
-  expect(s.answer).toBe('pass')
-  const f = stepFinished(s.state, { pingId, index: 0, at: requestAt + 1_000, usage: u, serverToolUses, config: cfg })
-  return { state: f.state, logs: f.logs }
+  return pingSettled(state, { id, result: { ran: false, reason }, requestAt: state.pings[id]!.launchAt, at, config: cfg })
 }
 
-/** the ping's report */
-export function end(state: CoreState, pingId: string, at: number, cfg: Config = DEFAULT_CONFIG, status: 'completed' | 'failed' | 'stopped' = 'completed'): Run {
-  return pingEnded(state, { pingId, status, at, config: cfg })
+/** the ping's call threw at `at` */
+export function refuse(state: CoreState, id: string, at: number, cfg: Config = DEFAULT_CONFIG): Run {
+  return pingRefused(state, { id, at, config: cfg })
 }
 
-/**
- * a whole ping of `helper-a` (gen `T0` unless `agents` says otherwise): launched at `now`, first step at
- * `requestAt`, ended (completed) after its result.
- */
+/** a whole ping, the only one the tick at `now` launches: started at `requestAt`, its result in a second later */
 export function wholePing(
   state: CoreState,
   now: number,
   agents: readonly AgentView[],
-  pingId: string,
   requestAt: number,
-  u: Usage | null,
+  u: Usage,
   cfg: Config = DEFAULT_CONFIG,
-): Run {
-  const a = launchOne(state, now, agents, pingId, cfg)
-  const b = measure(a.state, pingId, requestAt, u, cfg)
-  const c = end(b.state, pingId, requestAt + 2_000, cfg)
-  return { state: c.state, logs: [...a.logs, ...b.logs, ...c.logs] }
+): Run & { id: string } {
+  const a = launchOne(state, now, agents, cfg)
+  const b = measure(a.state, a.id, requestAt, u, cfg)
+  return { state: b.state, logs: [...a.logs, ...b.logs], id: a.id }
 }
 
 /** the log lines of one event (and reason, when given) */

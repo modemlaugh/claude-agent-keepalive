@@ -1,7 +1,6 @@
 import { expect } from 'claude-code/testing'
-import { acrossReload, session, row, at, coreState, step, report, spawnsOf, endSession } from './engine-harness'
+import { ZERO_READ, acrossReload, answer, session, row, at, coreState, emptyReply, callsOf, endSession } from './engine-harness'
 import type { CoreState } from '../types'
-const ZERO = { model: 'claude-opus-5-5', cache_read_input_tokens: 0, cache_creation_input_tokens: 100000, input_tokens: 0, output_tokens: 1 }
 for (const [variant, adoptFirst] of [['clear', false], ['clear', true], ['clear+host-reset', false], ['resume', false]] as const) acrossReload(`copy first tick: ${variant} then reload, adoptFirst ${adoptFirst}`, { timeoutMs: 20000 }, async ($, on, kept) => {
   const w = await session($, on, { kept })
   w.project = '/A'
@@ -17,17 +16,14 @@ for (const [variant, adoptFirst] of [['clear', false], ['clear', true], ['clear+
 }, async ($, on, kept) => {
   const w = await session($, on, { kept, sessionId: 'session-2' })
   w.project = '/B'
+  for (const id of ['h1', 'h2']) answer(w, id, emptyReply(ZERO_READ))
   await at(w, 25000)
   await at(w, 270000)
-  for (const id of ['h1', 'h2']) {
-    const ping = spawnsOf(w, id)[0]!.agentId!
-    w.usage.set(ping, ZERO)
-    await step($, ping, 0)
-    await report($, w, ping)
-  }
+  expect(['h1', 'h2'].map(id => callsOf(w, id).length)).toEqual([1, 1])
   w.agents.push(row('h3', { type: 'reviewer' }))
+  answer(w, 'h3', 'held')
   await at(w, 275000)
   const facts = (coreState(w) as CoreState).calibration.unshared
   expect(facts?.find(e => e.project === '/B' && e.type === 'reviewer')).toBeUndefined()
-  expect(spawnsOf(w, 'h3')).toHaveLength(1)
+  expect(callsOf(w, 'h3')).toHaveLength(1)
 })

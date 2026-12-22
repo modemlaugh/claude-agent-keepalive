@@ -1,36 +1,49 @@
-// a refused launch: docs/design.md, "A ping's life" (1. Launch: the wiring
-// reports launchFailed), "A ping's outcome" (failed: start the back-off) and
-// "The ping time" (during a back-off no ping launches). the first back-off is
-// 30 s.
+// a ping that Claude Code refuses (the call throws): docs/design.md, "A ping's
+// life" (4. Refused), "The ping time" (the helpers that were refused come last)
+// and "Edge cases" ("Refused pings").
 import { describe, expect, test } from 'claude-code/testing'
-import { SECOND, T0, at, logLines, row, session, spawnsOf } from './engine-harness'
+import type { CoreState } from '../types'
+import { answer, at, callsOf, coreState, emptyReply, logLines, row, session, statusLine, thrown } from './engine-harness'
+import type { World } from './engine-harness'
 
-describe('a refused launch', () => {
-  test('the engine answers { deny }: nothing throws, no spawn during the 30 s back-off, a failed ping line', async ($, on) => {
-    // helper-b's ping time comes 10 s into the back-off helper-a's refusal
-    // starts, and its cache would be cold before the back-off ends.
-    const w = await session($, on, { agents: [row('helper-a'), row('helper-b', { at: T0 + 10 * SECOND })] })
-    w.spawnAnswer = 'deny'
-    await at(w, 275 * SECOND - 1)
-    expect(spawnsOf(w, 'helper-a')).toHaveLength(1)
-    const refusedAt = w.spawns[0]?.at ?? 0
-    w.spawnAnswer = 'start'
-    await w.clock.set(refusedAt + 30 * SECOND - 1)
-    expect(w.spawns.map(one => one.parentAgentId), 'no launch during the back-off').toEqual(['helper-a'])
-    const failed = logLines(w).filter(one => one.event === 'ping')
-    expect(failed).toHaveLength(1)
-    expect(failed[0]).toMatchObject({ v: 1, event: 'ping', helper: 'helper-a', gen: T0, outcome: 'failed', reason: 'launch-denied' })
+const state = (w: World) => coreState(w) as CoreState
+const calls = (w: World) => w.calls.map(one => [one.helperId, one.at])
+const lines = (w: World) => logLines(w).filter(one => one.event !== 'calibrate')
+
+describe('a refused ping', () => {
+  test('a helper that is refused each time: a call at each tick, one refused line, then cold', { timeoutMs: 20_000 }, async ($, on) => {
+    const w = await session($, on, { agents: [row('helper-a')] })
+    answer(w, 'helper-a', thrown())
+    await at(w, 300_000)
+    expect(callsOf(w, 'helper-a').map(one => one.at)).toEqual([1_270_000, 1_275_000, 1_280_000, 1_285_000])
+    expect(lines(w).map(one => [one.event, one.reason, one.at, one.spent])).toEqual([
+      ['skip', 'refused', 1_270_000, undefined],
+      ['stop', 'cold', 1_290_000, 0],
+    ])
+    expect([state(w).backoffMs, state(w).calibration.delays, state(w).calibration.unshared ?? []]).toEqual([0, [], []])
   })
 
-  test('after the back-off, a due ping launches again', async ($, on) => {
-    // helper-b's ping time comes just as the back-off ends, its window open.
-    const w = await session($, on, { agents: [row('helper-a'), row('helper-b', { at: T0 + 30 * SECOND })] })
-    w.spawnAnswer = 'deny'
-    await at(w, 275 * SECOND - 1)
-    expect(w.spawns.map(one => one.parentAgentId)).toEqual(['helper-a'])
-    const refusedAt = w.spawns[0]?.at ?? 0
-    w.spawnAnswer = 'start'
-    await w.clock.set(refusedAt + 35 * SECOND)
-    expect(w.spawns.map(one => one.parentAgentId)).toEqual(['helper-a', 'helper-b'])
+  test('three refused helpers do not keep a fourth one from its ping', async ($, on) => {
+    const w = await session($, on, { agents: ['helper-a', 'helper-b', 'helper-c', 'helper-z'].map(id => row(id)) })
+    for (const id of ['helper-a', 'helper-b', 'helper-c']) answer(w, id, thrown())
+    await at(w, 274_999)
+    expect(calls(w)).toEqual([['helper-a', 1_270_000], ['helper-b', 1_270_000], ['helper-c', 1_270_000]])
+    await at(w, 275_000)
+    expect(calls(w).slice(3)).toEqual([['helper-z', 1_275_000], ['helper-a', 1_275_000], ['helper-b', 1_275_000]])
+    expect(lines(w).filter(one => one.event === 'ping').map(one => [one.helper, one.outcome, one.at])).toEqual([['helper-z', 'reused', 1_275_000]])
+  })
+
+  test('a ping refused once and accepted at the next tick is a normal ping', { timeoutMs: 20_000 }, async ($, on) => {
+    const w = await session($, on, { helpersAfterFirstTick: true, agents: [row('helper-a')] })
+    answer(w, 'helper-a', thrown(), emptyReply())
+    await at(w, 544_999)
+    expect(callsOf(w, 'helper-a').map(one => one.at)).toEqual([1_270_000, 1_275_000])
+    expect(lines(w)).toEqual([
+      expect.objectContaining({ event: 'skip', reason: 'refused', at: 1_270_000 }),
+      expect.objectContaining({ event: 'ping', ping: 'helper-a@1275000', outcome: 'reused', launchAt: 1_275_000, delayMs: 0, spent: 6_125 }),
+    ])
+    expect(await statusLine($, w, 'base')).toBe('base ☀️1')
+    await at(w, 545_000)
+    expect(callsOf(w, 'helper-a').map(one => one.at)).toEqual([1_270_000, 1_275_000, 1_545_000])
   })
 })

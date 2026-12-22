@@ -8,39 +8,51 @@ command, or waiting on a background job it started. Its cache then expires,
 and its next request writes its whole context to the cache again, which
 costs many times what a cache read costs.
 
-Just before a waiting helper's cache expires, agent-keepalive forks the
-helper. The fork makes one small request that reads, and so renews, the
-helper's cached prefix. The helper itself is not touched, and no notice of
-the ping reaches it or its parent.
+Just before a waiting helper's cache expires, agent-keepalive makes one small
+model request that starts with the helper's own conversation and ends with a
+short prompt. The request reads, and so renews, the helper's cached prefix.
+Its reply is cut off after one token. The helper itself is not touched, and no
+notice of the ping reaches it or its parent.
 
 ## Agent types with limited tools
 
-A ping of a helper whose agent type limits its tools can read none of the
-helper's cache, as seen on the Claude Code release used to build and test
-this plugin. A later ping of such a helper can read a small part of the
-cache and write the rest again, so the plugin counts a ping that wrote the
-cache again in time and read less than a tenth of it as reading nothing.
-After two pings of one agent type in a row read nothing in a project, the
-plugin stops pinging helpers of that type in that project. It tries the
-type again after 30 days. The log records when it stops pinging a type and
-when it starts again.
+A ping is the same for every agent type, so a helper whose agent type limits
+its tools (a `tools:` list in its definition) stays warm too. Version 0.1.x
+pinged with forks, which could not read such a helper's cache, and gave up on
+these agent types. What 0.1.x learned about them no longer counts.
+
+The plugin still checks what its pings read. When two pings of one agent type
+in a row were in time and read less than a tenth of the cache in a project, it
+stops pinging helpers of that type in that project. It tries the type again
+after 30 days. The log records when it stops pinging a type and when it starts
+again.
+
+## When Claude Code refuses a ping
+
+Claude Code does not allow a ping of every helper. For example, it refuses one
+when 16 or more other agents answered since the helper did, and when the
+plugin was loaded after the helper's last request. A refused ping sends
+nothing. The plugin notes it once in its log and tries again every five
+seconds. If Claude Code still refuses when it is too late to renew the cache,
+the plugin leaves the helper alone until its next request, and the cache
+expires as it would without the plugin.
+
+## Requirements
+
+Claude Code 2.1.339 or later. On an older version the plugin does nothing,
+and says so once when a session starts.
 
 ## Status
 
-Version 0.1.1. Each release is a `v<version>` tag, and the `stable` branch
-moves to it. Installs follow `stable`.
+The latest release is version 0.1.1, which still pings with forks. This page
+describes the next release. Each release is a `v<version>` tag, and the
+`stable` branch moves to it. Installs follow `stable`.
 
-Built on Claude Code 2.1.332, and last tested on 2.1.354 with Opus 5.6 and
-Sonnet 5.6. The plugin covers subagents. Agent-team teammates are not tested
-yet.
-
-In tests on Claude Code 2.1.332, a fork shared its helper's cache when the
-helper had the session's full tool list, and read none of it for a helper of
-an agent type that limits its tools (see "Agent types with limited tools").
-A live check on Claude Code 2.1.345 saw the same, and the plugin stopped
-pinging that agent type after two such pings. A check on 2.1.354 saw the same
-sharing: pings reused the cache of full-tool helpers on Opus 5.6 and Sonnet
-5.6, and read none of a tool-limited helper's.
+Last tested on Claude Code 2.1.354 with Opus 5.6 and Sonnet 5.6. In that test,
+helpers of an agent type with limited tools and a helper with every tool
+stayed warm through a wait of ten minutes, and a helper whose pings Claude
+Code refused did not. The plugin covers subagents. Agent-team teammates are not
+tested yet.
 
 ## Install
 
@@ -55,10 +67,8 @@ To turn it off, disable or uninstall it in `/plugin`.
 
 - While the plugin keeps at least one helper's cache warm, the status line
   ends with ☀️ and the number of those helpers.
-- A ping is a fork of the helper that makes one request. The helper and
-  its parent get no message and no notice from it. The plugin refuses
-  each tool call of a ping; if a ping's request runs a server-side tool,
-  which the plugin cannot refuse, the plugin stops pinging that helper.
+- A ping is one model request, and starts no agent. The helper and its parent
+  get no message and no notice from it.
 - Each ping, each helper the plugin stops or skips, and each change it learns
   (its ping time, an agent type it stops pinging in a project) is logged as
   one JSON line in the plugin's data folder, `logs/<session id>.jsonl`: names
