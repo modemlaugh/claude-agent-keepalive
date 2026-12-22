@@ -44,9 +44,8 @@ and says so once when a session starts.
 
 ## Status
 
-The latest release is version 0.1.1, which still pings with forks. This page
-describes the next release. Each release is a `v<version>` tag, and the
-`stable` branch moves to it. Installs follow `stable`.
+Version 0.2.0. Each release is a `v<version>` tag, and the `stable` branch
+moves to it. Installs follow `stable`.
 
 Last tested on Claude Code 2.1.354 with Opus 5.6 and Sonnet 5.6. In that test,
 helpers of an agent type with limited tools and a helper with every tool
