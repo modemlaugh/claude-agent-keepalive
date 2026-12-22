@@ -108,7 +108,7 @@ export type HelperState = {
   pings: number
   /** set once this generation gets no more pings */
   mark?: 'cold' | 'exhausted' | 'suspended'
-  /** true after a ping of this generation that reused the prefix, until a later one renews only a part of it */
+  /** true after a ping of this generation that reused the prefix, until a later one moves the base for a part of the prefix only */
   warm: boolean
   /** the reasons already logged this generation (stop and skip). `refused` here also puts the helper after the others when pings launch */
   logged: string[]
