@@ -639,7 +639,9 @@ Only the first that applies is logged on that tick.
   its own writes of `$.state` that are under way, then starts as at the first
   time. With the same session id it resumes the state it wrote, with the pings
   in flight, and their results count. With another id the state is not resumed,
-  so the core does not hold those pings, and their results are ignored.
+  so the core does not hold those pings, and their results are ignored. A
+  result that comes while the start runs waits for its end, and a tick that
+  began before the start changes nothing.
 - Each row's agent type (`AgentInfo.type`) is passed to the core as
   `AgentView.type`.
 - A log file that cannot be read counts as empty. A write keeps the file's
@@ -655,7 +657,8 @@ Only the first that applies is logged on that tick.
 - Only a throw of `$.model.complete` itself is a refusal. When the clock does
   not answer just before the call, the wiring makes no call; when it does not
   answer after it, the result is lost. In both cases the ping fails at its
-  deadline.
+  deadline. So does a ping whose launch the wiring could not save: when that
+  write of `$.state` does not land, the wiring makes no call.
 - The wiring writes `$.state` only with a conditional write on the version it
   last read or wrote, so an old copy of the plugin still settling after a
   reload cannot write over the new copy's state. A new copy writes the state at

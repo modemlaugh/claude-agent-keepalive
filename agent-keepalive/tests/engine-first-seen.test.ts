@@ -23,11 +23,11 @@ for (const bad of [null, 7, true, 'bad', [], { h: 7 }, { h: {} }]) {
     const w = await session($, on, { kept, agents: [{ ...row('h'), lastRequest: undefined }] })
     await at(w, 5000)
     const held = kept.state.get('agent-keepalive/core/')!
-    kept.state.set('agent-keepalive/core/', { ...held, value: { ...(held.value as CoreState), nextKey: 77, firstSeen: bad } })
+    kept.state.set('agent-keepalive/core/', { ...held, value: { ...(held.value as CoreState), backoffMs: 77, firstSeen: bad } })
     return w
   }, async ($, on, kept) => {
     const w = await session($, on, { kept })
-    expect(state(w).nextKey).toBe(77)
+    expect(state(w).backoffMs).toBe(77)
     await at(w, 10000)
     expect(state(w).firstSeen).toEqual({ h: null })
   })

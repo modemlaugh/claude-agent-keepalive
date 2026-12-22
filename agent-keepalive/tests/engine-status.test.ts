@@ -2,7 +2,7 @@
 // eligible helpers whose current generation had a reused ping and whose
 // base + 300 s is still ahead; with N above 0 the plugin appends ` ☀️N`.
 import { describe, expect, test } from 'claude-code/testing'
-import { HALF, LONG, SECOND, at, pingOf, row, runPing, session, statusLine } from './engine-harness'
+import { HALF, LONG, SECOND, answer, at, callsOf, emptyReply, release, row, session, statusLine } from './engine-harness'
 
 describe('the status line', () => {
   // the control: passes on a plugin that registers nothing.
@@ -15,26 +15,28 @@ describe('the status line', () => {
 
   test('☀️1 after a ping that reused the prefix, for five minutes from its request; a ping that read half adds nothing', { timeoutMs: LONG }, async ($, on) => {
     const w = await session($, on, { helpersAfterFirstTick: true, agents: [row('helper-a'), row('helper-b')] })
+    // helper-a's second ping, at T0 + 540 s, gets no answer: nothing renews its
+    // cache again.
+    answer(w, 'helper-a', 'held')
+    answer(w, 'helper-b', emptyReply(HALF))
     await at(w, 275 * SECOND - 1)
     expect(await statusLine($, w, 'base'), 'launched, not yet warm').toBe('base')
-    w.usage.set(pingOf(w, 'helper-b'), HALF)
-    // both first requests at T0 + 277 s (less 1 ms).
-    await runPing($, w, pingOf(w, 'helper-a'))
-    await runPing($, w, pingOf(w, 'helper-b'), 0)
+    // both pings started at T0 + 270 s.
+    await release(w, 'helper-a')
     await at(w, 280 * SECOND)
     expect(await statusLine($, w, 'base')).toBe('base ☀️1')
-    // 4 min 23 s after the request, the helper still waiting.
     await at(w, 540 * SECOND)
+    expect(callsOf(w, 'helper-a')).toHaveLength(2)
     expect(await statusLine($, w, 'base')).toBe('base ☀️1')
-    // past five minutes from the request (T0 + 577 s).
-    await at(w, 580 * SECOND)
+    // five minutes from the start of the ping.
+    await at(w, 570 * SECOND - 1)
+    expect(await statusLine($, w, 'base')).toBe('base ☀️1')
+    await at(w, 570 * SECOND)
     expect(await statusLine($, w, 'base')).toBe('base')
   })
 
   test('nothing for a warm helper that has gone idle', async ($, on) => {
     const w = await session($, on, { helpersAfterFirstTick: true, agents: [row('helper-a')] })
-    await at(w, 275 * SECOND - 1)
-    await runPing($, w, pingOf(w, 'helper-a'))
     await at(w, 285 * SECOND)
     expect(await statusLine($, w, 'base')).toBe('base ☀️1')
     const helper = w.agents.find(one => one.id === 'helper-a')

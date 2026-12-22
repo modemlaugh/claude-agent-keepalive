@@ -3,8 +3,8 @@
 // docs/design.md is the specification these tests pin.
 import { mock, test } from 'claude-code/testing'
 import type { Engine, MockClock, TestOptions } from 'claude-code/testing'
-import type { AgentInfo, AgentReportResult, AgentStatus, On, TurnStepResult, TurnStepToolUse, TurnUsage } from 'claude-code'
-import type { Calibration, LogRecord } from '../types'
+import type { AgentInfo, AgentStatus, On } from 'claude-code'
+import type { Calibration, CoreState, LogRecord, Usage } from '../types'
 
 export const PLUGIN = 'agent-keepalive'
 export const SESSION = 'session-1'
@@ -22,26 +22,30 @@ export const DEPTH = 3
 // the time limit of a test that runs through two pings or more.
 export const LONG = 20_000
 
-// a first step that read 99% of a 100,000-token prefix: reused.
-export const REUSED: TurnUsage = {
+// a ping that read 99% of a 100,000-token prefix: reused. its cost at the read
+// price of opus-5-5 (0.05) is 6125.
+export const REUSED: Usage = {
   input_tokens: 500,
   output_tokens: 10,
   cache_read_input_tokens: 99_000,
   cache_creation_input_tokens: 500,
-  model: OPUS,
 }
-// a first step that read half of it and wrote 1%: partly, with a small write.
-export const HALF: TurnUsage = {
+// a ping that read half of it and wrote 1%: partly, with a small write.
+export const HALF: Usage = {
   input_tokens: 49_000,
   output_tokens: 10,
   cache_read_input_tokens: 50_000,
   cache_creation_input_tokens: 1_000,
-  model: OPUS,
 }
-
-// what the fork's model asks for in every response: a tool. a ping's step
-// that reaches the engine beneath shows it.
-export const BASH_USE: TurnStepToolUse = { name: 'Bash', input: { command: 'ls' } }
+// a ping that read nothing and wrote it all: rewritten. its cost is 125005.
+export const ZERO_READ: Usage = {
+  input_tokens: 0,
+  output_tokens: 1,
+  cache_read_input_tokens: 0,
+  cache_creation_input_tokens: 100_000,
+}
+// what a call that failed cost.
+export const NO_USAGE: Usage = { input_tokens: 0, output_tokens: 0, cache_read_input_tokens: 0, cache_creation_input_tokens: 0 }
 
 // the engine's type for an agent can gain required members from one version
 // to the next. each fixture is checked against the members it holds, then
@@ -87,35 +91,51 @@ export function row(id: string, { status = 'waiting', at = T0, ttl = '5m', effor
   } satisfies AgentFixture as AgentInfo
 }
 
-// each spawn the plugin asked of the engine, as the engine beneath saw it,
-// and the agent id it answered (none for a refused one).
-export type Spawn = {
-  at: number
-  prompt: unknown
-  subagentType: unknown
-  parentAgentId: unknown
-  agentId?: string
-}
+// how the engine beneath answers a ping's call: with a value, or with a throw,
+// which the plugin sees as a rejection. `afterMs`: so long after the call, on
+// the mocked clock. 'held': when the test releases it, or never.
+export type Settled = { value: unknown; afterMs?: number } | { error: Error; afterMs?: number }
+export type Answer = Settled | 'held'
 
-export type Step = { agentId?: string; index: number; effort: unknown; at: number }
+export const answered = (usage: Usage = REUSED, more: { model?: string; text?: string; content?: unknown[] } = {}): Settled => ({
+  value: { isAnswered: true, text: 'ok', usage, ...more },
+})
+export const emptyReply = (usage: Usage = REUSED, more: { model?: string } = {}): Settled => ({
+  value: { isAnswered: false, reason: 'empty-reply', usage, ...more },
+})
+export const apiError = (error = 'overloaded', usage: Usage = NO_USAGE): Settled => ({
+  value: { isAnswered: false, reason: 'api-error', status: 529, error, usage },
+})
+export const aborted = (usage: Usage = NO_USAGE): Settled => ({ value: { isAnswered: false, reason: 'aborted', usage } })
+export const thrown = (message = 'refused in the test'): Settled => ({ error: new Error(message) })
+export const late = (answer: Settled, afterMs: number): Settled => ({ ...answer, afterMs })
+
+// a ping's call as it reached the engine beneath: the whole event, and the
+// helper that it names.
+export type Call = { at: number; helperId: string; event: Record<string, unknown> }
+
 export type ToolSeen = { tool: string; agentId?: string; input: Record<string, unknown> }
 
 export type World = {
   clock: MockClock
   // the session's agents, as $.agent.list() answers them; a test may change
-  // them. each ping the engine started is added, as the engine lists it.
+  // them.
   agents: AgentInfo[]
-  spawns: Spawn[]
-  // how the engine answers the plugin's spawns: start the fork, or refuse it.
-  spawnAnswer: 'start' | 'deny'
-  // the model's usage for each agent's first step; REUSED when not given.
-  usage: Map<string, TurnUsage | null>
-  // the model requests that reached the engine, in order.
-  steps: Step[]
+  // the pings' calls, in order.
+  calls: Call[]
+  // the answers of each helper's next calls, in order; the last one repeats.
+  // see answer().
+  answers: Map<string, Answer[]>
+  // the calls that wait for release(), by helper id, oldest first.
+  held: Map<string, ((answer: Settled) => void)[]>
+  // the agents the plugin asked the engine to start: none, ever.
+  spawns: Record<string, unknown>[]
+  // the name of each engine call that the plugin made, in order, and the
+  // timers it asked for (one entry for each period of a clock.every).
+  engineCalls: string[]
+  timers: { event: string; ms: unknown }[]
   // the tool calls that reached the engine, in order.
   tools: ToolSeen[]
-  // the reports that reached the engine (the parent's notice), in order.
-  reports: { agentId: string; text: string }[]
   // the files, by absolute path, and each write, in order.
   files: Map<string, string>
   writes: { path: string; text: string }[]
@@ -125,23 +145,26 @@ export type World = {
   // the plugin's store, kept between sessions, and each value set in it.
   store: Map<string, unknown>
   storeSets: { key: string; value: unknown }[]
+  // the key of each read, write and delete of the store.
+  storeKeys: string[]
   // the session's state ($.state), by plugin, key and id, and each value set.
   state: Map<string, { value: unknown; version: number }>
   stateSets: { plugin: string; key: string; value: unknown }[]
+  stateGets: { plugin: string; key: string }[]
   // the status line's text as it reached the engine's own drawing, last.
   statusBeneath: string | null | undefined
   // tool calls of the test's that the engine holds until the test opens
   // them: one in progress, by agent id.
   gates: Map<string, Promise<void>>
-  minted: number
   // the session id $.session.id() answers; a test may change it, as a /clear
   // does.
   sessionId: string
   // The project root, and callbacks for the tick read-order checks.
   project: string
   isRootBroken: boolean
-  onRoot?: () => void
-  onLimits?: () => void
+  // awaited before the read is answered, when it returns a promise.
+  onRoot?: () => void | Promise<void>
+  onSessionId?: () => Promise<void>
   onStoreGet?: () => void
   // $.session.id() fails while this is set.
   isSessionIdBroken: boolean
@@ -151,17 +174,18 @@ export type World = {
   // called each time the plugin reads the agent list, before the list is
   // answered: a test can raise something at that moment.
   onList?: () => void
-  // awaited before a state read, so tests can model a concurrent handover.
+  // awaited before a state read is answered.
   onStateGet?: (e: { plugin: string; key: string }) => Promise<void>
+  // every write of $.state fails: the engine does not take it.
+  isStateBroken: boolean
   // called at each write of $.state, before the engine checks its version: a
   // test can write the state at that moment, as another copy of the plugin.
   onStateSet?: (e: { plugin: string; key: string }) => void
-  // Fault injection at the engine boundaries of detached work.
-  onSpawnAnswered?: () => void
-  // The request reached the model, after the plugin's step-start handling.
-  onModelStep?: () => void
-  onClockNow?: () => void
-  onStop?: () => void
+  // Fault injection at the engine boundaries of detached work. onCall: a ping's
+  // call reached the engine, before it is answered.
+  onCall?: () => void
+  // awaited before the read is answered, when it returns a promise.
+  onClockNow?: () => void | Promise<void>
   onCleanup?: () => void
   // while set, each write of $.state takes this long, on the mocked clock.
   stateSetMs?: number
@@ -174,39 +198,31 @@ export type Options = {
   // what the plugin's store holds at the start, by key.
   store?: Record<string, unknown>
   // the calibration the store holds from an earlier session, under whatever
-  // key the plugin reads it by (docs/design.md does not name the key).
+  // key the plugin reads it by. a test about the key uses `store`.
   storedCalibration?: Calibration
   depth?: number
   // every write the plugin makes fails, from the session's start.
   isWriteBroken?: boolean
   // what a reload keeps: see acrossReload.
   kept?: Kept
-  // how long the engine takes to answer a spawn, after it lists the fork; none:
-  // it answers at once.
-  spawnAnswerMs?: number
-  // when a started fork's row says it started: 'fixture', the row's own (ten
-  // minutes before T0, before any launch: never mapped from the list); 'spawn',
-  // the time of the spawn, as the engine lists it; 'none', no startTime at all.
-  pingStart?: 'fixture' | 'spawn' | 'none'
+  // what $.session.version() answers; 'throws': its call fails. a release that
+  // is new enough when not given.
+  version?: unknown
   // the session id at the start; SESSION when not given.
   sessionId?: string
   // Installed before session start, when log cleanup is launched.
   onCleanup?: () => void
-  // how long the engine's model request takes, from a step's start to its
-  // result; none: it answers at once.
-  stepMs?: number
 }
 
 // what a hot reload of the plugin keeps, and the test engine's own state does
-// not: the session's state, the files, the plugin's store, the agents, the
-// time the reload came at (null until it came) and the ping ids minted.
+// not: the session's state, the files, the plugin's store, the agents, and the
+// time the reload came at (null until it came).
 export type Kept = {
   state: Map<string, { value: unknown; version: number }>
   files: Map<string, string>
   store: Map<string, unknown>
   agents: AgentInfo[]
   now: number | null
-  minted: number
 }
 
 // a hot reload of the plugin in the middle of a session, as two tests of one
@@ -214,7 +230,8 @@ export type Kept = {
 // within one, so the first test runs the session up to the reload, and its end
 // drops the module with its timers, as a reload does. the second, named
 // `name`, loads the module again on what the first left (the session's state,
-// which survives a reload). the kit runs a file's tests in order.
+// which survives a reload). the kit runs a file's tests in order. a call that
+// is held when the first part ends never settles, as in a real reload.
 export function acrossReload(
   name: string,
   options: TestOptions,
@@ -223,11 +240,10 @@ export function acrossReload(
 ) {
   let handed: Kept | null = null
   test(`${name} (until the reload)`, options, async ($, on) => {
-    const kept: Kept = { state: new Map(), files: new Map(), store: new Map(), agents: [], now: null, minted: 0 }
+    const kept: Kept = { state: new Map(), files: new Map(), store: new Map(), agents: [], now: null }
     const w = await before($, on, kept)
     kept.now = w.clock.now()
     kept.agents = w.agents
-    kept.minted = w.minted
     handed = kept
   })
   test(name, options, async ($, on) => {
@@ -246,102 +262,107 @@ export async function session($: Engine, on: On, options: Options = {}): Promise
   const kept = options.kept
   const isReload = kept !== undefined && kept.now !== null
   const w: World = {
-    // Keep the kit's timers; replace only its clock read with the same value
-    // plus an optional failure. The kit permits one handler per event.
-    clock: mock.clock(((...args: unknown[]) => {
-      if (args[0] !== 'clock.now') Reflect.apply(on, undefined, args)
-    }) as On, { now: isReload ? (kept.now ?? T0) : T0 }),
+    // Keep the kit's timers, and note each one; replace only its clock read
+    // with the same value plus an optional failure. The kit permits one handler
+    // per event.
+    clock: mock.clock(((event: string, handler: (...args: unknown[]) => unknown) => {
+      if (event === 'clock.now') return
+      const noted = (...args: unknown[]) => {
+        w.timers.push({ event, ms: (args[1] as { ms?: unknown }).ms })
+        return handler(...args)
+      }
+      Reflect.apply(on, undefined, [event, noted])
+    }) as unknown as On, { now: isReload ? (kept.now ?? T0) : T0 }),
     agents: isReload ? kept.agents : (options.agents ?? []),
+    calls: [],
+    answers: new Map(),
+    held: new Map(),
     spawns: [],
-    spawnAnswer: 'start',
-    usage: new Map(),
-    steps: [],
+    engineCalls: [],
+    timers: [],
     tools: [],
-    reports: [],
     files: kept?.files ?? new Map(),
     writes: [],
     isWriteBroken: options.isWriteBroken ?? false,
     toasts: [],
     store: kept?.store ?? new Map(Object.entries(options.store ?? {})),
     storeSets: [],
+    storeKeys: [],
     state: kept?.state ?? new Map(),
     stateSets: [],
+    stateGets: [],
     statusBeneath: undefined,
     gates: new Map(),
-    minted: isReload ? kept.minted : 0,
     sessionId: options.sessionId ?? SESSION,
     isSessionIdBroken: false,
     project: '/projects/demo',
     isRootBroken: false,
+    isStateBroken: false,
     stateRefusals: [],
     onCleanup: options.onCleanup,
   }
   if (kept !== undefined && !isReload) for (const [key, value] of Object.entries(options.store ?? {})) kept.store.set(key, value)
-  on('clock.now', () => {
-    w.onClockNow?.()
+  const note = (event: string) => void w.engineCalls.push(event)
+  on('session.version', () => {
+    note('session.version')
+    const version = 'version' in options ? options.version : { version: '2.1.354', base: '2.1.354' }
+    if (version === 'throws') throw new Error('the version is not available in the test')
+    return { value: version } as never
+  })
+  on('clock.now', async () => {
+    note('clock.now')
+    await w.onClockNow?.()
     return { value: w.clock.now() }
   })
   mock.env(on, {})
-  on('session.id', () => {
+  on('session.id', async () => {
+    note('session.id')
+    await w.onSessionId?.()
     if (w.isSessionIdBroken) throw new Error('the session id is not available in the test')
     return { value: w.sessionId }
   })
-  on('session.root', () => {
-    w.onRoot?.()
+  on('session.root', async () => {
+    note('session.root')
+    await w.onRoot?.()
     if (w.isRootBroken) throw new Error('root unavailable')
     return { value: w.project }
   })
   on('session.start', (_$, e) => ({ cwd: e.cwd }))
   on('session.end', (_$, e) => ({ sessionId: e.sessionId }))
-  on('process.hookEnv', () => ({ value: { CLAUDE_PLUGIN_DATA: DATA, CLAUDE_CODE_SESSION_ID: w.sessionId } }))
+  on('process.hookEnv', () => {
+    note('process.hookEnv')
+    return { value: { CLAUDE_PLUGIN_DATA: DATA, CLAUDE_CODE_SESSION_ID: w.sessionId } }
+  })
   let isFirstList = true
   on('agent.list', () => {
+    note('agent.list')
     w.onList?.()
     const delayHelpers = isFirstList && options.helpersAfterFirstTick && !isReload
     isFirstList = false
     return { value: delayHelpers ? [] : w.agents.map(one => ({ ...one })) }
   })
-  on('agent.limits', () => { w.onLimits?.(); return { value: { concurrent: 20, depth: options.depth ?? DEPTH, isBackgroundEnabled: true } } })
-  // the engine starts the fork, lists it, and answers its id; or refuses it.
-  // the kit hands a plugin's $.agent.spawn to this hook in the Agent tool's
-  // own shape (subagent_type) and reads the started agent's id from the
-  // Agent tool's record (result.agentId), not from the declared agentId:
-  // found by probes on Claude Code 2.1.332 and 2.1.341. both are answered.
-  on('agent.spawn', async (_$, e) => {
-    const input = e as unknown as Record<string, unknown>
-    const spawn: Spawn = {
-      at: w.clock.now(),
-      prompt: input.prompt,
-      subagentType: input.subagentType ?? input.subagent_type,
-      parentAgentId: input.parentAgentId,
-    }
-    w.spawns.push(spawn)
-    if (w.spawnAnswer === 'deny') return { deny: 'refused in the test' }
-    const agentId = `ping-${++w.minted}`
-    spawn.agentId = agentId
-    const parent = typeof spawn.parentAgentId === 'string' ? spawn.parentAgentId : undefined
-    const started = row(agentId, { status: 'running', at: null, parentId: parent, spawnedBy: PLUGIN, type: 'fork' })
-    if (options.pingStart === 'spawn') started.startTime = spawn.at
-    if (options.pingStart === 'none') delete (started as Partial<AgentInfo>).startTime
-    w.agents.push(started)
-    if (options.spawnAnswerMs !== undefined) await w.clock.sleep(options.spawnAnswerMs)
-    w.onSpawnAnswered?.()
-    return { model: OPUS, agentId, result: { agentId } } as never
+  on('agent.limits', () => {
+    note('agent.limits')
+    return { value: { concurrent: 20, depth: options.depth ?? DEPTH, isBackgroundEnabled: true } }
   })
-  // the model's answer to a request: a tool call, with the usage the test set
-  // for the agent's first step. a fork that made its request is listed with it.
-  on('turn.step', async function* (_$, e) {
-    w.steps.push({ agentId: e.agentId, index: e.index, effort: e.effort, at: w.clock.now() })
-    const agent = w.agents.find(one => one.id === e.agentId)
-    if (agent !== undefined && agent.spawnedBy === PLUGIN) {
-      agent.lastRequest = { at: w.clock.now(), model: OPUS, cacheTtl: '5m' }
-    }
-    if (options.stepMs !== undefined) await w.clock.sleep(options.stepMs)
-    w.onModelStep?.()
-    if (e.agentId !== undefined) await w.gates.get(e.agentId)
-    const usage = e.agentId !== undefined && w.usage.has(e.agentId) ? (w.usage.get(e.agentId) ?? null) : REUSED
-    const result: TurnStepResult = { turnId: e.turnId, index: e.index, answer: '', toolUses: [BASH_USE], stopReason: 'tool_use', usage }
-    return result
+  on('agent.spawn', (_$, e) => {
+    note('agent.spawn')
+    w.spawns.push({ ...(e as unknown as Record<string, unknown>) })
+    return { deny: 'the test starts no agent' }
+  })
+  // a ping's call. the kit reads its answer from `value`, and hands a throw to
+  // the plugin as a rejection. the call's own time limit is not played.
+  on('model.complete', async (_$, e) => {
+    note('model.complete')
+    const helperId = e.from?.agentId ?? ''
+    w.calls.push({ at: w.clock.now(), helperId, event: { ...(e as unknown as Record<string, unknown>) } })
+    w.onCall?.()
+    const next = w.answers.get(helperId) ?? [emptyReply()]
+    const first = (next.length > 1 ? next.shift() : next[0]) ?? 'held'
+    const settled = first !== 'held' ? first : await new Promise<Settled>(resolve => w.held.set(helperId, [...(w.held.get(helperId) ?? []), resolve]))
+    if (settled.afterMs !== undefined) await w.clock.sleep(settled.afterMs)
+    if ('error' in settled) throw settled.error
+    return { value: settled.value } as never
   })
   // the engine running a tool: held while the test keeps its gate shut.
   on('tool.call', async (_$, e) => {
@@ -350,15 +371,10 @@ export async function session($: Engine, on: On, options: Options = {}): Promise
     w.tools.push({ tool: e.tool, agentId, input })
     const gate = agentId === undefined ? undefined : w.gates.get(agentId)
     if (gate !== undefined) await gate
-    if (e.tool === 'TaskStop') w.onStop?.()
-    if (e.tool === 'TaskStop') return { result: { message: 'stopped', task_id: String(input.task_id), task_type: 'local_agent' } } as never
-    return { result: 'ok' } as never
-  })
-  on('agent.report', (_$, e) => {
-    w.reports.push({ agentId: e.agentId, text: e.text })
-    return { text: e.text }
+    return { result: 'ok-from-beneath' } as never
   })
   on('ui.toast', (_$, e) => {
+    note('ui.toast')
     w.toasts.push(e.text)
     return { value: undefined }
   })
@@ -368,23 +384,30 @@ export async function session($: Engine, on: On, options: Options = {}): Promise
     return next(e)
   })
   on('fs.write', (_$, e) => {
+    note('fs.write')
     if (w.isWriteBroken) return { deny: 'EACCES: permission denied in the test' }
     w.files.set(e.path, e.text)
     w.writes.push({ path: e.path, text: e.text })
     return { value: undefined }
   })
   on('fs.read', (_$, e) => {
+    note('fs.read')
     const text = w.files.get(e.path)
     if (text === undefined) throw new Error(`ENOENT: no such file or directory, open '${e.path}'`)
     return { value: text }
   })
-  on('fs.exists', (_$, e) => ({ value: isThere(w, e.path) }))
+  on('fs.exists', (_$, e) => {
+    note('fs.exists')
+    return { value: isThere(w, e.path) }
+  })
   on('fs.stat', (_$, e) => {
+    note('fs.stat')
     if (!isThere(w, e.path)) throw new Error(`ENOENT: no such file or directory, stat '${e.path}'`)
     const kind = w.files.has(e.path) ? ('file' as const) : ('dir' as const)
     return { value: { kind, size: (w.files.get(e.path) ?? '').length, mtimeMs: T0, isLink: false } } as never
   })
   on('fs.list', (_$, e) => {
+    note('fs.list')
     w.onCleanup?.()
     const names = new Map<string, 'file' | 'dir'>()
     for (const path of w.files.keys()) {
@@ -396,25 +419,41 @@ export async function session($: Engine, on: On, options: Options = {}): Promise
     if (names.size === 0 && !isThere(w, e.path)) throw new Error(`ENOENT: no such file or directory, scandir '${e.path}'`)
     return { value: [...names].map(([name, kind]) => ({ name, kind, size: 0, mtimeMs: T0, isLink: false })) } as never
   })
-  on('store.get', (_$, e) => { w.onStoreGet?.(); return { value: w.store.has(e.key) ? w.store.get(e.key) : options.storedCalibration } })
+  on('store.get', (_$, e) => {
+    note('store.get')
+    w.storeKeys.push(e.key)
+    w.onStoreGet?.()
+    return { value: w.store.has(e.key) ? w.store.get(e.key) : options.storedCalibration }
+  })
   on('store.set', (_$, e) => {
+    note('store.set')
+    w.storeKeys.push(e.key)
     const value = JSON.parse(JSON.stringify(e.value)) as unknown
     w.store.set(e.key, value)
     w.storeSets.push({ key: e.key, value })
     return { value: undefined }
   })
   on('store.delete', (_$, e) => {
+    note('store.delete')
+    w.storeKeys.push(e.key)
     w.store.delete(e.key)
     return { value: undefined }
   })
-  on('store.keys', () => ({ value: [...w.store.keys()] }))
+  on('store.keys', () => {
+    note('store.keys')
+    return { value: [...w.store.keys()] }
+  })
   // the session's state, held here in place of the kit's own, which a test's
   // end drops; a get returns a copy of what was set.
   on('state.get', async (_$, e) => {
+    note('state.get')
+    w.stateGets.push({ plugin: e.plugin, key: e.key })
     await w.onStateGet?.(e)
     return { value: w.state.get(stateAt(e)) ?? { value: undefined, version: 0 } } as never
   })
   on('state.set', async (_$, e) => {
+    note('state.set')
+    if (w.isStateBroken) return { deny: 'the state takes no write in the test' }
     if (w.stateSetMs !== undefined) await w.clock.sleep(w.stateSetMs)
     w.onStateSet?.(e)
     const held = w.state.get(stateAt(e)) ?? { value: undefined, version: 0 }
@@ -428,7 +467,7 @@ export async function session($: Engine, on: On, options: Options = {}): Promise
     w.stateSets.push({ plugin: e.plugin, key: e.key, value })
     return { value: { isSet: true, version } } as never
   })
-  await $.session.start({ cwd: '/projects/demo', surface: 'terminal', isInteractive: true })
+  await startAgain($)
   return w
 }
 
@@ -441,55 +480,24 @@ export function at(w: World, ms: number): Promise<void> {
   return w.clock.set(T0 + ms)
 }
 
-// the spawns for a helper, and the id of its nth ping (1 for the first).
-export function spawnsOf(w: World, helperId: string): Spawn[] {
-  return w.spawns.filter(one => one.parentAgentId === helperId)
-}
-export function pingOf(w: World, helperId: string, nth = 1): string {
-  const id = spawnsOf(w, helperId)[nth - 1]?.agentId
-  if (id === undefined) throw new Error(`no ping ${nth} of ${helperId} was started`)
-  return id
+// the answers of a helper's next calls, in order; the last one repeats.
+export function answer(w: World, helperId: string, ...answers: Answer[]) {
+  w.answers.set(helperId, answers)
 }
 
-// a model request of an agent's turn, as the engine raises it before it sends
-// one: the stream drained as the engine does, its result returned.
-export async function step($: Engine, agentId: string, index: number, effort: 'low' | 'medium' | 'high' = 'medium'): Promise<TurnStepResult> {
-  const stream = $.turn.step({ turnId: `turn-${agentId}`, index, model: OPUS, effort, messageCount: index + 1, agentId })
-  let item = await stream.next()
-  while (!item.done) item = await stream.next()
-  return item.value
+// settles the helper's oldest held call, and lets the plugin take the answer in.
+export async function release(w: World, helperId: string, settled: Settled = emptyReply()): Promise<void> {
+  const resolve = w.held.get(helperId)?.shift()
+  if (resolve === undefined) throw new Error(`no held call of ${helperId}`)
+  resolve(settled)
+  await w.clock.settle()
 }
 
-// a tool call in an agent's loop, as its model makes it.
-export function toolCall($: Engine, agentId: string, input: Record<string, unknown> = { tool: 'Bash', command: 'ls' }) {
-  return $.tool.call({ ...input, agentId } as Parameters<Engine['tool']['call']>[0])
-}
+export const callsOf = (w: World, helperId: string): Call[] => w.calls.filter(one => one.helperId === helperId)
 
-// an agent ends and the engine raises its report; it is listed as ended.
-export function report($: Engine, w: World, agentId: string, status: 'completed' | 'failed' | 'stopped' = 'completed'): Promise<AgentReportResult> {
-  const agent = w.agents.find(one => one.id === agentId)
-  if (agent !== undefined) {
-    agent.status = status === 'completed' ? 'completed' : status === 'failed' ? 'failed' : 'killed'
-    agent.taskStatus = agent.status === 'completed' ? 'completed' : agent.status === 'failed' ? 'failed' : 'killed'
-  }
-  const parent = agent?.parentId
-  return $.agent.report({
-    agentId,
-    ...(parent === undefined ? {} : { parentAgentId: parent }),
-    subagentType: agent?.type ?? 'general-purpose',
-    provider: { plugin: 'engine', tier: 'core' },
-    status,
-    text: 'ok',
-  })
-}
-
-// a ping's whole life after its launch, as the engine runs it: its first
-// request `delay` after now, a second one the plugin is to end, its report.
-export async function runPing($: Engine, w: World, pingId: string, delay = 2 * SECOND) {
-  await w.clock.advance(delay)
-  await step($, pingId, 0)
-  await step($, pingId, 1)
-  await report($, w, pingId)
+// a tool call in an agent's loop, as its model makes it (none: the session's own).
+export function toolCall($: Engine, agentId: string | undefined, input: Record<string, unknown> = { tool: 'Bash', command: 'ls' }) {
+  return $.tool.call({ ...input, ...(agentId === undefined ? {} : { agentId }) } as Parameters<Engine['tool']['call']>[0])
 }
 
 // the status line as the engine draws it after the plugins: what the engine
@@ -536,6 +544,20 @@ export function stateOf(w: World, key: string): { value: unknown; version: numbe
   return w.state.get(stateAt({ plugin: PLUGIN, key }))
 }
 
+// a new copy's start after a reload, as the old copy sees it: the core's state
+// written again at once, on the version read (changed by `change`, for a new
+// copy that does not resume it). returns what stands from then on. the kit never
+// runs two copies of the plugin in one test, so the old copy's test plays the
+// new one by this write.
+export function claimByNewCopy(w: World, change: (value: CoreState) => CoreState = value => value): { value: unknown; version: number } {
+  const standing = stateOf(w, 'core')
+  if (standing === undefined) throw new Error('no state was written')
+  const copy = <T>(value: T): T => JSON.parse(JSON.stringify(value)) as T
+  const claimed = { value: change(copy(standing.value as CoreState)), version: standing.version + 1 }
+  w.state.set(stateAt({ plugin: PLUGIN, key: 'core' }), claimed)
+  return copy(claimed)
+}
+
 // the log of a session id, one parsed record a line, as last written.
 export function logOf(w: World, sessionId: string): LogRecord[] {
   const text = w.files.get(`${DATA}/logs/${sessionId}.jsonl`) ?? ''
@@ -545,11 +567,17 @@ export function logOf(w: World, sessionId: string): LogRecord[] {
     .map(line => JSON.parse(line) as LogRecord)
 }
 
+// the session starts once more in the copy that runs, as the engine raises it.
+export function startAgain($: Engine) {
+  return $.session.start({ cwd: '/projects/demo', surface: 'terminal', isInteractive: true })
+}
+
 // the session ends as the engine raises it: for `clear` (a /clear) and `resume`
 // the process goes on under the new id `next`, which $.session.id() answers from
-// then on, and no session.start follows.
-export async function endSession($: Engine, w: World, reason: 'clear' | 'resume', next: string): Promise<void> {
+// then on, and no session.start follows. `other`: it ends for good.
+export async function endSession($: Engine, w: World, reason: 'clear' | 'resume' | 'other', next: string) {
   const ending = w.sessionId
-  await $.session.end({ reason, sessionId: ending, resume: { id: ending } } as Parameters<Engine['session']['end']>[0])
+  const result = await $.session.end({ reason, sessionId: ending, resume: { id: ending } } as Parameters<Engine['session']['end']>[0])
   w.sessionId = next
+  return result
 }
