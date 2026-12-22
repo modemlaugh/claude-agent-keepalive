@@ -68,6 +68,19 @@ covers subagents. Agent-team teammates are not tested yet.
 /plugin install agent-keepalive@claude-agent-keepalive
 ```
 
+To get new versions by themselves, turn on auto-update: in `/plugin`, open the
+**Marketplaces** tab and select `claude-agent-keepalive`. Claude Code leaves it
+off for marketplaces like this one, and a plugin cannot change that.
+
+To update by hand, run this in a terminal:
+
+```
+claude plugin marketplace update claude-agent-keepalive
+claude plugin update agent-keepalive@claude-agent-keepalive
+```
+
+After an update, a running session needs `/reload-plugins` or a restart.
+
 To turn it off, disable or uninstall it in `/plugin`.
 
 ## What you see
