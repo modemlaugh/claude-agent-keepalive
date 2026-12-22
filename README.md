@@ -37,13 +37,20 @@ seconds. If Claude Code still refuses when it is too late to renew the cache,
 the plugin leaves the helper alone until its next request, and the cache
 expires as it would without the plugin.
 
+## A helper waiting in the foreground
+
+When a helper waits for a tool call in the foreground, a ping does not read the
+helper's last message (its latest tool result), so that message is not kept
+warm. The rest is, until the pings have cost as much as they save. When the
+last message is large, the status line does not count the helper.
+
 ## A helper on its first request
 
-A ping cannot renew the cache of a helper that has made only one request, for
-example one whose whole task is a single long command. It reads the helper's
-system prompt and tools, and not its one message. The plugin sees that in the
-first ping, notes it in its log and leaves the helper alone until its next
-request. From then on its pings work as described above.
+The same holds for a helper that has made only one request, for example one
+whose whole task is a single long command: a ping reads the helper's system
+prompt and tools, and not its one message. When that message is so large that
+the first ping costs more than it saves, the plugin notes it in its log and
+leaves the helper alone until its next request.
 
 ## Requirements
 

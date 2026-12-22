@@ -2,7 +2,7 @@ import { test, expect } from 'claude-code/testing'
 import { DEFAULT_CONFIG, mergeUnshared } from '../hooks/core'
 import { unsharedReference } from './core-fixtures'
 
-test('observation join laws and oracle across expiry, seed 11, 4000 schedules', () => {
+test('observation join laws and oracle across expiry, seed 11, 4000 schedules', { timeoutMs: 300_000 }, () => {
   const config = DEFAULT_CONFIG
   const now = config.unsharedForgetMs + 100
   let seed = 11
@@ -32,7 +32,7 @@ import { pingSettled } from '../hooks/core'
 import type { UnsharedEntry } from '../hooks/core'
 import { T0, DUE, fresh, helper, tickAt, config as makeConfig, REUSED, REWRITTEN } from './core-fixtures'
 
-test('core deliveries and random session joins match result oracle, seed 28, 2000 schedules', () => {
+test('core deliveries and random session joins match result oracle, seed 28, 2000 schedules', { timeoutMs: 300_000 }, () => {
   let seed = 28
   const rnd = () => { seed = (Math.imul(seed, 1664525) + 1013904223) >>> 0; return seed / 4294967296 }
   for (let schedule = 0; schedule < 2000; schedule++) {

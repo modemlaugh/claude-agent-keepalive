@@ -39,7 +39,8 @@ it, in the same pull request.
   does not change its helper's `lastRequest`.
 - **Base**: the moment the helper's cache lifetime counts from. At the start
   of a generation it is the generation's `lastRequest.at`. After a ping that
-  reused the prefix, it is that ping's start.
+  renewed the prefix, or a part of it that is worth more pings, it is that
+  ping's start (A ping's outcome).
 - **Prefix**: the helper's cached context, measured from a ping's own usage
   as `cache_read_input_tokens + cache_creation_input_tokens + input_tokens`.
 - **Weighted tokens**: tokens priced in units of one uncached input token:
@@ -365,7 +366,8 @@ A ping that did not run has the outcome `failed`, with a reason: `api-error`,
 What each does, for a ping of the current generation:
 
 - `reused`: the base becomes the ping's start, and the helper is warm until
-  `base + ttlMs`. The back-off resets.
+  `base + ttlMs`, or until a later ping moves the base for a part of the
+  prefix only (below). The back-off resets.
 - `rewritten` that is a confirmed miss (Calibration): move the ping time.
   The ping wrote the prefix again, so the base becomes its start.
 - Any other `rewritten` or `partly` with `W >= 0.1 * P`: a large write with
@@ -373,10 +375,22 @@ What each does, for a ping of the current generation:
   `rewritten` one that read less than a tenth of its prefix
   (`R < 0.1 * P`) also counts toward the unshared mark of its agent type in
   its project (Calibration).
-- `partly` with `W == 0`: the ping left the cache as it was, so the next one
-  would read the same. Mark the generation `suspended`, log a `stop` line, with
-  no change to the base. A helper that has made one request is such a case: a
-  ping reads its system prompt and its tools, and not its one message.
+- `partly` with `W == 0`: the ping renewed the part that it read, and nothing
+  else. A ping of a helper that waits for a tool call in the foreground does
+  not read the helper's last message, so it is such a ping when that message
+  is more than a tenth of the prefix. The part is worth `(1.25 - p) * R`
+  weighted tokens to the helper's next request: a cache write (1.25) less a
+  cache read (`p`, the read price of the helper's model, whatever model the
+  ping's result names). Compare the generation's spend, with this ping's cost
+  in it, to that:
+  - The spend is less: the base becomes the ping's start, with no mark and no
+    `stop` line, so the next ping comes at its time. The helper is not warm,
+    also after a `reused` ping of the same generation, since its last message
+    expires.
+  - The spend is at least that much: mark the generation `suspended`, log a
+    `stop` line, with no change to the base or to the warm flag. A helper on
+    its first request ends here after one ping when its one message is much
+    larger than its system prompt and its tools.
 - `uncached`, or `partly` with a smaller write that is not 0: no change to the
   base.
 - `failed`: start or double the back-off, with no change to the base. A ping
@@ -389,9 +403,10 @@ logged, and added to nothing.
 ## The status line
 
 N is the number of eligible helpers whose current generation had a `reused`
-ping and whose `base + ttlMs` is still ahead. With N above 0, the wiring
-appends ` ♨️N` to the end of the status line, through a `ui.render` hook on
-the `StatusLine` component. With N at 0 it appends nothing.
+ping, with no later ping that moved the base for a part of the prefix only, and
+whose `base + ttlMs` is still ahead. With N above 0, the wiring appends ` ♨️N`
+to the end of the status line, through a `ui.render` hook on the `StatusLine`
+component. With N at 0 it appends nothing.
 
 The engine keeps a drawing until its props change or a plugin asks for a new
 one. So at each tick, and when a ping's call settles, the wiring compares N with
@@ -576,7 +591,7 @@ Only the first that applies is logged on that tick.
   the ping settles or reaches its deadline.
 - `warmCount` counts a helper whose row is `running` or `waiting`, whose
   agent type is not marked for the project (rule 3), whose current generation
-  had a `reused` ping, whose `base + ttlMs` is ahead, and whose row's
+  is warm (The status line), whose `base + ttlMs` is ahead, and whose row's
   `lastRequest.at` is its current generation. A row that shows a generation no
   tick has seen yet is not counted.
 - A `ping` line's pending tool is the helper's tool call in progress when
