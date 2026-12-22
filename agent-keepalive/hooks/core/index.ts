@@ -648,8 +648,13 @@ export function pingSettled(
     } else if (miss) {
       // the ping wrote the prefix again
       helper.base = requestAt
+    } else if (outcome === 'partly' && usage.cache_creation_input_tokens === 0 && helper.spent < (1.25 - readPrice(helper.model)) * usage.cache_read_input_tokens) {
+      // it renewed the part that it read, and the pings have cost less than that part is worth: go on.
+      // the rest expires, so the helper is not warm
+      helper.base = requestAt
+      helper.warm = false
     } else if (outcome !== 'uncached' && (largeWrite(usage) || usage.cache_creation_input_tokens === 0) && helper.mark === undefined) {
-      // a large write with no known cause; or no write at all, so the next ping would read the same
+      // a large write with no known cause; or no write, and the part that was read is not worth another ping
       helper.mark = 'suspended'
       onceLine(s, helper, at, 'stop', 'suspended', ping.pendingTool, stopLogs)
     }
