@@ -235,7 +235,7 @@ export function logReader(path: string, since: number): LogReader {
   const decoder = new TextDecoder()
   const requests = new Map<string, LogRequest>()
   let broken = 0
-  // the line whose newline has not come: its pieces, and its length, kept or not
+  // the line whose newline has not come: its pieces, and their length
   let pieces: Uint8Array[] = []
   let length = 0
 
