@@ -37,6 +37,14 @@ seconds. If Claude Code still refuses when it is too late to renew the cache,
 the plugin leaves the helper alone until its next request, and the cache
 expires as it would without the plugin.
 
+## A helper on its first request
+
+A ping cannot renew the cache of a helper that has made only one request, for
+example one whose whole task is a single long command. It reads the helper's
+system prompt and tools, and not its one message. The plugin sees that in the
+first ping, notes it in its log and leaves the helper alone until its next
+request. From then on its pings work as described above.
+
 ## Requirements
 
 Claude Code 2.1.339 or later. On an older version the plugin does nothing,

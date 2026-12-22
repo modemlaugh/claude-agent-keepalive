@@ -73,6 +73,8 @@ let isTicking = false
 const latestLaunch = new Map<string, Launch>()
 // the agent rows of the latest tick, for the status line.
 let lastAgents: AgentView[] = []
+// the count of warm helpers in the status line's last drawing, or in the one asked for since.
+let drawnCount = 0
 // each agent's tool calls in progress, oldest first: names and numbers only.
 const toolsInProgress = new Map<string, PendingTool[]>()
 // where the log goes; null when the engine gives no plugin data folder.
@@ -335,6 +337,7 @@ async function runTick($: EngineInterface) {
   const out = tick(core, { now, agents, config: CONFIG, project, ...(firstTick ? { firstTick: true } : {}) })
   firstTick = false
   core = out.state
+  askForDrawing($, now)
   for (const launch of out.launches) latestLaunch.set(launch.id, launch)
   // the state first: a reload from here on finds the pings in flight, and
   // closes them. no write landed, no call: another copy can hold the state.
@@ -390,6 +393,7 @@ async function sendPing($: EngineInterface, launch: Launch) {
         ? pingRefused(core, { id, at, config: CONFIG })
         : pingSettled(core, { id, result, requestAt, at, config: CONFIG })
     core = out.state
+    askForDrawing($, at)
     await commit($, out.logs)
   } catch {
     // this copy can no longer reach the engine, or the clock did not answer.
@@ -447,8 +451,24 @@ const statusDrawn: MatchedHook<'ui.render', { component: 'StatusLine' }> = async
   if (core === null) return next(e)
   const now = await $.clock.now()
   const n = warmCount(core, { now, agents: lastAgents, config: CONFIG })
+  drawnCount = n
   if (n <= 0) return next(e)
   return next({ ...e, props: { ...e.props, text: `${e.props.text ?? ''} ♨️${n}` } })
+}
+
+// the engine keeps a drawing until its props change or a plugin asks for a new
+// one: asked for when the count is not the one drawn, so that the mark comes
+// and goes with no turn.
+function askForDrawing($: EngineInterface, now: number) {
+  if (core === null) return
+  const n = warmCount(core, { now, agents: lastAgents, config: CONFIG })
+  if (n === drawnCount) return
+  drawnCount = n
+  try {
+    $.ui.invalidate('ui.render')
+  } catch {
+    // the mark waits for the next drawing.
+  }
 }
 
 // -- the state and the log --

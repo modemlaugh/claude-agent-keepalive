@@ -373,7 +373,12 @@ What each does, for a ping of the current generation:
   `rewritten` one that read less than a tenth of its prefix
   (`R < 0.1 * P`) also counts toward the unshared mark of its agent type in
   its project (Calibration).
-- `uncached`, or `partly` with a small write: no change to the base.
+- `partly` with `W == 0`: the ping left the cache as it was, so the next one
+  would read the same. Mark the generation `suspended`, log a `stop` line, with
+  no change to the base. A helper that has made one request is such a case: a
+  ping reads its system prompt and its tools, and not its one message.
+- `uncached`, or `partly` with a smaller write that is not 0: no change to the
+  base.
 - `failed`: start or double the back-off, with no change to the base. A ping
   closed by a reload (reason `reload`) starts no back-off.
 
@@ -387,6 +392,13 @@ N is the number of eligible helpers whose current generation had a `reused`
 ping and whose `base + ttlMs` is still ahead. With N above 0, the wiring
 appends ` ♨️N` to the end of the status line, through a `ui.render` hook on
 the `StatusLine` component. With N at 0 it appends nothing.
+
+The engine keeps a drawing until its props change or a plugin asks for a new
+one. So at each tick, and when a ping's call settles, the wiring compares N with
+the one in the last drawing, or in the one that it asked for since. When they
+differ, it calls `$.ui.invalidate('ui.render')`, once for that N. So in an idle
+session the mark comes with the ping's result, and goes at the first tick after
+the helper is done or its time has run out. A call that fails is ignored.
 
 ## The log
 

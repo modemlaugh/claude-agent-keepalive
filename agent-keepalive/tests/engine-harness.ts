@@ -145,6 +145,9 @@ export type World = {
   // every write the plugin makes fails.
   isWriteBroken: boolean
   toasts: string[]
+  // each new drawing the plugin asked for: the event it named, and the time.
+  redraws: { event: unknown; at: number }[]
+  isRedrawBroken: boolean
   // the plugin's store, kept between sessions, and each value set in it.
   store: Map<string, unknown>
   storeSets: { key: string; value: unknown }[]
@@ -288,6 +291,8 @@ export async function session($: Engine, on: On, options: Options = {}): Promise
     writes: [],
     isWriteBroken: options.isWriteBroken ?? false,
     toasts: [],
+    redraws: [],
+    isRedrawBroken: false,
     store: kept?.store ?? new Map(Object.entries(options.store ?? {})),
     storeSets: [],
     storeKeys: [],
@@ -379,6 +384,12 @@ export async function session($: Engine, on: On, options: Options = {}): Promise
   on('ui.toast', (_$, e) => {
     note('ui.toast')
     w.toasts.push(e.text)
+    return { value: undefined }
+  })
+  on('ui.invalidate', (_$, e) => {
+    note('ui.invalidate')
+    if (w.isRedrawBroken) throw new Error('no new drawing in the test')
+    w.redraws.push({ event: (e as { event?: unknown }).event, at: w.clock.now() })
     return { value: undefined }
   })
   on('ui.log', () => ({ value: undefined }))
