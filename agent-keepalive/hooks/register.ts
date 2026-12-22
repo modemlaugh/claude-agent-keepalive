@@ -194,7 +194,8 @@ function isCalibration(value: unknown): value is Calibration {
 
 // what a resumed state must hold: a check for each field of the type contract.
 // the core trusts its state, so one malformed entry would stop every tick. a
-// field added to the contract fails the type check until it has its check here.
+// field added to one of the types below fails the type check until it has its
+// check here.
 type Check = (value: unknown) => boolean
 type Fields<T> = { [K in keyof T]-?: Check }
 
@@ -208,8 +209,9 @@ const isObject = (value: unknown): value is Record<string, unknown> =>
   typeof value === 'object' && value !== null && !Array.isArray(value)
 const hasFields = (value: unknown, fields: Record<string, Check>): boolean =>
   isObject(value) && Object.entries(fields).every(([key, check]) => check(value[key]))
+// each entry under its own id: the core finds an entry by its key, and takes it out by its id.
 const entriesOf = (fields: Record<string, Check>): Check => value =>
-  isObject(value) && Object.values(value).every(entry => hasFields(entry, fields))
+  isObject(value) && Object.entries(value).every(([key, entry]) => hasFields(entry, fields) && (entry as { id: string }).id === key)
 
 const toolFields: Fields<PendingTool> = {
   name: isString, timeoutMs: optional(isNumber), background: optional(isBoolean),

@@ -49,6 +49,19 @@ for (const field of ['backoffUntil', 'backoffMs']) {
 }
 for (const [field, bad] of [['lastTickAt', 'x'], ['lastTickAt', Infinity], ['project', 1]] as const) cases.push({ name: `${field} ${bad}`, change: s => { s[field] = bad } })
 
+for (const container of ['helpers', 'pings']) {
+  const key = container === 'helpers' ? 'h' : 'old'
+  cases.push({ name: `${container} key differs from id`, change: s => { s[container][key].id = 'other' } })
+}
+for (const v of [1, 3]) cases.push({ name: `v ${v}`, change: s => { s.v = v } })
+cases.push({ name: 'calibration null', change: s => { s.calibration = null } })
+cases.push({ name: 'calibration.pingAfterMs missing', change: s => { delete s.calibration.pingAfterMs } })
+for (const field of ['delays', 'lateness']) {
+  for (const bad of ['x', [1, Infinity]]) {
+    cases.push({ name: `calibration.${field} ${JSON.stringify(bad)}`, change: s => { s.calibration[field] = bad } })
+  }
+}
+
 for (const { name, change } of cases) {
   test(`malformed resumed ${name} starts afresh and keeps pinging and drawing`, async ($, on) => {
     const value = valid()
@@ -87,6 +100,21 @@ for (const optional of ['none', 'all', 'undefined']) {
     expect(logOf(w, SESSION).filter(l => l.ping === 'old').map(l => l.reason)).toEqual(['reload'])
     await at(w, 270000)
     expect(callsOf(w, 'h')).toHaveLength(0)
+  })
+}
+
+for (const mark of ['cold', 'exhausted', 'suspended'] as const) {
+  test(`well-formed resumed state with ${mark} mark keeps its generation and back-off`, async ($, on) => {
+    const value = valid()
+    value.helpers.h!.mark = mark
+    const w = await session($, on, { kept: kept(value), agents: [row('h')] })
+    expect(coreState(w)).toEqual(value)
+    await at(w, 5000)
+    const state = coreState(w) as CoreState
+    expect(state.helpers.h!.mark).toBe(mark)
+    expect(state.helpers.h!.spent).toBe(12)
+    expect(state.backoffUntil).toBe(T0 + 280000)
+    expect(state.backoffMs).toBe(10000)
   })
 }
 
