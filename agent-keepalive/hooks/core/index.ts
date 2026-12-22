@@ -648,7 +648,8 @@ export function pingSettled(
     } else if (miss) {
       // the ping wrote the prefix again
       helper.base = requestAt
-    } else if (outcome !== 'uncached' && largeWrite(usage) && helper.mark === undefined) {
+    } else if (outcome !== 'uncached' && (largeWrite(usage) || usage.cache_creation_input_tokens === 0) && helper.mark === undefined) {
+      // a large write with no known cause; or no write at all, so the next ping would read the same
       helper.mark = 'suspended'
       onceLine(s, helper, at, 'stop', 'suspended', ping.pendingTool, stopLogs)
     }
