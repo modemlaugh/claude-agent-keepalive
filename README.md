@@ -52,35 +52,61 @@ prompt and tools, and not its one message. When that message is so large that
 the first ping costs more than it saves, the plugin notes it in its log and
 leaves the helper alone until its next request.
 
-## Advice on the cache lifetime
+## An audit of your cache settings
 
-`/agent-keepalive optimize` looks at your past sessions and says which prompt
-cache lifetime would have cost least, five minutes or one hour, for each kind
-of run: your main conversations, headless runs (`claude -p` and the Agent SDK)
-and helpers. `/agent-keepalive optimize 90` looks at the last 90 days (1 to
-365; 30 when you give no number).
+`/agent-keepalive optimize` finds where the prompt cache wastes tokens, and what
+would mend it. The plugin measures your past sessions, and Claude judges the
+numbers. `/agent-keepalive optimize 90` looks at the last 90 days (1 to 365; 30
+when you give no number).
 
-1. Claude tells you how many session logs there are and how large they are, and
-   what the plugin will take from them. Then it asks. No log is opened before
-   you answer.
-2. You get a table and one recommendation for each kind of run. "Change
-   nothing" is one of them.
-3. When a setting should change, Claude shows you the line and the file, and
-   edits the file only if you say yes.
+1. Claude tells you how many session logs there are and how large they are,
+   what the plugin will take from them, and what of it reaches Claude. Then it
+   asks. No log is opened before you answer.
+2. The plugin gives Claude a report of numbers: for your main conversations,
+   your headless runs (`claude -p` and the Agent SDK) and your helpers, how
+   often they waited, how often the cache was gone after a wait, and what the
+   cache would have cost with each choice. The same by model, agent type and
+   project folder. There is no advice in it.
+3. Claude looks at your settings, looks up the current prices and settings in
+   the documentation, and tells you what it would change and why. It can be this
+   plugin's pings, or five minutes or one hour for everything, for one project,
+   for one agent type or for the runs that a script starts. "Change nothing" is
+   an answer too.
+4. For each change Claude shows you the line and the file, and edits the file
+   only if you say yes.
 
 **What it reads.** From the logs on this computer: the times, the token counts,
-the models, the message ids, the project folders, how each run was started and
-whether a helper made the request. It keeps and shows no text of a message. The
-plugin sends nothing anywhere, and makes no model call for this.
+the models, the message ids, the project folders, how each run was started,
+whether a helper made the request, and the helper's agent type. It keeps and
+shows no text of a message. The plugin sends nothing anywhere, and makes no
+model call for this.
 
-**What reaches Claude.** The report, as with every tool: counts, token sums and
-percentages, the cache settings with their values and where they come from, the
-path of your settings file, and the paths of at most five project folders for
-each of the two groups of headless runs.
+**What reaches Claude.** The report, as with every tool, and a file that Claude
+can read, with one line for each run: its times, its models, its token counts and
+costs, its project folder and its agent type. So the names of all project folders
+and agent types in these logs can reach Claude. The file is `audit.jsonl` in the
+plugin's data folder; a very long history has more beside it, `audit-2.jsonl` and
+so on. They stay on your computer until the next audit writes over them, and you
+can delete them at any time.
 
 The costs are estimates in API price ratios. The report does not see runs that
 keep no log, logs that Claude Code has removed (after 30 days by default), or
 sessions on other computers and in the cloud.
+
+### The reminder
+
+Models, prices and settings change, so the plugin reminds you to run the audit:
+when this computer has had none yet, and again 30 days after the last one. It is
+a short pop-up when a session starts, at most once a day, until you run the audit
+or turn the reminder off. It costs no tokens and starts nothing by itself. There
+is one reminder for the computer, not one for each project.
+
+| You type | What happens |
+|---|---|
+| `/agent-keepalive reminder` | says whether it is on, when the last audit ran and when the next reminder is due |
+| `/agent-keepalive reminder 90` | reminds you 90 days after each audit (1 to 365), and turns the reminder on |
+| `/agent-keepalive reminder off` | turns it off, the one before your first audit too |
+| `/agent-keepalive reminder on` | turns it on again with the number of days that you had |
 
 ## Requirements
 
@@ -92,13 +118,12 @@ and says so once when a session starts.
 Version 0.3.0. Each release is a `v<version>` tag, and the `stable` branch
 moves to it. Installs follow `stable`.
 
-Last tested with Sonnet 5.6: the advice on Claude Code 2.1.355 and 2.1.356, and
-the pings on 2.1.355, with a helper that waited ten minutes in the foreground
-after a large last message. Before that, on 2.1.354 with Opus 5.6 and Sonnet
-5.6, helpers of an agent type with limited tools and a helper with every tool
-stayed warm through a wait of ten minutes, and a helper whose pings Claude Code
-refused did not. The plugin covers subagents. Agent-team teammates are not
-tested yet.
+Last tested with Sonnet 5.6: the pings on Claude Code 2.1.355, with a helper
+that waited ten minutes in the foreground after a large last message. Before
+that, on 2.1.354 with Opus 5.6 and Sonnet 5.6, helpers of an agent type with
+limited tools and a helper with every tool stayed warm through a wait of ten
+minutes, and a helper whose pings Claude Code refused did not. The plugin covers
+subagents. Agent-team teammates are not tested yet.
 
 ## Install
 
@@ -128,6 +153,8 @@ To turn it off, disable or uninstall it in `/plugin`.
   ends with ♨️ and the number of those helpers.
 - A ping is one model request, and starts no agent. The helper and its parent
   get no message and no notice from it.
+- When an audit of your cache settings is due, a pop-up says so as a session
+  starts, at most once a day ("The reminder" above).
 - Each ping, each helper the plugin stops or skips, and each change it learns
   (its ping time, an agent type it stops pinging in a project) is logged as
   one JSON line in the plugin's data folder, `logs/<session id>.jsonl`: names

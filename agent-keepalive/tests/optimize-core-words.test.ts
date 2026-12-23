@@ -3,7 +3,9 @@
 // OK"), the number of days, and the folders that the environment names.
 import { describe, expect, test } from 'claude-code/testing'
 import {
+  COMMANDS,
   COST_UNITS,
+  LIST_ROWS,
   RANGE_BYTES,
   TEXTS,
   TOOL,
@@ -19,12 +21,16 @@ describe('The fixed values', () => {
     expect([RANGE_BYTES, COST_UNITS]).toEqual([4_194_304, 40])
   })
 
+  test('a list has 20 rows, and the command has two names', () => {
+    expect([LIST_ROWS, COMMANDS]).toEqual([20, ['agent-keepalive', 'agent-keepalive:agent-keepalive']])
+  })
+
   test('the registration of the tool is the one of the design, word for word', () => {
     expect(TOOL).toEqual({
       name: 'optimize',
       isDeferred: true,
       description:
-        'Advice on the prompt cache lifetime for /agent-keepalive optimize, from the numbers in this computer\'s session logs. Use it only as that skill says. `look` counts the session logs of the last `days` days: names, sizes and dates only, it opens none. `analyze` reads the logs of the last `look` and returns the report. It is refused until the user has answered after that `look`: tell the user what will be read, ask for an OK and end your turn. `settings` says which prompt cache lifetime is in force and what decides it.',
+        'The numbers for /agent-keepalive optimize, from this computer\'s session logs. Use it only as that skill says. `look` counts the session logs of the last `days` days: names, sizes and dates only, it opens none. `analyze` reads the logs of the last `look`, writes one line of numbers for each run to a file in the plugin\'s data folder, and returns the report. It is refused until the user has answered after that `look`: tell the user what will be read and what of it reaches you, ask for an OK and end your turn. `settings` says which prompt cache lifetime is in force in this session\'s folder, and what decides it.',
       inputSchema: {
         type: 'object',
         properties: {

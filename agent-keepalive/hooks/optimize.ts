@@ -11,23 +11,26 @@ import {
   RANGE_BYTES,
   TEXTS,
   TOOL,
-  adviceOf,
   daysOf,
   inForce,
   isOptimize,
   isPersonsPrompt,
   logReader,
   lookText,
+  measureRuns,
   placesOf,
   reportText,
   runsOf,
   settingsText,
 } from './core/optimize'
 import type { CacheValues, InForce, Log, LogReader, Places, Source } from './core/optimize'
+import { auditDone } from './reminder'
 
 const DAY_MS = 24 * 60 * 60 * 1000
 const FOLDERS_AT_ONCE = 8
 const FILES_AT_ONCE = 4
+/** claude code sees a change of a settings file about a second later, and Claude asks right after a change */
+const SETTLE_MS = 2000
 /** the length of a full range in base64 */
 const FULL_RANGE = 4 * Math.ceil(RANGE_BYTES / 3)
 
@@ -100,7 +103,10 @@ type ToolInput = { agentId?: unknown; action?: unknown; days?: unknown }
 
 async function answerTo($: EngineInterface, e: ToolInput, signal: AbortSignal): Promise<string> {
   if (e.agentId !== undefined) return TEXTS.SUBAGENT
-  if (e.action === 'settings') return settingsText(await readForce($), await readPlaces($))
+  if (e.action === 'settings') {
+    await $.clock.sleep(SETTLE_MS, { signal }).catch(() => undefined)
+    return settingsText(await readForce($), await readPlaces($))
+  }
   const mine = round
   const isStopped = () => signal.aborted || mine !== round
   if (e.action === 'look') {
@@ -126,6 +132,8 @@ async function lookAt($: EngineInterface, days: number, mine: Round, isStopped: 
   if (isStopped()) return TEXTS.STOPPED
   // with no command there is no OK to ask for, so the look does not count.
   if (mine.isTyped) mine.look = { days, since, until, root, files, unlisted, answers: 0 }
+  // with no log there is nothing more to do: without the date the reminder would come each day.
+  if (mine.isTyped && files.length === 0) await auditDone($)
   const bytes = files.reduce((sum, file) => sum + file.size, 0)
   return lookText({ days, logs: files.length, bytes, unlisted, isTyped: mine.isTyped })
 }
@@ -136,20 +144,73 @@ async function analyze($: EngineInterface, look: Look, isStopped: () => boolean)
   const force = await readForce($)
   const { logs, unread } = await readLogs($, look, isStopped)
   if (isStopped()) return TEXTS.STOPPED
+  // the engine's limit on a hook's own time stands still while a call is in flight, so the counting is done behind one:
+  // the runs and the file's text behind this one, and the report's rows behind the first write.
+  const folderComing = numbersFolder($)
   const { runs, neverWrote } = runsOf(logs)
+  const measured = measureRuns(runs, places)
   const { days, since, until, files, unlisted } = look
   const rows = logs.reduce((sum, log) => sum + log.broken, 0)
-  return reportText({
+  const parts = measured.numbers({ until, days })
+  const folder = await folderComing
+  if (isStopped()) return TEXTS.STOPPED
+  const writing = folder === undefined ? undefined : writeNumbers($, folder, parts, isStopped)
+  const analysis = measured.analysis()
+  const written = await writing
+  const report = reportText({
     days,
     since,
     until,
     logs: files.length - unread,
     unread: { logs: unread, folders: unlisted, rows },
     neverWrote,
-    analysis: adviceOf(runs, places),
+    analysis,
+    files: written,
     force,
     places,
   })
+  // the last look at a stop: from here on the date and the report go together.
+  if (isStopped()) return TEXTS.STOPPED
+  await auditDone($)
+  return report
+}
+
+/** the plugin's data folder. the numbers of each run go there, beside the folder of its logs, which is cleaned by age */
+async function numbersFolder($: EngineInterface): Promise<string | undefined> {
+  const env = await $.process.hookEnv().catch(() => null)
+  return env?.CLAUDE_PLUGIN_DATA || undefined
+}
+
+/** the paths of the parts, once each is written: without one of them the report still stands, and says so */
+async function writeNumbers(
+  $: EngineInterface,
+  folder: string,
+  parts: readonly string[],
+  isStopped: () => boolean,
+): Promise<string[] | undefined> {
+  const paths = parts.map((_, i) => `${folder}/audit${i === 0 ? '' : `-${i + 1}`}.jsonl`)
+  for (const [i, path] of paths.entries()) {
+    if (isStopped()) return undefined
+    try {
+      await $.fs.write(path, parts[i]!)
+    } catch {
+      return undefined
+    }
+  }
+  await emptyParts($, folder, parts.length, isStopped)
+  return paths
+}
+
+/** empties the parts of an earlier audit that had more of them than this one: the engine has no call that removes a file */
+async function emptyParts($: EngineInterface, folder: string, last: number, isStopped: () => boolean): Promise<void> {
+  if (isStopped()) return
+  const entries = await $.fs.list(folder).catch(() => [])
+  for (const { name, kind, size } of entries) {
+    const part = /^audit-([1-9][0-9]*)\.jsonl$/.exec(name)
+    if (kind !== 'file' || size === 0 || part === null || Number(part[1]) <= last) continue
+    if (isStopped()) return
+    await $.fs.write(`${folder}/${name}`, '').catch(() => undefined)
+  }
 }
 
 // -- the files --

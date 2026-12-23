@@ -22,6 +22,7 @@ import {
   prompt,
   report,
   seen,
+  seenOf,
 } from './optimize-harness'
 
 const LOG = '/home/u/.claude/projects/p/s.jsonl'
@@ -34,10 +35,11 @@ async function start($: Engine, on: On): Promise<Optimize> {
   return o
 }
 
-/** `analyze` is refused with this text, and no log is opened */
+/** `analyze` is refused with this text, no log is opened and no file is written */
 async function refused($: Engine, o: Optimize, text: string) {
   expect(await analyze($)).toBe(text)
   expect(opened(o)).toEqual([])
+  expect(seenOf(o, 'fs.write')).toEqual([])
 }
 
 /** `analyze` gives the report, from the log */
@@ -308,7 +310,7 @@ describe('the calls that are refused for their input or their caller', () => {
 
   test('days with another action is ignored', async ($, on) => {
     await start($, on)
-    expect(await call($, { action: 'settings', days: 0 })).toContain('Main conversation: ')
+    expect(await call($, { action: 'settings', days: 0 })).toContain('Main conversation, headless runs too: ')
   })
 })
 
@@ -347,6 +349,7 @@ describe('a look', () => {
       await command($)
       expect(await look($, days)).toBe(TEXTS.BAD_DAYS)
       expect(listed(o)).toEqual([])
+      expect(seenOf(o, 'fs.write')).toEqual([])
     })
   }
 })

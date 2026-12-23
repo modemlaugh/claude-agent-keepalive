@@ -17,6 +17,8 @@ export type RowOver = {
   entrypoint?: unknown
   cwd?: unknown
   side?: unknown
+  /** `attributionAgent`, a helper's agent type: at the top of the row, left out by default */
+  agent?: unknown
   timestamp?: unknown
   /** in place of the whole `message.usage` */
   usage?: unknown
@@ -33,6 +35,7 @@ export function row(id: unknown, at: number, over: RowOver = {}): string {
     entrypoint: given('entrypoint', 'cli'),
     cwd: given('cwd', '/p/a'),
     isSidechain: given('side', false),
+    attributionAgent: over.agent,
     message: {
       id,
       model: given('model', 'claude-opus-5-6'),
@@ -71,6 +74,7 @@ export function readPieces(bytes: Uint8Array, cuts: readonly number[], path = 'p
 
 export const req = (over: Partial<RunRequest> = {}): RunRequest => ({
   id: 'x',
+  start: T,
   ttl: '5m',
   model: 'claude-opus-5-6',
   read: 0,
@@ -82,6 +86,8 @@ export const run = (over: Partial<Run> = {}): Run => ({
   path: 'p/s.jsonl',
   kind: 'main',
   ttl: '5m',
+  start: T,
+  end: T,
   folder: '/p/a',
   requests: [],
   ...over,
@@ -97,13 +103,13 @@ export const wait = (over: Partial<Wait> = {}): Wait => ({
   ...over,
 })
 
-// runs for the advice, all with read price 0.05 (two fortieths for a token)
+// runs of one shape each, all with read price 0.05 (two fortieths for a token)
 
-type Of = Partial<Pick<Run, 'kind'>>
+type Of = Partial<Pick<Run, 'kind' | 'agentType' | 'start' | 'end'>>
 
 /** one request that writes 100,000 s: 5,000,000 s at five minutes, 8,000,000 s at one hour */
 export const U = (folder: string | undefined, s = 1, over: Of = {}): Run =>
-  run({ folder, requests: [req({ write: 100_000 * s })], ...over })
+  run({ folder, requests: [req({ start: over.start ?? T, write: 100_000 * s })], ...over })
 
 /** as `U`, on the one-hour cache */
 export const H = (folder: string | undefined, s = 1, over: Of = {}): Run =>
@@ -133,8 +139,19 @@ export const K = (folder: string | undefined, over: Of = {}): Run =>
     ...over,
   })
 
+/** a kept wait of ten minutes: 5,200,000 at five minutes, 8,200,000 at one hour, for a main conversation */
+export const Z = (folder: string | undefined, over: Of = {}): Run =>
+  run({
+    folder,
+    requests: [req({ write: 100_000 }), req({ read: 100_000, wait: wait({ isLost: false }) })],
+    ...over,
+  })
+
 export const places: Places = {
   home: '/home/u',
   config: '/home/u/.claude',
   temp: ['/tmp', '/private/tmp', '/var/folders', '/private/var/folders', '/scratch/t'],
 }
+
+export const SETTINGS_PLACES =
+  'The places that the plugin looked at, the first that is set decides. For the main conversation: FORCE_PROMPT_CACHING_5M, CLAUDE_CODE_PROMPT_CACHE_TTL, promptCacheTtl in the settings, ENABLE_PROMPT_CACHING_1H. For everything else: FORCE_PROMPT_CACHING_5M, CLAUDE_CODE_SUBAGENT_PROMPT_CACHE_TTL, subagentPromptCacheTtl in the settings, an agent\'s own file (not read), ENABLE_PROMPT_CACHING_1H. "The settings" are, in this order: the managed ones, those given with --settings, the project\'s local file, the project\'s file, the user\'s file.'

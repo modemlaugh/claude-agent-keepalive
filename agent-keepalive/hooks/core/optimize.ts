@@ -7,6 +7,8 @@ import type { Ttl } from './index'
 
 /** one answer of `$.fs.read` holds no more */
 export const RANGE_BYTES = 4_194_304
+/** one call of `$.fs.write` takes no more, in bytes of UTF-8 */
+export const PART_BYTES = 4_194_304
 /** costs are whole numbers of fortieths of a weighted token: each price is then a whole number, and so each limit is exact */
 export const COST_UNITS = 40
 
@@ -16,11 +18,12 @@ export const COST_UNITS = 40
 export const TOOL: { name: string; description: string; inputSchema: Record<string, unknown>; isDeferred: boolean } = {
   name: 'optimize',
   description:
-    "Advice on the prompt cache lifetime for /agent-keepalive optimize, from the numbers in this computer's session logs. " +
-    'Use it only as that skill says. `look` counts the session logs of the last `days` days: names, sizes and dates only, ' +
-    'it opens none. `analyze` reads the logs of the last `look` and returns the report. It is refused until the user has ' +
-    'answered after that `look`: tell the user what will be read, ask for an OK and end your turn. `settings` says which ' +
-    'prompt cache lifetime is in force and what decides it.',
+    "The numbers for /agent-keepalive optimize, from this computer's session logs. Use it only as that skill says. " +
+    '`look` counts the session logs of the last `days` days: names, sizes and dates only, it opens none. `analyze` reads ' +
+    "the logs of the last `look`, writes one line of numbers for each run to a file in the plugin's data folder, and " +
+    'returns the report. It is refused until the user has answered after that `look`: tell the user what will be read ' +
+    'and what of it reaches you, ask for an OK and end your turn. `settings` says which prompt cache lifetime is in ' +
+    "force in this session's folder, and what decides it.",
   inputSchema: {
     type: 'object',
     properties: {
@@ -51,7 +54,7 @@ export const TEXTS = {
   FAILED: 'The plugin could not finish this. There is no result. A smaller number of days can help.',
 }
 
-const COMMANDS: readonly string[] = ['agent-keepalive', 'agent-keepalive:agent-keepalive']
+export const COMMANDS: readonly string[] = ['agent-keepalive', 'agent-keepalive:agent-keepalive']
 
 /** the command with the first word `optimize` */
 export function isOptimize(command: string, args: string): boolean {
@@ -123,22 +126,30 @@ const isWithin = (path: string, folder: string): boolean => path === folder || p
 
 const isTemporary = (path: string, places: Places): boolean => places.temp.some((root) => isWithin(compared(path), root))
 
-/** a path with the home folder written as `~`, and with no control character and no double quote */
+/** a name from a log with no control character and no double quote */
+const plain = (name: string): string => name.replace(/[\p{Cc}\p{Cf}\p{Cs}\p{Zl}\p{Zp}]/gu, '?').replaceAll('"', "'")
+
+/** a path cleaned, with the home folder written as `~` */
 function cleaned(path: string, { home }: Places): string {
-  const short = home !== undefined && isWithin(compared(path), compared(home)) ? `~${path.slice(home.length)}` : path
-  return short.replace(/[\p{Cc}\p{Cf}\p{Cs}\p{Zl}\p{Zp}]/gu, '?').replaceAll('"', "'")
+  return plain(home !== undefined && isWithin(compared(path), compared(home)) ? `~${path.slice(home.length)}` : path)
 }
 
-/** a path of more than 200 characters (code points) keeps its first 99 and its last 100 */
-function cut(path: string): string {
-  // a code point has at most two code units, so these hold more than 200 if the path does
-  const head = [...path.slice(0, 402)]
-  if (head.length <= 200) return path
-  return `${head.slice(0, 99).join('')}…${[...path.slice(-200)].slice(-100).join('')}`
+/** a name of more than 200 characters (code points) keeps its first 99 and its last 100 */
+function cut(name: string): string {
+  // a code point has at most two code units, so these hold more than 200 if the name does
+  const head = [...name.slice(0, 402)]
+  if (head.length <= 200) return name
+  return `${head.slice(0, 99).join('')}…${[...name.slice(-200)].slice(-100).join('')}`
 }
+
+/** a folder's path as it is shown, without the quotes */
+const pathShown = (path: string, places: Places): string => cut(cleaned(path, places))
+
+/** an agent type or a model as it is shown, without the quotes: not a path, so the home folder stays */
+const nameShown = (name: string): string => cut(plain(name))
 
 export function folderName(path: string, places: Places): string {
-  return isTemporary(path, places) ? TEMPORARY : `"${cut(cleaned(path, places))}"`
+  return isTemporary(path, places) ? TEMPORARY : `"${pathShown(path, places)}"`
 }
 
 // ---------------------------------------------------------------------------
@@ -151,6 +162,7 @@ export type LogRequest = {
   model?: string
   entrypoint?: string
   cwd?: string
+  agentType?: string
   isSidechain: boolean
   read: number
   write: number
@@ -193,7 +205,7 @@ function rowOf(bytes: () => Uint8Array, decoder: TextDecoder, since: number): Lo
   if (at < since) return null
   const split = object(usage.cache_creation)
   const writeHour = count(split?.ephemeral_1h_input_tokens)
-  return {
+  const request: LogRequest = {
     id,
     start: at,
     end: at,
@@ -207,6 +219,10 @@ function rowOf(bytes: () => Uint8Array, decoder: TextDecoder, since: number): Lo
     writeHour,
     input: count(usage.input_tokens),
   }
+  // no key at all without one. set here and not spread into the object above, which slows the reader
+  const agentType = text(row.attributionAgent)
+  if (agentType !== undefined) request.agentType = agentType
+  return request
 }
 
 /** a further row of a request: the earliest and the latest time, the largest counts, the first model */
@@ -277,8 +293,17 @@ export function logReader(path: string, since: number): LogReader {
 // the runs
 
 export type Wait = { ms: number; cached: number; before: Ttl; isLost: boolean; lost: number }
-export type RunRequest = { id: string; ttl: Ttl; model?: string; read: number; write: number; wait?: Wait }
-export type Run = { path: string; kind: 'main' | 'headless' | 'helper'; ttl: Ttl; folder?: string; requests: RunRequest[] }
+export type RunRequest = { id: string; start: number; ttl: Ttl; model?: string; read: number; write: number; wait?: Wait }
+export type Run = {
+  path: string
+  kind: 'main' | 'headless' | 'helper'
+  ttl: Ttl
+  start: number
+  end: number
+  folder?: string
+  agentType?: string
+  requests: RunRequest[]
+}
 
 /** fewer tokens than this in the cache, or as many, and a gap is no wait */
 const SMALL_CACHE = 1000
@@ -331,7 +356,8 @@ function waitBetween(first: LogRequest, second: LogRequest, before: Ttl): Wait |
 }
 
 /** the run of these requests of one log, in the order of their starts. a copied request counts for nothing, but it
- * still gives the run its folder and lifetime, and stands before the next one */
+ * still gives the run its folder, agent type and lifetime, and stands before the next one. the run's time is that of
+ * the requests that count, so that a resumed session starts where its own work starts */
 function runOf(
   path: string,
   kind: Run['kind'],
@@ -339,20 +365,25 @@ function runOf(
   owners: ReadonlyMap<string, string>,
 ): Run | 'never-wrote' | undefined {
   const isOwned = (request: LogRequest) => owners.get(request.id) === path
-  if (!requests.some(isOwned)) return undefined
+  const owned = requests.filter(isOwned)
+  if (owned.length === 0) return undefined
   const ttls = lifetimesOf(requests)
   if (ttls === undefined) return 'never-wrote'
   const folder = requests[0]?.cwd
+  const agentType = kind === 'helper' ? requests[0]?.agentType : undefined
   return {
     path,
     kind,
     ttl: ttls.last,
+    start: owned[0]!.start,
+    end: owned.reduce((end, request) => Math.max(end, request.end), 0),
     ...(folder === undefined ? {} : { folder }),
+    ...(agentType === undefined ? {} : { agentType }),
     requests: requests.flatMap((request, i) => {
       if (!isOwned(request)) return []
-      const { id, model, read, write } = request
+      const { id, start, model, read, write } = request
       const wait = i === 0 ? undefined : waitBetween(requests[i - 1]!, request, ttls.each[i - 1]!)
-      return [{ id, ttl: ttls.each[i]!, model, read, write, ...(wait ? { wait } : {}) }]
+      return [{ id, start, ttl: ttls.each[i]!, model, read, write, ...(wait ? { wait } : {}) }]
     }),
   }
 }
@@ -384,191 +415,351 @@ export type Choice = '5m' | '1h' | 'pings'
 const WRITE_5M = 1.25 * COST_UNITS
 const WRITE_1H = 2 * COST_UNITS
 const HOUR_MS = 3_600_000
+const DAY_MS = 86_400_000
 /** the most pings that a wait gets, by the read price in fortieths: ceil((1.25 - p) / p), without a division */
 const GIVE_UP: Readonly<Record<number, number>> = { 1: 49, 2: 24, 4: 12 }
 
-/** what a choice adds to a request for the wait before it */
-function waitCost(wait: Wait, read: number, choice: Choice, price: number): number {
+/** a choice, or what a helper on five minutes had as it was: this plugin's pings, which are in no log */
+type How = Choice | 'kept'
+
+/** how a run was, at its own lifetime */
+const asItWas = ({ kind, ttl }: Run): How => (ttl === '1h' ? '1h' : kind === 'helper' ? 'kept' : '5m')
+
+/** what the wait before a request moves between reading and writing: `more` is the tokens that are written again in
+ * place of a read, below 0 when a write is spared, and `pings` is the tokens that pings read */
+type Moved = { more: number; pings: number }
+
+function movedBy(run: Run, { wait, read }: RunRequest, how: How, price: number): Moved {
+  if (wait === undefined) return { more: 0, pings: 0 }
   const { ms, cached, before, isLost, lost } = wait
   // what the second request read of what was in the cache
   const reread = Math.min(read, cached)
-  if (choice === '5m') return !isLost && before === '1h' ? (WRITE_5M - price) * reread : 0
-  if (choice === '1h') {
-    if (before === '1h') return 0
-    if (isLost) return ms < HOUR_MS ? -(WRITE_1H - price) * lost : 0
+  // without pings a helper's kept cache is written again, since on five minutes it was a ping that kept it
+  if (how === '5m') return { more: !isLost && (run.kind === 'helper' || before === '1h') ? reread : 0, pings: 0 }
+  if (how === '1h') {
+    if (before === '1h') return { more: 0, pings: 0 }
+    if (isLost) return { more: ms < HOUR_MS ? -lost : 0, pings: 0 }
     // kept for an hour or longer: pings kept it, and one hour would not have
-    return ms >= HOUR_MS ? (WRITE_1H - price) * reread : 0
+    return { more: ms >= HOUR_MS ? reread : 0, pings: 0 }
   }
-  const pings = Math.floor(ms / DEFAULT_CONFIG.pingAfterStartMs)
-  const most = GIVE_UP[price]!
-  if (pings > most) return most * price * cached + (isLost ? 0 : (WRITE_5M - price) * reread)
-  const isSaved = isLost && (before !== '1h' || ms >= HOUR_MS)
-  return pings * price * cached - (isSaved ? (WRITE_5M - price) * lost : 0)
+  const due = Math.floor(ms / DEFAULT_CONFIG.pingAfterStartMs)
+  const most = GIVE_UP[price * COST_UNITS]!
+  // a lost wait may have had no pings, and a wait that began on one hour needed none
+  if (how === 'kept') return { more: 0, pings: !isLost && before === '5m' ? Math.min(due, most) * cached : 0 }
+  if (due > most) return { more: isLost ? 0 : reread, pings: most * cached }
+  return { more: isLost && (before !== '1h' || ms >= HOUR_MS) ? -lost : 0, pings: due * cached }
 }
+
+const sum = <T>(items: readonly T[], of: (item: T) => number): number => items.reduce((total, item) => total + of(item), 0)
+
+/** one request's writes and reads, with what a choice moved between them: in fortieths of a weighted token */
+const costWith = (how: How, { read, write }: RunRequest, { more, pings }: Moved, price: number): number =>
+  (how === '1h' ? WRITE_1H : WRITE_5M) * (write + more) + price * COST_UNITS * (read - more + pings)
 
 /** the cost of a run's cache, its writes and its reads, under one choice: in fortieths of a weighted token */
-export function costOf(run: Run, choice: Choice): number {
-  const write = choice === '1h' ? WRITE_1H : WRITE_5M
-  return run.requests.reduce((sum, request) => {
-    const price = readPrice(request.model) * COST_UNITS
-    const wait = request.wait ? waitCost(request.wait, request.read, choice, price) : 0
-    return sum + write * request.write + price * request.read + wait
-  }, 0)
-}
+export const costOf = (run: Run, choice: Choice): number => statsOf(run).at[choice]
 
-/** the cost at the run's own lifetime: for a helper on five minutes, with this plugin's pings */
-export function costNow(run: Run): number {
-  return costOf(run, run.ttl === '1h' ? '1h' : run.kind === 'helper' ? 'pings' : '5m')
-}
+/** the cost as it was: at the run's own lifetime, and for a helper on five minutes with the pings that kept a wait */
+export const costNow = (run: Run): number => statsOf(run).now
 
 // ---------------------------------------------------------------------------
-// the advice
+// the rows
 
-export type Advice = {
-  verdict: 'change' | 'small' | 'cheapest' | 'tie'
-  to: Ttl
-  cost: number
-  saving: number
-  exceptions: { folder: string; saving: number }[]
-}
-export type Group = {
-  name: 'main' | 'headless-5m' | 'headless-1h' | 'helpers'
+export type Kind = 'main' | 'headless-5m' | 'headless-1h' | 'helpers'
+export type Row = {
+  kind: Kind
+  name?: string
+  readPrice?: number
+  isAssumed?: boolean
   runs: { '5m': number; '1h': number }
+  days: number
   requests: number
   waits: number
   lostWaits: number
   lostTokens: number
   now: number
-  at: { '5m'?: number; '1h': number; pings?: number }
-  advice: Advice
+  at: { '5m': number; '1h': number; pings?: number }
 }
-export type Analysis = { groups: Group[]; headless?: { now: number; then: number } }
+export type List = { rows: Row[]; rest: { rows: number; cost: number; assumed?: string[] } }
+export type Analysis = { runs: number; kinds: Row[]; models: List; types: List; folders: List }
 
-const sum = <T>(items: readonly T[], of: (item: T) => number): number => items.reduce((total, item) => total + of(item), 0)
+/** a list shows no more rows than this */
+export const LIST_ROWS = 20
 
-/** 5% of the cost or more, and more than nothing */
-const isWorth = (saving: number, cost: number): boolean => saving > 0 && 20 * saving >= cost
+/** the kinds, in the order of the tables */
+const KIND_ORDER: readonly Kind[] = ['main', 'headless-5m', 'headless-1h', 'helpers']
 
-const verdictOf = (saving: number, now: number): Advice['verdict'] =>
-  saving <= 0 ? 'cheapest' : isWorth(saving, now) ? 'change' : 'small'
+/** headless runs are two kinds, since runs that are billed in different ways have different defaults */
+const kindOfRow = ({ kind, ttl }: Run): Kind => (kind === 'main' ? 'main' : kind === 'helper' ? 'helpers' : `headless-${ttl}`)
 
-/** main conversations and helpers: one lifetime for all of them, the cheaper */
-function oneLifetime(now: number, short: number, hour: number): Advice {
-  const cost = Math.min(short, hour)
-  const saving = now - cost
-  const verdict = short === hour ? 'tie' : verdictOf(saving, now)
-  return { verdict, to: hour < short ? '1h' : '5m', cost, saving, exceptions: [] }
+/** what tells a row of a list from another: a name as the log gives it, null for the temporary folders, and undefined
+ * for what the log does not name */
+type Key = string | null | undefined
+
+/** a run in a row, with the numbers of those of its requests that are the row's */
+type Part = { run: Run; stats: Stats }
+type Keyed = Part & { key: Key }
+
+const keyText = (key: Key): string => (key === null ? TEMPORARY : (key ?? 'unknown'))
+
+/** by name, with the temporary and the unknown after every name from a log */
+const byName = (a: Key, b: Key): number =>
+  Number(typeof a !== 'string') - Number(typeof b !== 'string') || byCodeUnits(keyText(a), keyText(b))
+
+/** the day of a time, in UTC */
+const dayOf = (at: number): string => new Date(at).toISOString().slice(0, 10)
+
+/** a model's read price, and whether the plugin assumed it: each price that it knows differs from the standard one */
+function priceOf(model: string | undefined): { readPrice: number; isAssumed: boolean } {
+  return { readPrice: readPrice(model), isAssumed: readPrice(model) === readPrice(undefined) }
 }
 
-const otherThan = (ttl: Ttl): Ttl => (ttl === '5m' ? '1h' : '5m')
-
-/** the lifetime in use in a group of headless runs */
-const inUseOf = (name: Group['name']): Ttl => (name === 'headless-1h' ? '1h' : '5m')
-
-/** the runs of one folder, or of all temporary folders (no path), with their cost at both lifetimes */
-type Folder = { path: string | null; '5m': number; '1h': number }
-
-/** a run with no folder is in none: nobody could act on it */
-function foldersOf(runs: readonly Run[], places: Places): Folder[] {
-  const folders = new Map<string | null, Folder>()
-  for (const run of runs) {
-    if (run.folder === undefined) continue
-    const path = isTemporary(run.folder, places) ? null : run.folder
-    // a folder on a drive can have several spellings. the smallest is shown, whatever the order of the runs
-    const key = path !== null && isOnDrive(path) ? compared(path) : path
-    const folder = folders.get(key) ?? { path, '5m': 0, '1h': 0 }
-    if (path !== null && folder.path !== null && byCodeUnits(path, folder.path) < 0) folder.path = path
-    folder['5m'] += costOf(run, '5m')
-    folder['1h'] += costOf(run, '1h')
-    folders.set(key, folder)
+/** the requests of a run by their model, the models in the order of their first requests */
+function byModel({ requests }: Run): Map<string | undefined, RunRequest[]> {
+  const models = new Map<string | undefined, RunRequest[]>()
+  for (const request of requests) {
+    const of = models.get(request.model)
+    if (of) of.push(request)
+    else models.set(request.model, [request])
   }
-  return [...folders.values()]
+  return models
 }
 
-type Exception = { path: string | null; saving: number }
+/** the numbers of some requests: a row and a line of the file are sums of these. the days are whole days since 1970 */
+type Stats = Record<'requests' | 'waits' | 'lostWaits' | 'lostTokens' | 'now', number> & {
+  days: Set<number>
+  at: Record<Choice, number>
+}
 
-/** the largest saving first, then by path, and the temporary folders last */
-const bySaving = (a: Exception, b: Exception): number =>
-  b.saving - a.saving || Number(a.path === null) - Number(b.path === null) || byCodeUnits(a.path ?? '', b.path ?? '')
+const emptyStats = (): Stats => ({
+  days: new Set(),
+  requests: 0,
+  waits: 0,
+  lostWaits: 0,
+  lostTokens: 0,
+  now: 0,
+  at: { '5m': 0, '1h': 0, pings: 0 },
+})
 
-/** headless runs: one lifetime for the group, with at most five folders on the other one */
-function withExceptions(
-  runs: readonly Run[],
-  now: number,
-  at: Record<Ttl, number>,
-  inUse: Ttl,
-  places: Places,
-): Advice {
-  const folders = foldersOf(runs, places)
-  const resultAt = (base: Ttl) => {
-    const other = otherThan(base)
-    const exceptions = folders
-      .filter((folder) => isWorth(folder[base] - folder[other], folder[base]))
-      .map((folder) => ({ path: folder.path, saving: folder[base] - folder[other] }))
-      .sort(bySaving)
-      .slice(0, 5)
-    return { base, exceptions, cost: at[base] - sum(exceptions, (exception) => exception.saving) }
-  }
-  // the cheaper result, then the one with fewer exceptions, then the one whose base is the lifetime in use
-  const first = resultAt(inUse)
-  const second = resultAt(otherThan(inUse))
-  const isSecond = (second.cost - first.cost || second.exceptions.length - first.exceptions.length) < 0
-  const best = isSecond ? second : first
-  const saving = now - best.cost
-  const verdict = verdictOf(saving, now)
-  const exceptions = verdict === 'change' ? best.exceptions : []
+function addStats(to: Stats, from: Stats): void {
+  for (const day of from.days) to.days.add(day)
+  for (const field of ['requests', 'waits', 'lostWaits', 'lostTokens', 'now'] as const) to[field] += from[field]
+  for (const choice of ['5m', '1h', 'pings'] as const) to.at[choice] += from.at[choice]
+}
+
+function rowFor(kind: Kind, parts: readonly Part[]): Row {
+  const stats = emptyStats()
+  for (const part of parts) addStats(stats, part.stats)
+  const on = (ttl: Ttl) => parts.filter(({ run }) => run.ttl === ttl).length
+  const { days, requests, waits, lostWaits, lostTokens, now, at } = stats
   return {
-    verdict,
-    to: best.base,
-    cost: best.cost,
-    saving,
-    exceptions: exceptions.map(({ path, saving }) => ({ folder: path === null ? TEMPORARY : folderName(path, places), saving })),
-  }
-}
-
-function groupOf(name: Group['name'], runs: readonly Run[], places: Places): Group {
-  const isHelpers = name === 'helpers'
-  const now = sum(runs, costNow)
-  // five minutes, which for helpers is five minutes with pings, and one hour
-  const short = sum(runs, (run) => costOf(run, isHelpers ? 'pings' : '5m'))
-  const hour = sum(runs, (run) => costOf(run, '1h'))
-  const requests = runs.flatMap((run) => run.requests)
-  const waits = requests.flatMap((request) => (request.wait ? [request.wait] : []))
-  return {
-    name,
-    runs: { '5m': runs.filter((run) => run.ttl === '5m').length, '1h': runs.filter((run) => run.ttl === '1h').length },
-    requests: requests.length,
-    waits: waits.length,
-    lostWaits: waits.filter((wait) => wait.isLost).length,
-    lostTokens: sum(waits, (wait) => wait.lost),
+    kind,
+    runs: { '5m': on('5m'), '1h': on('1h') },
+    days: days.size,
+    requests,
+    waits,
+    lostWaits,
+    lostTokens,
     now,
-    at: isHelpers ? { '1h': hour, pings: short } : { '5m': short, '1h': hour },
-    advice:
-      name === 'main' || isHelpers
-        ? oneLifetime(now, short, hour)
-        : withExceptions(runs, now, { '5m': short, '1h': hour }, inUseOf(name), places),
+    at: { '5m': at['5m'], '1h': at['1h'], ...(kind === 'helpers' ? { pings: at.pings } : {}) },
   }
 }
 
-/** the four groups, in the table's order */
-const GROUPS: readonly [Group['name'], (run: Run) => boolean][] = [
-  ['main', (run) => run.kind === 'main'],
-  ['headless-5m', (run) => run.kind === 'headless' && run.ttl === '5m'],
-  ['headless-1h', (run) => run.kind === 'headless' && run.ttl === '1h'],
-  ['helpers', (run) => run.kind === 'helper'],
-]
-
-export function adviceOf(runs: readonly Run[], places: Places): Analysis {
-  const groups = GROUPS.flatMap(([name, isMember]) => {
-    const members = runs.filter(isMember)
-    return members.length > 0 ? [groupOf(name, members, places)] : []
+/** one row for each kind and key: those that cost most, and what is left of the others. `naming` gives the fields
+ * that name a row */
+function listOf(parts: readonly Keyed[], naming: (key: Key) => Pick<Row, 'name' | 'readPrice' | 'isAssumed'>): List {
+  const all = KIND_ORDER.flatMap((kind) => {
+    const groups = new Map<Key, Keyed[]>()
+    for (const part of parts) {
+      if (kindOfRow(part.run) !== kind) continue
+      const group = groups.get(part.key)
+      if (group) group.push(part)
+      else groups.set(part.key, [part])
+    }
+    return [...groups].map(([key, group]) => ({ key, row: { ...naming(key), ...rowFor(kind, group) } }))
   })
-  const main = groups.find((group) => group.name === 'main')
-  const headless = runs.filter((run) => run.kind === 'headless')
-  if (main?.advice.verdict !== 'change' || headless.length === 0) return { groups }
-  // the setting for main conversations covers headless runs too
-  const { to } = main.advice
-  return { groups, headless: { now: sum(headless, costNow), then: sum(headless, (run) => costOf(run, to)) } }
+    .sort(
+      (a, b) =>
+        b.row.now - a.row.now || KIND_ORDER.indexOf(a.row.kind) - KIND_ORDER.indexOf(b.row.kind) || byName(a.key, b.key),
+    )
+    .map(({ row }) => row)
+  const left = all.slice(LIST_ROWS)
+  const assumed = [...new Set(left.filter((row) => row.isAssumed).map((row) => row.name!))]
+  return {
+    rows: all.slice(0, LIST_ROWS),
+    rest: { rows: left.length, cost: sum(left, (row) => row.now), ...(assumed.length > 0 ? { assumed } : {}) },
+  }
+}
+
+/** what tells each run's folder from the others. a folder on a drive can have several spellings: the smallest stands
+ * for all of them, whatever the order of the runs */
+function folderKeys(runs: readonly Run[], places: Places): (run: Run) => Key {
+  const spellings = new Map<string, string>()
+  for (const { folder } of runs) {
+    if (folder === undefined || !isOnDrive(folder)) continue
+    const smallest = spellings.get(compared(folder))
+    if (smallest === undefined || byCodeUnits(folder, smallest) < 0) spellings.set(compared(folder), folder)
+  }
+  return ({ folder }) => {
+    if (folder === undefined) return undefined
+    if (isTemporary(folder, places)) return null
+    return isOnDrive(folder) ? spellings.get(compared(folder)) : folder
+  }
+}
+
+export function analysisOf(runs: readonly Run[], places: Places): Analysis {
+  return measureRuns(runs, places).analysis()
+}
+
+function analysisFrom(runs: readonly Run[], places: Places, numbers: Map<Run, Measured>): Analysis {
+  const whole = (run: Run, key: Key): Keyed => ({ run, stats: numbers.get(run)!.stats, key })
+  const folderOf = folderKeys(runs, places)
+  /** a name from the log in quotes, so that none can look like `unknown` */
+  const named = (key: Key, shown: (name: string) => string) => (typeof key === 'string' ? `"${shown(key)}"` : keyText(key))
+  return {
+    runs: runs.length,
+    kinds: KIND_ORDER.flatMap((kind) => {
+      const members = runs.filter((run) => kindOfRow(run) === kind)
+      return members.length > 0 ? [rowFor(kind, members.map((run) => whole(run, undefined)))] : []
+    }),
+    models: listOf(
+      runs.flatMap((run) => numbers.get(run)!.models.map(({ key, stats }) => ({ run, stats, key }))),
+      // a model is never null
+      (key) => ({ name: named(key, nameShown), ...priceOf(key ?? undefined) }),
+    ),
+    types: listOf(
+      runs.filter((run) => run.kind === 'helper').map((run) => whole(run, run.agentType)),
+      (key) => ({ name: named(key, nameShown) }),
+    ),
+    folders: listOf(
+      runs.map((run) => whole(run, folderOf(run))),
+      (key) => ({ name: typeof key === 'string' ? folderName(key, places) : keyText(key) }),
+    ),
+  }
+}
+
+// ---------------------------------------------------------------------------
+// the file of numbers
+
+/** the numbers of one model of a run, in one pass over its requests, and what its line in the file has: the token sums
+ * that price it again with other prices */
+function modelNumbers(run: Run, model: string | undefined, requests: readonly RunRequest[]) {
+  const { readPrice: price, isAssumed } = priceOf(model)
+  const isHelper = run.kind === 'helper'
+  const own = asItWas(run)
+  const stats = emptyStats()
+  const tokens = { read: 0, write5m: 0, write1h: 0, more5m: 0, more1h: 0 }
+  const pinged = { morePings: 0, pinged: 0, pingedThen: 0 }
+  for (const request of requests) {
+    stats.days.add(Math.floor(request.start / DAY_MS))
+    stats.requests += 1
+    if (request.wait) {
+      stats.waits += 1
+      stats.lostWaits += Number(request.wait.isLost)
+      stats.lostTokens += request.wait.lost
+    }
+    const five = movedBy(run, request, '5m', price)
+    const hour = movedBy(run, request, '1h', price)
+    const pings = movedBy(run, request, 'pings', price)
+    const now = own === '5m' ? five : own === '1h' ? hour : movedBy(run, request, own, price)
+    stats.at['5m'] += costWith('5m', request, five, price)
+    stats.at['1h'] += costWith('1h', request, hour, price)
+    stats.at.pings += costWith('pings', request, pings, price)
+    stats.now += costWith(own, request, now, price)
+    tokens.read += request.read
+    tokens[request.ttl === '5m' ? 'write5m' : 'write1h'] += request.write
+    tokens.more5m += five.more
+    tokens.more1h += hour.more
+    pinged.morePings += pings.more
+    pinged.pinged += pings.pings
+    pinged.pingedThen += now.pings
+  }
+  const line = {
+    model: model === undefined ? null : nameShown(model),
+    readPrice: price,
+    isAssumed,
+    requests: stats.requests,
+    ...tokens,
+    ...(isHelper ? pinged : {}),
+  }
+  return { key: model, stats, line }
+}
+
+/** a run's numbers, and those of each of its models */
+type Measured = { stats: Stats; models: ReturnType<typeof modelNumbers>[] }
+
+function measured(run: Run): Measured {
+  const models = [...byModel(run)].map(([model, requests]) => modelNumbers(run, model, requests))
+  const stats = emptyStats()
+  for (const model of models) addStats(stats, model.stats)
+  return { stats, models }
+}
+
+const statsOf = (run: Run): Stats => measured(run).stats
+
+/** the report's rows and the file's parts from one count of the runs, which can hold more than a million requests. the
+ * counting is done here, once. each of the two only adds up */
+export function measureRuns(runs: readonly Run[], places: Places) {
+  const numbers = new Map(runs.map((run) => [run, measured(run)]))
+  return {
+    analysis: () => analysisFrom(runs, places, numbers),
+    numbers: (audit: Audit) => partsFrom(runs, places, audit, numbers),
+  }
+}
+
+/** one run as the file has it. no id of a message and no path of a log */
+function runLine(run: Run, folder: Key, places: Places, { stats, models }: Measured) {
+  const isHelper = run.kind === 'helper'
+  return {
+    kind: run.kind,
+    ttl: run.ttl,
+    start: new Date(run.start).toISOString(),
+    end: new Date(run.end).toISOString(),
+    days: [...stats.days].sort((a, b) => a - b).map((day) => dayOf(day * DAY_MS)),
+    folder: typeof folder === 'string' ? pathShown(folder, places) : folder === null ? TEMPORARY : null,
+    ...(isHelper ? { agentType: run.agentType === undefined ? null : nameShown(run.agentType) } : {}),
+    requests: stats.requests,
+    waits: stats.waits,
+    lostWaits: stats.lostWaits,
+    lostTokens: stats.lostTokens,
+    costs: {
+      asItWas: stats.now / COST_UNITS,
+      fiveMinutes: stats.at['5m'] / COST_UNITS,
+      oneHour: stats.at['1h'] / COST_UNITS,
+      ...(isHelper ? { withPings: stats.at.pings / COST_UNITS } : {}),
+    },
+    models: models.map((model) => model.line),
+  }
+}
+
+type Audit = { until: number; days: number }
+
+/** the file of numbers in its parts, since one write takes no more than `PART_BYTES`: in each a line of JSON for the
+ * audit, then one for each run, never cut. the audit's time tells a report whether a part is its own */
+export function numbersOf(runs: readonly Run[], places: Places, audit: Audit): string[] {
+  return measureRuns(runs, places).numbers(audit)
+}
+
+function partsFrom(runs: readonly Run[], places: Places, { until, days }: Audit, numbers: Map<Run, Measured>): string[] {
+  const folderOf = folderKeys(runs, places)
+  const encoder = new TextEncoder()
+  const first = (part: number, parts: number) =>
+    `${JSON.stringify({ audit: new Date(until).toISOString(), days, runs: runs.length, part, parts })}\n`
+  // how many parts there are is known at the end. there are never more than runs, so no first line is longer than this one
+  const room = PART_BYTES - encoder.encode(first(runs.length, runs.length)).length
+  const parts: string[][] = [[]]
+  let size = 0
+  for (const run of runs) {
+    const line = `${JSON.stringify(runLine(run, folderOf(run), places, numbers.get(run)!))}\n`
+    const bytes = encoder.encode(line).length
+    if (size + bytes > room && size > 0) {
+      parts.push([])
+      size = 0
+    }
+    parts.at(-1)!.push(line)
+    size += bytes
+  }
+  return parts.map((lines, i) => first(i + 1, parts.length) + lines.join(''))
 }
 
 // ---------------------------------------------------------------------------
@@ -627,14 +818,6 @@ export function inForce(values: CacheValues): InForce {
       ...failed('ENABLE_PROMPT_CACHING_1H', 'DISABLE_PROMPT_CACHING'),
     ],
   }
-}
-
-/** the levels that a change of the user's settings file overrides, or is */
-const BELOW: readonly Level[] = ['user', 'ENABLE_PROMPT_CACHING_1H', 'default']
-
-export function offerOf(to: Ttl, deciding: Deciding): 'offer' | 'in-force' | 'above' {
-  if (deciding.ttl === to) return 'in-force'
-  return BELOW.includes(deciding.level) ? 'offer' : 'above'
 }
 
 // ---------------------------------------------------------------------------
@@ -696,23 +879,37 @@ function inForceText({ level, ttl }: Deciding, key: string): string {
   return `${ttl}, from ${isSource(level) ? `${key} in ` : ''}${whatOf(level)}`
 }
 
-/** the user's settings file as it is written: cleaned as a folder's path, but not cut */
-const settingsFile = (places: Places): string | undefined =>
-  places.config === undefined ? undefined : `"${cleaned(`${places.config}/settings.json`, places)}"`
+/** the path of a file as it is written: cleaned as a folder's path, but not cut */
+const quotedPath = (path: string, places: Places): string => `"${cleaned(path, places)}"`
 
 const unreadLine = ({ unread }: InForce): string[] =>
   unread.length === 0 ? [] : [`Could not be read, and counted as not set: ${unread.map(whatOf).join(', ')}.`]
 
+const AGENT_FILE =
+  "An agent's own file can decide for that agent, with cacheTtl under experimental. The plugin does not read agent files."
+
+/** in every answer: Claude then has the settings' names also when it cannot reach the documentation */
+const LOOKED_AT =
+  'The places that the plugin looked at, the first that is set decides. For the main conversation: ' +
+  'FORCE_PROMPT_CACHING_5M, CLAUDE_CODE_PROMPT_CACHE_TTL, promptCacheTtl in the settings, ENABLE_PROMPT_CACHING_1H. ' +
+  'For everything else: FORCE_PROMPT_CACHING_5M, CLAUDE_CODE_SUBAGENT_PROMPT_CACHE_TTL, subagentPromptCacheTtl in the ' +
+  "settings, an agent's own file (not read), ENABLE_PROMPT_CACHING_1H. \"The settings\" are, in this order: the managed " +
+  "ones, those given with --settings, the project's local file, the project's file, the user's file."
+
 export function settingsText(force: InForce, places: Places): string {
   const line = (of: keyof typeof LIFETIMES, label: string) =>
     `${label}: ${inForceText(force[of], LIFETIMES[of].key)}.${force[of].level === 'policy' ? ` ${MANAGED}` : ''}`
-  const file = settingsFile(places)
+  // an agent's own file stands below the variables of a lifetime and the settings, and above these two
+  const canAgentFileDecide = force.others.level === 'ENABLE_PROMPT_CACHING_1H' || force.others.level === 'default'
+  const file = places.config === undefined ? undefined : quotedPath(`${places.config}/settings.json`, places)
   return [
     ...(force.isOff ? ['Prompt caching is off: the environment variable DISABLE_PROMPT_CACHING is set.'] : []),
-    line('main', 'Main conversation'),
+    line('main', 'Main conversation, headless runs too'),
     line('others', 'Everything else, helpers too'),
+    ...(canAgentFileDecide ? [AGENT_FILE] : []),
     ...(file === undefined ? [] : [`The user's settings file: ${file}.`]),
     ...unreadLine(force),
+    LOOKED_AT,
   ].join('\n')
 }
 
@@ -724,12 +921,14 @@ type Report = {
   unread: { logs: number; folders: number; rows: number }
   neverWrote: number
   analysis: Analysis
+  /** the parts of the file of numbers that were written: absent when one could not be */
+  files?: string[]
   force: InForce
   places: Places
 }
 
 const WORDS: Readonly<Record<Ttl, string>> = { '5m': '5 minutes', '1h': '1 hour' }
-const KINDS: Readonly<Record<Group['name'], string>> = {
+const KINDS: Readonly<Record<Kind, string>> = {
   main: 'Main conversations',
   'headless-5m': 'Headless runs, 5 minutes',
   'headless-1h': 'Headless runs, 1 hour',
@@ -747,135 +946,137 @@ function millions(tokens: number): string {
 /** a cost, which is counted in fortieths */
 const written = (cost: number): string => millions(cost / COST_UNITS)
 
-function tableRow({ name, runs, requests, waits, lostWaits, lostTokens, now, at }: Group): string {
+/** the cells that each table ends with */
+function numberCells({ runs, requests, waits, lostWaits, lostTokens, days, now, at }: Row): string[] {
   const { '5m': short, '1h': hour } = runs
-  const choice = (cost: number | undefined) => (cost === undefined ? '-' : written(cost))
-  const cells = [
-    KINDS[name],
+  return [
     short && hour ? `${WORDS['5m']} (${counted(short)}), ${WORDS['1h']} (${counted(hour)})` : WORDS[hour ? '1h' : '5m'],
     counted(short + hour),
     counted(requests),
     counted(waits),
     counted(lostWaits),
     millions(lostTokens),
+    counted(days),
     written(now),
-    choice(at['5m']),
-    choice(at['1h']),
-    choice(at.pings),
+    written(at['5m']),
+    written(at['1h']),
+    at.pings === undefined ? '-' : written(at.pings),
   ]
-  return `| ${cells.join(' | ')} |`
 }
 
-const table = (groups: readonly Group[]): string[] => [
-  '| Kind of runs | Lifetime in use | Runs | Requests | Waits | Lost | Written again | Cost now | At 5 minutes | At 1 hour | At 5 minutes with pings |',
-  '|---|---|---|---|---|---|---|---|---|---|---|',
-  ...groups.map(tableRow),
+const NUMBER_TITLES: readonly string[] = [
+  'Lifetime in use',
+  'Runs',
+  'Requests',
+  'Waits',
+  'Lost',
+  'Written again',
+  'Days',
+  'As it was',
+  'At 5 minutes',
+  'At 1 hour',
+  'At 5 minutes with pings',
 ]
 
-/** the first line of a group's recommendation */
-function headline({ name, now, advice }: Group): string {
-  const { verdict, to, saving, exceptions } = advice
-  const start = `- ${KINDS[name]}:`
-  if (verdict === 'tie') return `${start} change nothing. The two choices cost the same.`
-  if (verdict === 'cheapest') return `${start} change nothing. No other choice costs less.`
-  // the percent is rounded down, so that 4.97% never looks like 5%
-  const amount = `${written(saving)} (${(Math.floor((1000 * saving) / now) / 10).toFixed(1)}%)`
-  if (verdict === 'small') return `${start} change nothing. The best change would save about ${amount}, less than 5%.`
-  let choice = WORDS[to]
-  if (exceptions.length > 0) choice += `, and ${WORDS[otherThan(to)]} in the folders below`
-  else if (name === 'helpers' && to === '5m') choice += ", with this plugin's pings"
-  return `${start} ${choice}. It saves about ${amount}.`
-}
-
-/** what stands under a change for main conversations or helpers */
-function settingLines({ name, advice: { to } }: Group, { analysis, force, places }: Report): string[] {
-  const of = name === 'main' ? 'main' : 'others'
-  const { key } = LIFETIMES[of]
-  const deciding = force[of]
-  const offer = offerOf(to, deciding)
-  const file = settingsFile(places)
-  const lines = [`In force now: ${inForceText(deciding, key)}.`]
-  if (offer === 'in-force') lines.push(`No change is needed: ${to} is in force already. The window still holds older runs.`)
-  else if (offer === 'above')
-    lines.push(
-      "No change is offered: a change of the user's settings file has no effect, because something above it decides." +
-        (deciding.level === 'policy' ? ` ${MANAGED}` : ''),
-    )
-  else lines.push(`The change: "${key}": "${to}" in the user's settings file${file === undefined ? '' : `, ${file}`}.`)
-  if (name === 'helpers')
-    lines.push(
-      'This setting covers every request outside the main conversation.' +
-        (to === '1h' ? ' With 1 hour the pings stop by themselves.' : ''),
-    )
-  else if (analysis.headless)
-    lines.push(
-      "This setting covers headless runs too, where they read the user's settings: the cost of all of them would go " +
-        `from ${written(analysis.headless.now)} to ${written(analysis.headless.then)}.`,
-    )
-  return lines
-}
-
-/** what stands under a change for headless runs: the folders, and the line for what starts the runs */
-function headlessLines({ name, advice: { to, exceptions } }: Group): string[] {
-  const other = otherThan(to)
-  const line = (ttl: Ttl) => `${LIFETIMES.main.variable}=${ttl}`
-  const change =
-    exceptions.length === 0
-      ? `${line(to)} in what starts the runs.`
-      : to === inUseOf(name)
-        ? `${line(other)} in what starts the runs in these folders.`
-        : `${line(to)} in what starts the runs, and ${line(other)} for these folders.`
+/** a table of rows. `titles` head the columns that name a row, and `naming` gives their cells */
+function table(rows: readonly Row[], titles: readonly string[], naming: (row: Row) => string[]): string[] {
+  const line = (cells: readonly string[]) => `| ${cells.join(' | ')} |`
+  const head = ['Kind of runs', ...titles, ...NUMBER_TITLES]
   return [
-    ...exceptions.map(({ folder, saving }) => `${WORDS[other]} in ${folder}: saves about ${written(saving)}.`),
-    `The change: ${change} The user's settings do not reach a run with --bare, or with --setting-sources that leaves the user's out.`,
+    line(head),
+    `|${head.map(() => '---').join('|')}|`,
+    ...rows.map((row) => line([KINDS[row.kind], ...naming(row), ...numberCells(row)])),
   ]
 }
 
-function recommendations(input: Report): string[] {
-  const { analysis, force } = input
-  const unread = unreadLine(force).flatMap((line) => [line, ''])
-  if (force.isOff)
-    return [...unread, 'Prompt caching is off (the environment variable DISABLE_PROMPT_CACHING is set), so there is no advice.']
-  const entry = (group: Group): string[] => {
-    if (group.advice.verdict !== 'change') return [headline(group)]
-    const isOneSetting = group.name === 'main' || group.name === 'helpers'
-    const under = isOneSetting ? settingLines(group, input) : headlessLines(group)
-    return [headline(group), ...under.map((line) => `  ${line}`)]
-  }
-  // one line for a kind with no run; for the headless runs, one for both of their groups
-  const entries = (names: Group['name'][], kind: string): string[] => {
-    const found = analysis.groups.filter((group) => names.includes(group.name))
-    return found.length === 0 ? [`- ${kind}: no run in the window.`] : found.flatMap(entry)
-  }
+/** a bar in a name must not end its cell */
+const nameCell = ({ name }: Row): string => name!.replaceAll('|', '\\|')
+
+/** a list under its heading, with the line on what is not shown. a list with no row is left out */
+function section(
+  heading: string,
+  note: readonly string[],
+  { rows, rest }: List,
+  titles: readonly string[],
+  naming: (row: Row) => string[],
+): string[] {
+  if (rows.length === 0) return []
+  const amount = written(rest.cost)
+  const more =
+    rest.rows === 1
+      ? `1 more row, which cost less, is not shown: ${amount}.`
+      : `${counted(rest.rows)} more rows, which cost less, are not shown: ${amount} together.`
+  const { assumed = [] } = rest
+  const others = assumed.length > LIST_ROWS ? ` and ${counted(assumed.length - LIST_ROWS)} more` : ''
+  const prices =
+    assumed.length === 0 ? '' : ` The read price of these is assumed, 0.1: ${assumed.slice(0, LIST_ROWS).join(', ')}${others}.`
+  return ['', `## ${heading}`, '', ...note, ...table(rows, titles, naming), ...(rest.rows === 0 ? [] : ['', more + prices])]
+}
+
+/** the tables with the sentences on them, or what stands in their place with no run */
+function tables({ analysis: { kinds, models, types, folders }, neverWrote }: Report): string[] {
+  const never = `${things(neverWrote, 'run never wrote to the cache and is', 'runs never wrote to the cache and are')} in no row.`
+  if (kinds.length === 0) return [`There is no run in the window that wrote to the cache. ${never}`]
+  const modelNote = [
+    'For every model a 5-minute write is 1.25 and a 1-hour write 2. A read price is "assumed" when the plugin does not ' +
+      'know the model. A run with two models is in the row of each.',
+    '',
+  ]
   return [
-    ...unread,
-    ...entries(['main'], KINDS.main),
-    ...entries(['headless-5m', 'headless-1h'], 'Headless runs'),
-    ...entries(['helpers'], KINDS.helpers),
+    ...table(kinds, [], () => []),
+    '',
+    `A wait is 5 minutes or more between two requests of one run. It is lost when the cache was gone after it. ${never}`,
+    '',
+    'Days are the different calendar days (UTC) on which there were requests. "As it was" is each run at its own lifetime. ' +
+      '"At 5 minutes" is without pings, for helpers too. "With pings" is an estimate of this plugin\'s pings, one for each ' +
+      `${DEFAULT_CONFIG.pingAfterStartMs / 1000} seconds of a wait. A helper's wait on 5 minutes that was not lost was kept ` +
+      'by pings, and "As it was" counts them.',
+    ...section('By model', modelNote, models, ['Model', 'Read price'], (row) => [
+      nameCell(row),
+      `${row.readPrice}${row.isAssumed ? ', assumed' : ''}`,
+    ]),
+    ...section('By agent type', [], types, ['Agent type'], (row) => [nameCell(row)]),
+    ...section('By project folder', [], folders, ['Folder'], (row) => [nameCell(row)]),
+  ]
+}
+
+/** what the report says of the file of numbers. its audit's time tells Claude whether a file is this report's */
+function fileLines({ files, until, analysis, places }: Report): string[] {
+  if (files === undefined) return ['It could not be written. If one is there, it is of an earlier audit: do not use it.']
+  const names = files.map((file) => quotedPath(file, places))
+  const time = new Date(until).toISOString()
+  const count = things(analysis.runs, 'run', 'runs')
+  return [
+    names.length === 1
+      ? `${names[0]} has the audit in its first line, ${time}, and then one line of JSON for each run, ${count}. If the ` +
+        'first line has another time, the file is of another audit: do not use it. The next audit writes over it.'
+      : `${names.slice(0, -1).join(', ')} and ${names.at(-1)} have the audit in the first line of each, ${time}, and then ` +
+        `one line of JSON for each run, ${count} in all. If the first line of one has another time, it is of another ` +
+        'audit: do not use it. The next audit writes over them.',
+    '',
+    'Its costs are in weighted tokens. To price a choice with other ratios, add up over the `models` of a run: write ' +
+      'price * (write5m + write1h + more) + read price * (read - more + pings). At 5 minutes: more5m, no pings. At 1 ' +
+      'hour: more1h, no pings. With pings: morePings, and pinged. A helper on 5 minutes as it was: 0, and pingedThen.',
   ]
 }
 
 export function reportText(input: Report): string {
-  const { days, since, until, logs, unread, neverWrote, analysis } = input
-  const date = (at: number) => new Date(at).toISOString().slice(0, 10)
-  const never = `${things(neverWrote, 'run never wrote to the cache and is', 'runs never wrote to the cache and are')} in no row.`
+  const { days, since, until, logs, unread, force, places } = input
   return [
     `# Prompt cache lifetime: the last ${things(days, 'day', 'days')}`,
     '',
-    `From ${date(since)} to ${date(until)} (UTC), ${things(logs, 'session log', 'session logs')}. ` +
+    `From ${dayOf(since)} to ${dayOf(until)} (UTC), ${things(logs, 'session log', 'session logs')}. ` +
       'The costs are those of the cache alone, its writes and its reads, in weighted tokens (1 is one uncached input token).',
     '',
-    ...(analysis.groups.length === 0
-      ? [`There is no run in the window that wrote to the cache. ${never}`]
-      : [
-          ...table(analysis.groups),
-          '',
-          `A wait is 5 minutes or more between two requests of one run. It is lost when the cache was gone after it. ${never}`,
-        ]),
+    ...tables(input),
     '',
-    '## Recommendations',
+    "## In force now, in this session's folder",
     '',
-    ...recommendations(input),
+    settingsText(force, places),
+    '',
+    '## The file of numbers',
+    '',
+    ...fileLines(input),
     '',
     '## What this report cannot see',
     '',

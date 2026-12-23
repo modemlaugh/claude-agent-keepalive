@@ -85,6 +85,26 @@ describe('A request is made of the rows of one id', () => {
   })
 })
 
+describe('A request\'s agent type', () => {
+  test('a request has the agent type of its row', () => {
+    const [a] = read('p/s.jsonl', row('A', 0, { w: 9, agent: 'code-reviewer' })).requests
+    expect(a!.agentType).toBe('code-reviewer')
+  })
+
+  test('the first row of a request alone gives its agent type', () => {
+    const [a, b] = read('p/s.jsonl', row('A', 0), row('A', 1, { agent: 'x' }), row('B', 2, { agent: 'x' }), row('B', 3, { agent: 'y' }))
+      .requests
+    expect('agentType' in a!).toBe(false)
+    expect(b!.agentType).toBe('x')
+  })
+
+  test('an agent type that is empty or no text counts as missing', () => {
+    const odd = ['', 7, { text: 'x' }, ['x'], null]
+    const log = read('p/s.jsonl', ...odd.map((agent, i) => row(`A${i}`, i, { agent })))
+    expect(log.requests.map((request) => 'agentType' in request)).toEqual(odd.map(() => false))
+  })
+})
+
 describe('Rows that are left out, and broken rows', () => {
   test('a row at the window\'s start counts, one 1 ms older does not', () => {
     const log = read('p/s.jsonl', row('A', 0), row('B', -0.001))
