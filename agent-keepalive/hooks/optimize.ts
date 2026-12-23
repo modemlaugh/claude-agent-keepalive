@@ -29,6 +29,8 @@ import { auditDone } from './reminder'
 const DAY_MS = 24 * 60 * 60 * 1000
 const FOLDERS_AT_ONCE = 8
 const FILES_AT_ONCE = 4
+/** claude code sees a change of a settings file about a second later, and Claude asks right after a change */
+const SETTLE_MS = 2000
 /** the length of a full range in base64 */
 const FULL_RANGE = 4 * Math.ceil(RANGE_BYTES / 3)
 
@@ -101,7 +103,10 @@ type ToolInput = { agentId?: unknown; action?: unknown; days?: unknown }
 
 async function answerTo($: EngineInterface, e: ToolInput, signal: AbortSignal): Promise<string> {
   if (e.agentId !== undefined) return TEXTS.SUBAGENT
-  if (e.action === 'settings') return settingsText(await readForce($), await readPlaces($))
+  if (e.action === 'settings') {
+    await $.clock.sleep(SETTLE_MS, { signal }).catch(() => undefined)
+    return settingsText(await readForce($), await readPlaces($))
+  }
   const mine = round
   const isStopped = () => signal.aborted || mine !== round
   if (e.action === 'look') {

@@ -153,4 +153,5 @@ export const places: Places = {
   temp: ['/tmp', '/private/tmp', '/var/folders', '/private/var/folders', '/scratch/t'],
 }
 
-export const SETTINGS_PLACES = "The places that the plugin looked at, the first that is set decides. For the main conversation: FORCE_PROMPT_CACHING_5M, CLAUDE_CODE_PROMPT_CACHE_TTL, promptCacheTtl in a settings file, ENABLE_PROMPT_CACHING_1H. For everything else: FORCE_PROMPT_CACHING_5M, CLAUDE_CODE_SUBAGENT_PROMPT_CACHE_TTL, subagentPromptCacheTtl in a settings file, an agent's own file (not read), ENABLE_PROMPT_CACHING_1H."
+export const SETTINGS_PLACES =
+  'The places that the plugin looked at, the first that is set decides. For the main conversation: FORCE_PROMPT_CACHING_5M, CLAUDE_CODE_PROMPT_CACHE_TTL, promptCacheTtl in the settings, ENABLE_PROMPT_CACHING_1H. For everything else: FORCE_PROMPT_CACHING_5M, CLAUDE_CODE_SUBAGENT_PROMPT_CACHE_TTL, subagentPromptCacheTtl in the settings, an agent\'s own file (not read), ENABLE_PROMPT_CACHING_1H. "The settings" are, in this order: the managed ones, those given with --settings, the project\'s local file, the project\'s file, the user\'s file.'

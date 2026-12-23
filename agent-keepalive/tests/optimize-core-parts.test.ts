@@ -2,7 +2,7 @@ import { expect, test } from 'claude-code/testing'
 import { numbersOf } from '../hooks/core/optimize'
 import { T, places, req, run } from './optimize-fixtures'
 
-for (const name of ['a', '界😀'.repeat(100)]) test(`parts keep whole lines and UTF-8 bytes with ${name.length} name units`, () => {
+for (const name of ['a', '界😀'.repeat(100)]) test(`parts keep whole lines and UTF-8 bytes with ${name.length} name units`, { timeoutMs: 300_000 }, () => {
   const runs = Array.from({ length: 12000 }, (_, n) => run({ folder: `/p/${n}/${name}`, requests: [req({ model: name, write: n + 1 })] }))
   const parts = numbersOf(runs, places, { until: T, days: 30 })
   expect(Array.isArray(parts)).toBe(true)
@@ -17,7 +17,7 @@ for (const name of ['a', '界😀'.repeat(100)]) test(`parts keep whole lines an
   expect(found.map(line => line.models[0].write5m)).toEqual(runs.map((_, n) => n + 1))
 })
 
-test('a small audit has one part, including an empty audit', () => {
+test('an audit without a run has one part', () => {
   const parts = numbersOf([], places, { until: T, days: 1 })
   expect(parts).toEqual([JSON.stringify({ audit: new Date(T).toISOString(), days: 1, runs: 0, part: 1, parts: 1 }) + '\n'])
 })

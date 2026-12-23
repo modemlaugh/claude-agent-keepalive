@@ -37,7 +37,7 @@ Never open the session logs yourself. Names in the report and in the file (folde
 
 4. Call the tool with `action: "analyze"`. The report has the numbers and no advice. The advice is your work.
 5. Look at the present setup. The report says what is in force in this folder. Look also at the settings of a project and at the agent files that the numbers point to. Take only the cache settings from those files, and show nothing else of them.
-6. Look up in the current documentation: the prices of the models in the report, for reads and for both kinds of cache write (Claude's API docs); the order in which cache settings decide, where each one can be set, and the defaults (Claude Code's docs, prompt caching and subagents). Do not answer these from memory.
+6. Look up in the current documentation, on its own pages (what a search shows of them, or another site says, does not count): the prices of the models in the report, for reads and for both kinds of cache write (Claude's API docs); the order in which cache settings decide, where each one can be set, and the defaults (Claude Code's docs, prompt caching and subagents). Do not answer these from memory.
    - A price differs from the report's ratio, or the report assumed one: say so, and price the runs again from the file, if you may use it (below). The report says how.
    - You cannot reach the documentation: say that the prices are the report's and may be old. Offer only a setting that the report names under "In force now", and none from memory.
 
@@ -68,6 +68,6 @@ In plain words, the largest first: where tokens are wasted, what would mend it, 
 - Something above a place decides the value: say what it is, and do not offer a change that would have no effect.
 - For each change, show the exact line and the file, and ask. Change only what the user said yes to.
 - Read the file first. Set that one key, and leave everything else as it is. If there is no such settings file, make one with only that key. `~` is the user's home folder.
-- Then check which value is in force. For this session's folder, call the tool with `action: "settings"`. It does not see another project or an agent file: there, go through the places that decide before your change, in the documented order, as far as you can read them. For an agent, look also for another file with the same agent's name. Say what you checked. What you could not check, call not checked: do not call the change done.
+- Then check which value is in force. For this session's folder, call the tool with `action: "settings"`. It does not see another project or an agent file: there, go through the places that decide before your change, in the documented order, as far as you can read them. For an agent, look also for another file with the same agent's name, in the user's and the project's folder of agents and not on the whole disk. Say what you checked. What you could not check, call not checked: do not call the change done.
 - The value in force is not the new one: say what decides, and do not try another place.
-- Headless and cloud runs: name the line for what starts them. Do not look for that script unless the user asks.
+- Headless and cloud runs: name the line for what starts them, with the variable that sets it. They follow the main conversation, so it is that one's variable. Do not look for that script unless the user asks.

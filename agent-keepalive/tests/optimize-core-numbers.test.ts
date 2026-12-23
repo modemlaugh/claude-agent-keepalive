@@ -2,7 +2,7 @@
 import { describe, expect, test } from 'claude-code/testing'
 import { analysisOf, measureRuns, numbersOf, runsOf } from '../hooks/core/optimize'
 import type { Log, Run } from '../hooks/core/optimize'
-import { K, U, places, read, req, row, run } from './optimize-fixtures'
+import { K, T, U, places, read, req, row, run } from './optimize-fixtures'
 
 const AUDIT = { until: Date.parse('2026-12-22T12:00:00.000Z'), days: 30 }
 
@@ -113,6 +113,12 @@ describe('The file of numbers', () => {
     expect(lines(text).length).toBe(1)
     expect(text).not.toContain('SHOWN')
   })
+})
+
+test('a line has each day of its run once, the first one first, over all of its models', () => {
+  const at = (day: number, model?: string) => req({ start: T + day * 86_400_000, write: 1, ...(model ? { model } : {}) })
+  const [line] = linesOf(run({ requests: [at(4), at(0), at(2, 'other'), at(0.5), at(4.5, 'other')] }))
+  expect(line.days).toEqual(['2026-12-01', '2026-12-03', '2026-12-05'])
 })
 
 test('every exported name is cleaned and cut by code points, with no extra fields', () => {

@@ -76,6 +76,8 @@ export type Optimize = {
   holdReminder?: (event: string) => Promise<void> | undefined
   /** while set, a read of the reminder's value is answered without its version */
   isUnversioned?: boolean
+  /** what a wait of the plugin on the clock waits for: it ends at once when nothing is set */
+  holdSleep?: () => Promise<void>
   /** what the engine's answer with the hooks' environment waits for */
   holdEnv?: () => Promise<void>
   /** what each write of a file waits for */
@@ -83,6 +85,8 @@ export type Optimize = {
   /** while set, what each read or listing waits for */
   holdRead?: (input: Input) => Promise<void> | undefined
   holdList?: (input: Input) => Promise<void> | undefined
+  /** while set, what the engine answers to each listing */
+  listing?: unknown
   holdPrompt?: () => Promise<void>
   /** what `stopper` waits for: true, and it stops the call */
   stop: Promise<boolean>
@@ -127,6 +131,10 @@ export async function optimize($: Engine, on: On, options: Options = {}): Promis
   on('*', async (_$, e, next) => {
     if (next.event === 'process.hookEnv') await o.holdEnv?.()
     o.heard.push({ event: next.event, plugin: next.origin.plugin, input: { ...(e as Input) } })
+    if (next.event === 'clock.sleep') {
+      await o.holdSleep?.()
+      return (o.fails('clock.sleep', e as Input) ? refused : { value: undefined }) as never
+    }
     if ((e as Input).key === 'reminder') {
       await o.holdReminder?.(next.event)
       if (next.event === 'store.set') o.onReminderWrite?.()
@@ -137,6 +145,7 @@ export async function optimize($: Engine, on: On, options: Options = {}): Promis
   })
   on('fs.list', async (_$, e) => {
     await o.holdList?.(e as unknown as Input)
+    if (o.listing !== undefined) return { value: o.listing } as never
     const entries = o.fails('fs.list', e as unknown as Input) ? null : entriesOf(o, e.path)
     return (entries === null ? refused : { value: entries }) as never
   })

@@ -972,7 +972,8 @@ and not the order in which settings decide, because they go stale. It must hold:
   first line is the report's. Otherwise to say that the runs could not be looked at
   one by one, and to give only the advice that the report alone carries;
 - to look up the prices of the models, the order in which the settings decide,
-  their places and the defaults in the current documentation. When a price
+  their places and the defaults in the current documentation, on its own pages: what
+  a search shows of them, or another site says, does not count. When a price
   differs from the report's ratio, or the report assumed one, to say so and
   price the runs again from the file. When the documentation cannot be reached,
   to say that the prices are those of the report and may be old, and to offer
@@ -1019,12 +1020,13 @@ and not the order in which settings decide, because they go stale. It must hold:
 - after the change, to check which value is in force. For this session's folder:
   call `settings`. For another project, or an agent's file, `settings` cannot tell:
   go through the places that decide before it, in the documented order, as far as
-  they can be read (for an agent, also another file with the same agent's name),
-  and say what was checked. What could not be checked is called not checked, and
+  they can be read (for an agent, also another file with the same agent's name, in
+  the folders where agent files can stand, and not on the whole disk), and say what
+  was checked. What could not be checked is called not checked, and
   the change is not called done until then. When the value in force is not the new
   one, to say what decides, and not to try another place;
-- for headless and cloud runs: to name the line for what starts them, and not to
-  look for the launcher unless the user asks.
+- for headless and cloud runs: to name the line for what starts them, with the
+  variable in it, and not to look for the launcher unless the user asks.
 
 ### The tool
 
@@ -1524,10 +1526,15 @@ Each level in words (`<where>`):
     Everything else, helpers too: the default, which depends on how the use is billed; the lifetime in use in the report's table shows what it was.
     An agent's own file can decide for that agent, with cacheTtl under experimental. The plugin does not read agent files.
     The user's settings file: "~/.claude/settings.json".
-    The places that the plugin looked at, the first that is set decides. For the main conversation: FORCE_PROMPT_CACHING_5M, CLAUDE_CODE_PROMPT_CACHE_TTL, promptCacheTtl in a settings file, ENABLE_PROMPT_CACHING_1H. For everything else: FORCE_PROMPT_CACHING_5M, CLAUDE_CODE_SUBAGENT_PROMPT_CACHE_TTL, subagentPromptCacheTtl in a settings file, an agent's own file (not read), ENABLE_PROMPT_CACHING_1H.
+    The places that the plugin looked at, the first that is set decides. For the main conversation: FORCE_PROMPT_CACHING_5M, CLAUDE_CODE_PROMPT_CACHE_TTL, promptCacheTtl in the settings, ENABLE_PROMPT_CACHING_1H. For everything else: FORCE_PROMPT_CACHING_5M, CLAUDE_CODE_SUBAGENT_PROMPT_CACHE_TTL, subagentPromptCacheTtl in the settings, an agent's own file (not read), ENABLE_PROMPT_CACHING_1H. "The settings" are, in this order: the managed ones, those given with --settings, the project's local file, the project's file, the user's file.
 
 - The last line is there in every answer, also when nothing is set: so Claude knows
-  the names of the settings also when it cannot reach the documentation.
+  the names of the settings also when it cannot reach the documentation, and that
+  the plugin did look at the managed settings and at the variables.
+- **The wait.** Claude Code sees a change of a settings file about a second after it
+  (measured on 2.1.339 and on 2.1.357), and Claude calls `settings` right after a
+  change. So the action `settings` waits 2 seconds before it reads, and reads also
+  when the wait fails. `analyze` does not wait.
 - With caching off, one more line stands before the others: the first one below.
 - A lifetime that `policy` decides has the second sentence after its own.
 - When level 9 or 10 decides for everything else, the third line stands right
@@ -1601,7 +1608,7 @@ One whole report, with made-up numbers:
     Everything else, helpers too: the default, which depends on how the use is billed; the lifetime in use in the report's table shows what it was.
     An agent's own file can decide for that agent, with cacheTtl under experimental. The plugin does not read agent files.
     The user's settings file: "~/.claude/settings.json".
-    The places that the plugin looked at, the first that is set decides. For the main conversation: FORCE_PROMPT_CACHING_5M, CLAUDE_CODE_PROMPT_CACHE_TTL, promptCacheTtl in a settings file, ENABLE_PROMPT_CACHING_1H. For everything else: FORCE_PROMPT_CACHING_5M, CLAUDE_CODE_SUBAGENT_PROMPT_CACHE_TTL, subagentPromptCacheTtl in a settings file, an agent's own file (not read), ENABLE_PROMPT_CACHING_1H.
+    The places that the plugin looked at, the first that is set decides. For the main conversation: FORCE_PROMPT_CACHING_5M, CLAUDE_CODE_PROMPT_CACHE_TTL, promptCacheTtl in the settings, ENABLE_PROMPT_CACHING_1H. For everything else: FORCE_PROMPT_CACHING_5M, CLAUDE_CODE_SUBAGENT_PROMPT_CACHE_TTL, subagentPromptCacheTtl in the settings, an agent's own file (not read), ENABLE_PROMPT_CACHING_1H. "The settings" are, in this order: the managed ones, those given with --settings, the project's local file, the project's file, the user's file.
 
     ## The file of numbers
 

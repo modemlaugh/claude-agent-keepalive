@@ -3,7 +3,7 @@
 import { describe, expect, test } from 'claude-code/testing'
 import { SETTINGS_PLACES } from './optimize-fixtures'
 import type { Engine } from 'claude-code/testing'
-import { ERROR_WORDS, call, log, lossy, optimize, report, seen, seenOf, twoShort } from './optimize-harness'
+import { ERROR_WORDS, call, gate, log, lossy, optimize, report, seen, seenOf, twoShort } from './optimize-harness'
 
 const settings = async ($: Engine) => {
   const lines = (await call($, { action: 'settings' })).split('\n')
@@ -23,7 +23,7 @@ describe('settings', () => {
       'The user\'s settings file: "~/.claude/settings.json".',
     ])
     const events = new Set(seen(o).slice(before).map((one) => one.event))
-    expect([...events].sort()).toEqual(['env.get', 'settings.read'])
+    expect([...events].sort()).toEqual(['clock.sleep', 'env.get', 'settings.read'])
   })
 
   test('reads each of the five sources once, and each variable', async ($, on) => {
@@ -87,6 +87,31 @@ describe('settings', () => {
     expect((await settings($))[0]).toContain('Main conversation, headless runs too: 1h, ')
     o.settings.user = { promptCacheTtl: '5m' }
     expect((await settings($))[0]).toContain('Main conversation, headless runs too: 5m, ')
+  })
+
+  test('waits before it reads, so that it sees a file that was changed right before', async ($, on) => {
+    const o = await optimize($, on)
+    const held = gate()
+    o.holdSleep = held.wait
+    const before = seen(o).length
+    const pending = settings($)
+    await held.reached
+    expect(seen(o).slice(before).map((one) => [one.event, one.input.ms])).toEqual([['clock.sleep', 2000]])
+    // the engine has read the changed file by now
+    o.settings.user = { promptCacheTtl: '1h' }
+    held.open()
+    expect((await pending)[0]).toBe("Main conversation, headless runs too: 1h, from promptCacheTtl in the user's settings file.")
+  })
+
+  test('answers also when the wait fails, and an audit does not wait', async ($, on) => {
+    const o = await optimize($, on)
+    o.fails = (event) => event === 'clock.sleep'
+    expect((await settings($))[0]).toContain('Main conversation, headless runs too: the default')
+    o.fails = () => false
+    twoShort(o)
+    const before = seen(o).length
+    await report($)
+    expect(seen(o).slice(before).filter((one) => one.event === 'clock.sleep')).toEqual([])
   })
 
   test("names the user's settings file in the configuration folder", async ($, on) => {

@@ -3,6 +3,7 @@
 // failure names the place.
 import { describe, expect, test } from 'claude-code/testing'
 import type { Engine } from 'claude-code/testing'
+import { toolFailed } from '../hooks/optimize'
 import { T, row } from './optimize-fixtures'
 import {
   ERROR_WORDS,
@@ -181,6 +182,7 @@ test('from the command on, the plugin makes no call but these', async ($, on) =>
   const events = new Set(calls.map((one) => one.event))
   expect([...events].sort()).toEqual([
     'clock.now',
+    'clock.sleep',
     'env.get',
     'fs.list',
     'fs.read',
@@ -209,6 +211,23 @@ describe("an engine call that fails: the answer is the design's, without the err
     expect(couldNotRead(text)).toBe('- What could not be read: 2 logs, 0 folders, 0 rows.')
     nothingMarked(o, [text])
     expect(endings(o)).toEqual(['agent-keepalive: returned', 'agent-keepalive: returned'])
+  })
+
+  test('an answer that the plugin does not expect: what that throws is caught by the hook alone', WATCHED, async ($, on) => {
+    const o = await optimize($, on)
+    markedLog(o)
+    await command($)
+    // an entry without a name
+    o.listing = [{ kind: 'file' }]
+    expect(await look($)).toBe(TEXTS.FAILED)
+    expect(endings(o)).toEqual(['agent-keepalive: returned'])
+  })
+
+  test('the answer for a call that overran its time says nothing of the error', () => {
+    // as the engine calls a `.catch` handler: the reason is in `next.error`
+    const answer = toolFailed as (...args: unknown[]) => unknown
+    const error = { kind: 'timeout', message: ERROR_WORDS }
+    expect(answer({}, {}, { error, called: false })).toEqual({ result: TEXTS.FAILED })
   })
 
   test('a listing', WATCHED, async ($, on) => {
