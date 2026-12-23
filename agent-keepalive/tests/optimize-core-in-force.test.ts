@@ -1,9 +1,8 @@
 // docs/design.md, "What is in force": which level decides each of the two
-// lifetimes, and whether a change of the user's settings file would have an
-// effect.
+// lifetimes.
 import { describe, expect, test } from 'claude-code/testing'
-import { inForce, offerOf } from '../hooks/core/optimize'
-import type { CacheValues, CacheVariable, Level, Source } from '../hooks/core/optimize'
+import { inForce } from '../hooks/core/optimize'
+import type { CacheValues, CacheVariable, Source } from '../hooks/core/optimize'
 
 const SOURCES: Source[] = ['policy', 'flag', 'local', 'project', 'user']
 
@@ -142,38 +141,5 @@ describe('A read that failed', () => {
       others: { level: 'default' },
       unread: [...all.slice().reverse().slice(0, 3), ...SOURCES, 'ENABLE_PROMPT_CACHING_1H', 'DISABLE_PROMPT_CACHING'],
     })
-  })
-})
-
-describe('Whether a change is offered', () => {
-  const above: Level[] = [
-    'FORCE_PROMPT_CACHING_5M',
-    'CLAUDE_CODE_PROMPT_CACHE_TTL',
-    'CLAUDE_CODE_SUBAGENT_PROMPT_CACHE_TTL',
-    'policy',
-    'flag',
-    'local',
-    'project',
-  ]
-
-  test('not when the advised value is in force already', () => {
-    for (const level of [...above, 'user', 'ENABLE_PROMPT_CACHING_1H'] as Level[]) {
-      expect(offerOf('1h', { level, ttl: '1h' }), level).toBe('in-force')
-      expect(offerOf('5m', { level, ttl: '5m' }), level).toBe('in-force')
-    }
-  })
-
-  test('not when something above the user\'s file decides', () => {
-    for (const level of above) {
-      expect(offerOf('1h', { level, ttl: '5m' }), level).toBe('above')
-      expect(offerOf('5m', { level, ttl: '1h' }), level).toBe('above')
-    }
-  })
-
-  test('yes when the user\'s file, ENABLE_PROMPT_CACHING_1H or the default decides', () => {
-    expect(offerOf('1h', { level: 'user', ttl: '5m' })).toBe('offer')
-    expect(offerOf('5m', { level: 'ENABLE_PROMPT_CACHING_1H', ttl: '1h' })).toBe('offer')
-    expect(offerOf('1h', { level: 'default' })).toBe('offer')
-    expect(offerOf('5m', { level: 'default' })).toBe('offer')
   })
 })

@@ -36,11 +36,12 @@ function each(
   ms: number | [number, number, number],
   before: Wait['before'],
   expected: [number, number, number],
+  over: Partial<Run> = choice === 'pings' ? { kind: 'helper' } : {},
 ) {
   MODELS.forEach((model, i) => {
     const gap = typeof ms === 'number' ? ms : ms[i]!
     test(`${name}, with ${model}`, () => {
-      expect(costOf(twoRequests(model, second, gap, before, choice === 'pings' ? { kind: 'helper' } : {}), choice)).toBe(expected[i]!)
+      expect(costOf(twoRequests(model, second, gap, before, over), choice)).toBe(expected[i]!)
     })
   })
 }
@@ -50,6 +51,15 @@ describe('The cost at five minutes', () => {
   each('adds nothing for a kept wait on five minutes', '5m', KEPT, 600_000, '5m', [5_590_000, 5_680_000, 5_860_000])
   each('adds nothing for a lost wait', '5m', LOST, 600_000, '1h', [9_510_000, 9_520_000, 9_540_000])
   each('adds no more than was in the cache', '5m', MORE, 600_000, '1h', [10_050_000, 10_100_000, 10_200_000])
+})
+
+describe('The cost of a helper at five minutes without pings', () => {
+  const of = (name: string, second: Second, before: Wait['before'], expected: [number, number, number]) =>
+    each(name, '5m', second, 600_000, before, expected, { kind: 'helper' })
+  of('writes a kept cache again', KEPT, '5m', [10_000_000, 10_000_000, 10_000_000])
+  of('writes it again also after a one-hour request', KEPT, '1h', [10_000_000, 10_000_000, 10_000_000])
+  of('adds nothing for a lost wait', LOST, '5m', [9_510_000, 9_520_000, 9_540_000])
+  of('writes no more again than was in the cache', MORE, '5m', [10_050_000, 10_100_000, 10_200_000])
 })
 
 describe('The cost at one hour', () => {
@@ -104,8 +114,17 @@ describe('The read price and the cost now', () => {
     expect(costNow(headless)).toBe(9_520_000)
   })
 
-  test('the cost now of a helper on five minutes is that with pings', () => {
-    const helper = (ttl: Run['ttl']) => twoRequests('claude-opus-5-6', LOST, 600_000, '5m', { kind: 'helper', ttl })
-    expect([costNow(helper('5m')), costNow(helper('1h'))]).toEqual([5_600_000, 8_200_000])
+  const opusHelper = (second: Second, ms: number, before: Wait['before'], ttl: Run['ttl'] = '5m') =>
+    costNow(twoRequests('claude-opus-5-6', second, ms, before, { kind: 'helper', ttl }))
+
+  test('a helper on five minutes as it was has the pings of a kept wait', () => {
+    // 2 pings for ten minutes, none after a one-hour request, and the give-up point's 24 of the 25 that a wait has room for
+    expect([opusHelper(KEPT, 600_000, '5m'), opusHelper(KEPT, 600_000, '1h'), opusHelper(KEPT, 6_750_000, '5m')]).toEqual([
+      6_080_000, 5_680_000, 10_480_000,
+    ])
+  })
+
+  test('a helper on five minutes as it was has no pings for a lost wait', () => {
+    expect([opusHelper(LOST, 600_000, '5m'), opusHelper(LOST, 600_000, '5m', '1h')]).toEqual([9_520_000, 8_200_000])
   })
 })

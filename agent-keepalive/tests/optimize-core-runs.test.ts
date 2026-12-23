@@ -3,7 +3,7 @@
 import { describe, expect, test } from 'claude-code/testing'
 import { runsOf } from '../hooks/core/optimize'
 import type { Log, Run } from '../hooks/core/optimize'
-import { read, row } from './optimize-fixtures'
+import { T, read, row } from './optimize-fixtures'
 
 const ids = (run: Run) => run.requests.map((r) => r.id)
 const ttls = (run: Run) => run.requests.map((r) => r.ttl)
@@ -21,6 +21,8 @@ describe('The kinds of runs', () => {
       path: 'p/s.jsonl',
       kind: 'main',
       ttl: '5m',
+      start: T,
+      end: T,
       folder: '/p/a',
       requests: [{ id: 'A', ttl: '5m', model: 'claude-opus-5-6', read: 0, write: 9 }],
     })
@@ -93,6 +95,32 @@ describe('The kinds of runs', () => {
   })
 })
 
+describe('The agent type and the time of a run', () => {
+  const helper = (...lines: string[]) => runs(read('p/s/subagents/x.jsonl', ...lines))[0]!
+
+  test('a helper\'s run has the agent type of its first request', () => {
+    expect(helper(row('B', 5, { w: 9, agent: 'b' }), row('A', 1, { w: 9, agent: 'a' })).agentType).toBe('a')
+  })
+
+  test('a helper\'s run whose first request names no type has none, also when a later one does', () => {
+    const run = helper(row('A', 0, { w: 9 }), row('B', 1, { w: 9, agent: 'b' }))
+    expect([run.kind, run.agentType]).toEqual(['helper', undefined])
+  })
+
+  test('a main conversation and a headless run have no agent type, whatever their rows say', () => {
+    const all = ['cli', 'sdk-cli'].map((entrypoint) => one(row('A', 0, { w: 9, entrypoint, agent: 'x' })))
+    expect(all.map((run) => [run.kind, run.agentType])).toEqual([
+      ['main', undefined],
+      ['headless', undefined],
+    ])
+  })
+
+  test('a run starts at its first request and ends at the latest end', () => {
+    const run = one(row('A', 10, { w: 9 }), row('B', 20, { w: 9 }), row('A', 90, { w: 9 }))
+    expect([run.start, run.end]).toEqual([T + 10_000, T + 90_000])
+  })
+})
+
 describe('A request in several logs counts once', () => {
   const l1 = () => read('a/x.jsonl', row('A', 0, { w: 2000 }), row('B', 400, { r: 2000, w: 10 }))
   const l2 = () => read('b/y.jsonl', row('A', 0, { w: 2000 }), row('B', 400, { r: 2000, w: 10 }), row('C', 800, { r: 2010 }))
@@ -136,6 +164,12 @@ describe('A request in several logs counts once', () => {
     const all = runsOf([owner, read('c/z.jsonl', row('A', 0, { w: 2000 })), read('d/z.jsonl', row('R', 500, { r: 9 }))])
     expect(all.runs.map((r) => r.path)).toEqual(['a/x.jsonl'])
     expect(all.neverWrote).toBe(0)
+  })
+
+  test('a resumed session starts with the first request that it owns', () => {
+    const [first, second] = runs(l1(), l2())
+    expect([first!.path, first!.start]).toEqual(['a/x.jsonl', T])
+    expect([second!.path, second!.start]).toEqual(['b/y.jsonl', T + 800_000])
   })
 
   test('a copy that is older than the window does not own it', () => {

@@ -17,6 +17,8 @@ export type RowOver = {
   entrypoint?: unknown
   cwd?: unknown
   side?: unknown
+  /** `attributionAgent`, a helper's agent type: at the top of the row, left out by default */
+  agent?: unknown
   timestamp?: unknown
   /** in place of the whole `message.usage` */
   usage?: unknown
@@ -33,6 +35,7 @@ export function row(id: unknown, at: number, over: RowOver = {}): string {
     entrypoint: given('entrypoint', 'cli'),
     cwd: given('cwd', '/p/a'),
     isSidechain: given('side', false),
+    attributionAgent: over.agent,
     message: {
       id,
       model: given('model', 'claude-opus-5-6'),
@@ -82,6 +85,8 @@ export const run = (over: Partial<Run> = {}): Run => ({
   path: 'p/s.jsonl',
   kind: 'main',
   ttl: '5m',
+  start: T,
+  end: T,
   folder: '/p/a',
   requests: [],
   ...over,
@@ -97,9 +102,9 @@ export const wait = (over: Partial<Wait> = {}): Wait => ({
   ...over,
 })
 
-// runs for the advice, all with read price 0.05 (two fortieths for a token)
+// runs of one shape each, all with read price 0.05 (two fortieths for a token)
 
-type Of = Partial<Pick<Run, 'kind'>>
+type Of = Partial<Pick<Run, 'kind' | 'agentType' | 'start' | 'end'>>
 
 /** one request that writes 100,000 s: 5,000,000 s at five minutes, 8,000,000 s at one hour */
 export const U = (folder: string | undefined, s = 1, over: Of = {}): Run =>
@@ -130,6 +135,14 @@ export const K = (folder: string | undefined, over: Of = {}): Run =>
       req({ ttl: '1h', write: 100_000 }),
       req({ ttl: '1h', read: 100_000, wait: wait({ before: '1h' }) }),
     ],
+    ...over,
+  })
+
+/** a kept wait of ten minutes: 5,200,000 at five minutes, 8,200,000 at one hour, for a main conversation */
+export const Z = (folder: string | undefined, over: Of = {}): Run =>
+  run({
+    folder,
+    requests: [req({ write: 100_000 }), req({ read: 100_000, wait: wait({ isLost: false }) })],
     ...over,
   })
 
