@@ -907,7 +907,8 @@ reminder").
   every folder and every agent type of the window. Claude can read it, so all of
   them can reach Claude. The question in step 2 says so. It holds no message id,
   no session id and no log's path.
-- The file stays on the computer until the next audit writes over it. Nothing
+- The file stays on the computer until the next audit writes over it, all its parts
+  ("The file of numbers"). Nothing
   else in the plugin removes it. The user can delete it at any time.
 - A name from a log (a folder, an agent type, a model) is cleaned: no control
   characters, at most 200 characters, in quotes ("The names"). In a path the home
@@ -975,10 +976,13 @@ and not the order in which settings decide, because they go stale. It must hold:
   differs from the report's ratio, or the report assumed one, to say so and
   price the runs again from the file. When the documentation cannot be reached,
   to say that the prices are those of the report and may be old, and to offer
-  only a place for a setting that Claude is sure of;
+  only a place that the answer of `settings` names;
 - to look at every level that can set a lifetime: managed settings, environment
   variables, the user's and the project's settings, agent files, and what starts
   headless and cloud runs;
+- that the pings have no setting of their own: they run for helpers on five minutes
+  where the plugin is loaded, one hour for helpers ends them, and so does turning
+  the plugin off;
 - the options: this plugin's pings, on or off, for helpers; five minutes or one
   hour, for everything, for one project or for one agent type; a variable where a
   run is started; no change;
@@ -990,7 +994,8 @@ and not the order in which settings decide, because they go stale. It must hold:
   sum can hide that some of them get worse;
 - to test an advice on later runs before giving it: cut the window in two halves by
   its dates, the same for every group, form the advice on the older half, and price
-  it on the newer half. A group with no runs in the newer half gets no change;
+  it on the newer half. A run that reaches over the cut belongs to the newer half.
+  A group with no runs in the newer half gets no change;
 - to name a folder or an agent type for a change only when it keeps coming back, by
   its number of days, and still runs at the end of the window. To advise no change
   for a saving that is small beside the cost of all runs together;
@@ -1137,7 +1142,7 @@ starts over. It holds the last `look` that answered with the numbers.
   no file, and neither does `look`.
 
 **An abort.** `next.signal.aborted` and the round are looked at before each
-listing, before each read, after each read, before the file of numbers is
+listing, before each read, after each read, before each part of the file of numbers is
 written, and before the report is given. The call then answers `STOPPED`. A read
 under way runs to its end, and its bytes are dropped. A call that is stopped
 while the logs are read leaves the file of an earlier audit as it was. One that
@@ -1151,7 +1156,9 @@ stopped meanwhile. So a call that answers `STOPPED` never leaves a date.
 
 **The engine's limit on a hook's own time** stands still while an engine call of
 the hook is in flight. So the wiring asks for the next range, or for the next
-file's first one, before it works on the bytes in hand. It reads at most four
+file's first one, before it works on the bytes in hand. The counting at the end is
+done in the same way: the runs and the text of the file while the data folder's name is
+asked for, and the rows of the report while the file is written. It reads at most four
 files at once, and lists at most eight folders at once.
 
 ### Which files
@@ -1301,8 +1308,10 @@ file: a sentence under the first table gives the number of such runs.
 **The time of a run.** It starts at the start of the first request that its log
 owns, and ends at the latest end of those that it owns. So a session that was resumed starts
 where its own work starts, and not with the rows that it copied. **A day** is the
-calendar day of a run's start in UTC, since the plugin does not know the user's
-time zone. The report says so. A run counts for one day, however long it is.
+calendar day of a request's start in UTC, since the plugin does not know the
+user's time zone. The report says so. A run was used on the days of the requests
+that its log owns: a session that goes on for weeks has each day on which it
+worked, and not those between.
 
 **A wait** belongs to its second request. It is the gap between the end of one
 request and the start of the next in one run, when all of these hold:
@@ -1399,21 +1408,28 @@ kind is set in another place.
 
 - **The kinds**: one row for each kind that has runs, in the order above.
 - **By model**: one row for each kind and model. A row has the requests of that
-  model, with the waits before them, and their costs. A run with requests of two
-  models is counted, with its day, in the row of each. So the runs of these rows
+  model, with the waits before them, their days and their costs. A run with
+  requests of two models is counted in the row of each. So the runs of these rows
   can add up to more than the kind has; every other sum but the days is the
   kind's.
 - **By agent type**: one row for each agent type. Helpers only.
 - **By project folder**: one row for each kind and folder. All temporary folders
   are one, and so are all runs whose folder is unknown.
 
-"Days" is the number of different days on which the row's runs started.
+"Days" is the number of different days of the row's own requests: on how many days
+the folder, the agent type or the model was used.
 
 The rows of a list come in the order of their cost as it was, the largest first,
 then in the order of the kinds, then by name (code units), `temporary folders`
 and `unknown` last. **A list has at most 20 rows.** With more, the 20 that cost
-most are shown, and one line gives the number and the cost of the rest. The
-table of the kinds and the file of numbers have every run.
+most are shown, and one line gives the number and the cost of the rest. In the
+list of models that line also names the models of the rest whose price the plugin
+assumed. The table of the kinds and the file of numbers have every run.
+
+**Once for each request.** The engine gives a hook a limited time of its own for the
+counting, and a year of logs can hold more than a million requests. So the numbers
+of a run are worked out once, for each of its models, and every row of every list,
+and every line of the file, is a sum of those.
 
 ### The names
 
@@ -1503,17 +1519,20 @@ Each level in words (`<where>`):
 
 `settings` answers:
 
-    Main conversation: 1h, from promptCacheTtl in the user's settings file.
+    Main conversation, headless runs too: 1h, from promptCacheTtl in the user's settings file.
     Everything else, helpers too: the default, which depends on how the use is billed; the lifetime in use in the report's table shows what it was.
     An agent's own file can decide for that agent, with cacheTtl under experimental. The plugin does not read agent files.
     The user's settings file: "~/.claude/settings.json".
+    The places that the plugin looked at, the first that is set decides. For the main conversation: FORCE_PROMPT_CACHING_5M, CLAUDE_CODE_PROMPT_CACHE_TTL, promptCacheTtl in a settings file, ENABLE_PROMPT_CACHING_1H. For everything else: FORCE_PROMPT_CACHING_5M, CLAUDE_CODE_SUBAGENT_PROMPT_CACHE_TTL, subagentPromptCacheTtl in a settings file, an agent's own file (not read), ENABLE_PROMPT_CACHING_1H.
 
+- The last line is there in every answer, also when nothing is set: so Claude knows
+  the names of the settings also when it cannot reach the documentation.
 - With caching off, one more line stands before the others: the first one below.
 - A lifetime that `policy` decides has the second sentence after its own.
 - When level 9 or 10 decides for everything else, the third line stands right
   after that lifetime's line. With any other level it is not there, since an
   agent's file then decides nothing.
-- With reads that failed, the last line is the fourth one. It names them in the
+- With reads that failed, the fourth one stands before the last line. It names them in the
   order of the levels, `DISABLE_PROMPT_CACHING` last. `<what>` is `<where>`
   without `<key> in `.
 
@@ -1541,7 +1560,7 @@ One whole report, with made-up numbers:
 
     A wait is 5 minutes or more between two requests of one run. It is lost when the cache was gone after it. 7 runs never wrote to the cache and are in no row.
 
-    Days are the different calendar days (UTC) on which the runs started. "As it was" is each run at its own lifetime. "At 5 minutes" is without pings, for helpers too. "With pings" is an estimate of this plugin's pings, one for each 270 seconds of a wait. A helper's wait on 5 minutes that was not lost was kept by pings, and "As it was" counts them.
+    Days are the different calendar days (UTC) on which there were requests. "As it was" is each run at its own lifetime. "At 5 minutes" is without pings, for helpers too. "With pings" is an estimate of this plugin's pings, one for each 270 seconds of a wait. A helper's wait on 5 minutes that was not lost was kept by pings, and "As it was" counts them.
 
     ## By model
 
@@ -1549,11 +1568,11 @@ One whole report, with made-up numbers:
 
     | Kind of runs | Model | Read price | Lifetime in use | Runs | Requests | Waits | Lost | Written again | Days | As it was | At 5 minutes | At 1 hour | At 5 minutes with pings |
     |---|---|---|---|---|---|---|---|---|---|---|---|---|---|
-    | Main conversations | "claude-opus-5-6" | 0.05 | 5 minutes (34), 1 hour (4) | 38 | 4,900 | 296 | 92 | 46.9M | 24 | 338.0M | 348.2M | 236.0M | - |
+    | Main conversations | "claude-opus-5-6" | 0.05 | 5 minutes (34), 1 hour (4) | 38 | 4,900 | 296 | 92 | 46.9M | 24 | 338.0M | 348.6M | 236.0M | - |
     | Helpers | "claude-opus-5-6" | 0.05 | 5 minutes | 150 | 4,500 | 120 | 7 | <0.1M | 21 | 70.4M | 82.1M | 76.8M | 70.4M |
     | Headless runs, 5 minutes | "claude-sonnet-5-6" | 0.05 | 5 minutes | 64 | 1,920 | 18 | 15 | 1.4M | 29 | 32.0M | 32.0M | 38.4M | - |
     | Helpers | "claude-sonnet-5-6" | 0.05 | 5 minutes | 60 | 1,800 | 20 | 2 | <0.1M | 9 | 17.6M | 19.0M | 19.4M | 17.6M |
-    | Main conversations | "claude-fable-5-2" | 0.025 | 5 minutes | 5 | 310 | 14 | 4 | 1.3M | 4 | 13.4M | 13.8M | 10.0M | - |
+    | Main conversations | "claude-fable-5-2" | 0.025 | 5 minutes | 5 | 310 | 14 | 4 | 1.3M | 4 | 13.4M | 13.4M | 10.0M | - |
     | Headless runs, 1 hour | "claude-example-9" | 0.1, assumed | 1 hour | 20 | 240 | 2 | 0 | 0 | 10 | 5.0M | 3.4M | 5.0M | - |
 
     ## By agent type
@@ -1568,19 +1587,20 @@ One whole report, with made-up numbers:
 
     | Kind of runs | Folder | Lifetime in use | Runs | Requests | Waits | Lost | Written again | Days | As it was | At 5 minutes | At 1 hour | At 5 minutes with pings |
     |---|---|---|---|---|---|---|---|---|---|---|---|---|
-    | Main conversations | "~/work/app" | 5 minutes (32), 1 hour (4) | 36 | 5,000 | 300 | 93 | 47.0M | 23 | 340.0M | 350.1M | 236.5M | - |
+    | Main conversations | "~/work/app" | 5 minutes (32), 1 hour (4) | 36 | 5,000 | 300 | 93 | 47.0M | 23 | 340.0M | 350.6M | 236.5M | - |
     | Helpers | "~/work/app" | 5 minutes | 210 | 6,300 | 140 | 9 | <0.1M | 22 | 88.0M | 101.1M | 96.2M | 88.0M |
     | Headless runs, 5 minutes | "~/work/nightly" | 5 minutes | 30 | 900 | 15 | 14 | 1.3M | 28 | 17.5M | 17.5M | 16.9M | - |
     | Headless runs, 5 minutes | temporary folders | 5 minutes | 34 | 1,020 | 3 | 1 | 0.1M | 2 | 14.5M | 14.5M | 21.5M | - |
-    | Main conversations | "~/notes" | 5 minutes | 4 | 210 | 10 | 3 | 1.2M | 3 | 11.4M | 11.9M | 9.5M | - |
+    | Main conversations | "~/notes" | 5 minutes | 4 | 210 | 10 | 3 | 1.2M | 3 | 11.4M | 11.4M | 9.5M | - |
     | Headless runs, 1 hour | "~/work/nightly" | 1 hour | 20 | 240 | 2 | 0 | 0 | 10 | 5.0M | 3.4M | 5.0M | - |
 
     ## In force now, in this session's folder
 
-    Main conversation: 1h, from promptCacheTtl in the user's settings file.
+    Main conversation, headless runs too: 1h, from promptCacheTtl in the user's settings file.
     Everything else, helpers too: the default, which depends on how the use is billed; the lifetime in use in the report's table shows what it was.
     An agent's own file can decide for that agent, with cacheTtl under experimental. The plugin does not read agent files.
     The user's settings file: "~/.claude/settings.json".
+    The places that the plugin looked at, the first that is set decides. For the main conversation: FORCE_PROMPT_CACHING_5M, CLAUDE_CODE_PROMPT_CACHE_TTL, promptCacheTtl in a settings file, ENABLE_PROMPT_CACHING_1H. For everything else: FORCE_PROMPT_CACHING_5M, CLAUDE_CODE_SUBAGENT_PROMPT_CACHE_TTL, subagentPromptCacheTtl in a settings file, an agent's own file (not read), ENABLE_PROMPT_CACHING_1H.
 
     ## The file of numbers
 
@@ -1619,6 +1639,12 @@ amount is the cost as it was:
     7 more rows, which cost less, are not shown: 3.2M together.
     1 more row, which cost less, is not shown: 0.4M.
 
+Under the list of models, when a model of the rest has an assumed price, one more
+sentence follows on the same line. It names each such model once, the costliest
+first. After 20 names it ends with how many more there are (` and 2 more`):
+
+    7 more rows, which cost less, are not shown: 3.2M together. The read price of these is assumed, 0.1: "claude-example-8", unknown.
+
 **What changes in a report:**
 
 - With no helper in the window, "By agent type" is left out, its heading too.
@@ -1629,11 +1655,14 @@ amount is the cost as it was:
   with 0.
 - "In force now" has the lines of the `settings` answer, all of them and
   unchanged. So with caching off the report still has its numbers.
+- With more than one part, the first sentences on the file name all of them, as in the
+  third line below, for three parts. The paragraph on other ratios stays.
 - When the file could not be written, the second line below is all that stands
   under "The file of numbers".
 
       There is no run in the window that wrote to the cache.
       It could not be written. If one is there, it is of an earlier audit: do not use it.
+      "~/d/audit.jsonl", "~/d/audit-2.jsonl" and "~/d/audit-3.jsonl" have the audit in the first line of each, 2026-12-22T12:00:00.000Z, and then one line of JSON for each run, 20,000 runs in all. If the first line of one has another time, it is of another audit: do not use it. The next audit writes over them.
 
 ### The file of numbers
 
@@ -1646,26 +1675,34 @@ as that of the user's settings file: with `~`, cleaned, not cut, in quotes.
 text takes the place of the old one, also with no run (then it has its first line
 alone).
 
-**How.** One call of `$.fs.write` with the whole text: the engine has no call
-that adds to a file, and its declaration names no limit for a write. A line has
-some 500 bytes, so ten thousand runs make about 5 MB. Claude reads such a file
-with a script, and not whole.
+**How.** One call of `$.fs.write` takes at most 4 MiB (4,194,304 bytes of UTF-8), and
+the engine has no call that adds to a file. So the text is cut into **parts** of at
+most that many bytes, between two lines and never inside one: `audit.jsonl`, then
+`audit-2.jsonl`, `audit-3.jsonl` and so on. Most audits have one part: a line has some
+500 bytes, so it holds about eight thousand runs. The parts are written one after the
+other. Claude reads them with a script, and not whole.
+
+**Parts of an earlier audit** that this one does not have would stay for ever. So after
+the last part the plugin lists its data folder, and writes an empty text over each
+`audit-<number>.jsonl` with a number above its own last one that is not empty yet. A
+failure there is passed over.
 
 **When it cannot be written.** With no data folder, or when the engine call
 fails, the report comes all the same, and says so. A write that failed can leave
-a part of a file or an older one, so the report says not to use what is there.
+a part of a file or an older one, so the report says not to use what is there. One part
+that cannot be written is enough for this: the report then names none.
 The plugin does not try again. An audit without the file counts as an audit.
 
 **Two audits at once**, in two sessions: the last one that writes has the file. A
-stopped audit can leave its file too. So the first line of the file has the time of
+stopped audit can leave its file too. So the first line of each part has the time of
 its audit, the `until` of its `look`, and the report names the same time. Claude
 uses a file only when the two are equal.
 
 **The format.** One JSON object on each line, and each line ends with a newline. The
-first line is the audit: its time, the number of days, and the number of runs, which
-is the number of lines that follow:
+first line, in each part, is the audit: its time, the number of days, the number of
+runs in all parts together, which part this is, and how many there are:
 
-    {"audit":"2026-12-22T12:00:00.000Z","days":30,"runs":2}
+    {"audit":"2026-12-22T12:00:00.000Z","days":30,"runs":2,"part":1,"parts":1}
 
 Then one line for each run, in the order of the runs (by the paths of their logs, a
 log's helper run last). Runs that never wrote are not in it. The fields of a run
@@ -1676,6 +1713,7 @@ come in this order:
 | `kind` | `main`, `headless` or `helper` |
 | `ttl` | the run's lifetime, `5m` or `1h` |
 | `start`, `end` | the time of the run, as `2026-12-01T09:00:00.000Z` |
+| `days` | the days of the run's requests, the first one first, as `2026-12-01` |
 | `folder` | the project folder as the report names it, `temporary folders` for a temporary one, `null` when unknown |
 | `agentType` | helpers only: the agent type, `null` when unknown |
 | `requests`, `waits`, `lostWaits`, `lostTokens` | counts |
@@ -1698,8 +1736,8 @@ A field that a kind does not have is left out. Two runs, each on one line in the
 file, of a main conversation that lost its cache once, and of a helper whose
 cache was kept once and then lost:
 
-    {"kind":"main","ttl":"5m","start":"2026-12-01T00:00:00.000Z","end":"2026-12-01T00:10:00.000Z","folder":"/p/a","requests":2,"waits":1,"lostWaits":1,"lostTokens":100000,"costs":{"asItWas":250000,"fiveMinutes":250000,"oneHour":205000},"models":[{"model":"claude-opus-5-6","readPrice":0.05,"isAssumed":false,"requests":2,"read":0,"write5m":200000,"write1h":0,"more5m":0,"more1h":-100000}]}
-    {"kind":"helper","ttl":"5m","start":"2026-12-01T00:00:00.000Z","end":"2026-12-01T00:20:00.000Z","folder":"/p/a","agentType":"code-reviewer","requests":3,"waits":2,"lostWaits":1,"lostTokens":100000,"costs":{"asItWas":265000,"fiveMinutes":375000,"oneHour":210000,"withPings":155000},"models":[{"model":"claude-opus-5-6","readPrice":0.05,"isAssumed":false,"requests":3,"read":100000,"write5m":200000,"write1h":0,"more5m":100000,"more1h":-100000,"morePings":-100000,"pinged":400000,"pingedThen":200000}]}
+    {"kind":"main","ttl":"5m","start":"2026-12-01T00:00:00.000Z","end":"2026-12-01T00:10:00.000Z","days":["2026-12-01"],"folder":"/p/a","requests":2,"waits":1,"lostWaits":1,"lostTokens":100000,"costs":{"asItWas":250000,"fiveMinutes":250000,"oneHour":205000},"models":[{"model":"claude-opus-5-6","readPrice":0.05,"isAssumed":false,"requests":2,"read":0,"write5m":200000,"write1h":0,"more5m":0,"more1h":-100000}]}
+    {"kind":"helper","ttl":"5m","start":"2026-12-01T00:00:00.000Z","end":"2026-12-01T00:20:00.000Z","days":["2026-12-01"],"folder":"/p/a","agentType":"code-reviewer","requests":3,"waits":2,"lostWaits":1,"lostTokens":100000,"costs":{"asItWas":265000,"fiveMinutes":375000,"oneHour":210000,"withPings":155000},"models":[{"model":"claude-opus-5-6","readPrice":0.05,"isAssumed":false,"requests":3,"read":100000,"write5m":200000,"write1h":0,"more5m":100000,"more1h":-100000,"morePings":-100000,"pinged":400000,"pingedThen":200000}]}
 
 ### The interface
 
@@ -1707,7 +1745,7 @@ cache was kept once and then lost:
 and leave their input unchanged. The one thing with a state of its own is a log's
 reader. `Ttl` is that of `index.ts`.
 
-- `RANGE_BYTES = 4194304`, `COST_UNITS = 40`, `LIST_ROWS = 20`,
+- `RANGE_BYTES = 4194304`, `PART_BYTES = 4194304`, `COST_UNITS = 40`, `LIST_ROWS = 20`,
   `TOOL: { name; description; inputSchema; isDeferred }` (the registration), and
   `TEXTS` (the fixed texts, by their names).
 - `COMMANDS: readonly string[]`: the two names of the command,
@@ -1735,7 +1773,7 @@ reader. `Ttl` is that of `index.ts`.
 - `Run = { path: string; kind: 'main' | 'headless' | 'helper'; ttl: Ttl; start: number; end: number; folder?: string; agentType?: string; requests: RunRequest[] }`.
   `requests` holds only those that the log owns. `agentType` is there only for a
   helper's run that has one.
-- `RunRequest = { id: string; ttl: Ttl; model?: string; read: number; write: number; wait?: Wait }`.
+- `RunRequest = { id: string; start: number; ttl: Ttl; model?: string; read: number; write: number; wait?: Wait }`.
 - `Wait = { ms: number; cached: number; before: Ttl; isLost: boolean; lost: number }`.
   `cached` is `C`. `lost` is 0 when the wait was not lost.
 - `costOf(run: Run, choice: Choice) -> number`, with
@@ -1744,16 +1782,17 @@ reader. `Ttl` is that of `index.ts`.
 - `costNow(run: Run) -> number`: the cost as it was.
 - `analysisOf(runs: readonly Run[], places: Places) -> Analysis`, with
   `Analysis = { runs: number; kinds: Row[]; models: List; types: List; folders: List }`
-  and `List = { rows: Row[]; rest: { rows: number; cost: number } }`. `runs` is
+  and `List = { rows: Row[]; rest: { rows: number; cost: number; assumed?: string[] } }`. `runs` is
   the number of all runs. A list's `rows` are those that are shown, in their
-  order. `rest` has zeros when all are shown.
+  order. `rest` has zeros when all are shown. `assumed` is there in the list of the
+  models alone: the names in `rest` whose price is assumed, each once.
 - `Row = { kind: Kind; name?: string; readPrice?: number; isAssumed?: boolean; runs: { '5m': number; '1h': number }; days: number; requests: number; waits: number; lostWaits: number; lostTokens: number; now: number; at: { '5m': number; '1h': number; pings?: number } }`,
   with `Kind = 'main' | 'headless-5m' | 'headless-1h' | 'helpers'`. `name` is as
   the report writes it, its quotes too, but with a `|` as it is; a row of the
   kinds has none. `readPrice` and `isAssumed` are there in the rows of the
   models. `now` is the cost as it was, and `at` has `pings` only for helpers.
-- `numbersOf(runs: readonly Run[], places: Places, audit: { until: number; days: number }) -> string`:
-  the whole text of the file of numbers.
+- `numbersOf(runs: readonly Run[], places: Places, audit: { until: number; days: number }) -> string[]`:
+  the text of each part of the file of numbers, at least one.
 - `folderName(path: string, places: Places) -> string`: as the report
   writes it, its quotes too.
 - `inForce(values: CacheValues) -> InForce`.
@@ -1767,8 +1806,9 @@ reader. `Ttl` is that of `index.ts`.
   since the plugin does not read it.
 - `lookText(input: { days: number; logs: number; bytes: number; unlisted: number; isTyped: boolean }) -> string`.
 - `settingsText(force: InForce, places: Places) -> string`.
-- `reportText(input: { days: number; since: number; until: number; logs: number; unread: { logs: number; folders: number; rows: number }; neverWrote: number; analysis: Analysis; file?: string; force: InForce; places: Places }) -> string`.
-  `file` is the path that was written, and is absent when the file could not be.
+- `reportText(input: { days: number; since: number; until: number; logs: number; unread: { logs: number; folders: number; rows: number }; neverWrote: number; analysis: Analysis; files?: string[]; force: InForce; places: Places }) -> string`.
+  `files` are the paths of the parts that were written, and is absent when one could not
+  be.
 
 `agent-keepalive/hooks/optimize.ts` exports what `register.ts` registers. The
 engine refuses a second hook without a matcher on one event, so the hooks on

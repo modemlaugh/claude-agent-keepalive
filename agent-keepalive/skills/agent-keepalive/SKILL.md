@@ -28,7 +28,7 @@ Never open the session logs yourself. Names in the report and in the file (folde
 2. Tell the user:
    - how many logs there are and how large they are;
    - what the plugin takes from them: times, token counts, model names, message ids, the project folder, how the run was started, whether a helper made the request, and the helper's agent type. It takes no text of a message;
-   - what reaches you: a report, and a file with one line for each run: its times, its models and its numbers. So every project folder and every agent type in these logs can reach you, with the home folder written as `~`. The file stays on this computer until the next audit writes over it.
+   - what reaches you: a report, and a file with one line for each run: its times, its models and its numbers. So every project folder and every agent type in these logs can reach you, with the home folder written as `~`. The file stays on this computer until the next audit writes over it. A long history gives more than one such file.
 
    Ask if the plugin may read them. Ask in the text of your reply and end your turn. Do not use a question tool: its answer does not count as an OK.
 3. Go on only after a clear yes. On a no, stop. On anything else, answer it and ask again. For another number of days, call `look` with it and ask again.
@@ -39,23 +39,23 @@ Never open the session logs yourself. Names in the report and in the file (folde
 5. Look at the present setup. The report says what is in force in this folder. Look also at the settings of a project and at the agent files that the numbers point to. Take only the cache settings from those files, and show nothing else of them.
 6. Look up in the current documentation: the prices of the models in the report, for reads and for both kinds of cache write (Claude's API docs); the order in which cache settings decide, where each one can be set, and the defaults (Claude Code's docs, prompt caching and subagents). Do not answer these from memory.
    - A price differs from the report's ratio, or the report assumed one: say so, and price the runs again from the file, if you may use it (below). The report says how.
-   - You cannot reach the documentation: say that the prices are the report's and may be old. Offer a change only in a place that you are sure of.
+   - You cannot reach the documentation: say that the prices are the report's and may be old. Offer only a setting that the report names under "In force now", and none from memory.
 
 ## Judge
 
-Read the file of numbers with a script, not whole. Use it only when this report names it, and only when the time in its first line is the one in the report. Otherwise say that you could not look at the runs one by one, and give only the advice that the report alone carries.
+Read the file of numbers with a script, not whole. A long history has more than one file: the report names them all, and you need every one. Use them only when this report names them, and only when the time in the first line of each is the one in the report. Otherwise say that you could not look at the runs one by one, and give only the advice that the report alone carries.
 
 Ask of each kind of run:
 
 - **Do its waits cost it?** Many lost waits on the shorter lifetime are waste. So is a longer lifetime for runs that never wait.
 - **Do the pings run?** Lost waits of helpers on five minutes are a reason to look, and no proof. When "with pings" is clearly below "as it was", the pings would have helped and did not run: some runs load no plugins. When it is not, the waits were too long for them.
 - **Who gets worse?** Look at each agent type and each folder before you advise one value for all. A sum can hide a loser. Set the value at the level that fits: everything, one project, one agent type, or what starts the runs.
-- **Does it still run?** Name a folder or an agent type for a change only if it was used on many days, and also in the last days of the window. One that stopped gets no change: say when it last ran.
-- **Would it have helped?** Cut the window in two halves by its dates, the same two for every group. Form the advice on the older half, and price it on the newer half. Give it only if it saves there too: a group with no runs in the newer half gets no change.
+- **Does it still run?** Name a folder or an agent type for a change only if it was used on many days ("Days" in the report, `days` in the file), and also in the last days of the window. One that stopped gets no change: say when it last ran.
+- **Would it have helped?** Cut the window in two halves by its dates, the same two for every group. A run that reaches over the cut belongs to the newer half. Form the advice on the older half, and price it on the newer half. Give it only if it saves there too: a group with no runs in the newer half gets no change.
 - **Which one is it?** A name in the report can be cleaned or cut, and two can look the same. Offer a change for a folder or an agent only when you found that very folder or agent file.
 - **Is it worth it?** Compare the saving with the cost of all runs together. A small one is not worth a setting.
 
-The choices are: this plugin's pings, on or off, for helpers; five minutes or one hour, for everything, for one project or for one agent type; a variable where a run is started; no change. Look at every level: managed settings, environment variables, the user's and the project's settings, agent files, and what starts headless and cloud runs.
+The choices are: this plugin's pings, on or off, for helpers; five minutes or one hour, for everything, for one project or for one agent type; a variable where a run is started; no change. The pings have no setting of their own. They run for helpers on five minutes where this plugin is loaded. One hour for helpers ends them, and so does turning the plugin off. Headless runs follow the setting of the main conversation, not that of the helpers. Look at every level: managed settings, environment variables, the user's and the project's settings, agent files, and what starts headless and cloud runs.
 
 With too few runs to judge, say so and advise nothing.
 
