@@ -1780,10 +1780,13 @@ in the same way: once a day, until an audit has run or the reminder is off.
 **An audit counts** when the plugin gives its report. That is the last thing that
 `analyze` does: it makes the report, looks once more whether the call was stopped,
 writes the date, the time by the clock, and answers. An audit that was refused,
-declined, stopped or failed writes no date. Neither does a `look`, also when it
-finds no log. A date that cannot be written, because the clock or the store fails,
-changes nothing of the report, and the report does not say so: the reminder then
-comes again.
+declined, stopped or failed writes no date. Neither does a `look`, but for one: a
+`look` in the state `typed`, `looked` or `answered` ("The OK") that answers with no
+log at all counts as an audit, and writes the date before it answers. There is
+nothing more to do then, and without this the reminder would come each day to a
+user who has no logs yet. A date that cannot be written, because the clock or the
+store fails, changes nothing of the answer, and the answer does not say so: the
+reminder then comes again.
 
 ### What the store holds
 
