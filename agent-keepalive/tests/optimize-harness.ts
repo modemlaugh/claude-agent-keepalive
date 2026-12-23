@@ -69,6 +69,9 @@ export type Optimize = {
   /** whether a call of the plugin's fails: by the event's name and its input */
   fails: (event: string, input: Input) => boolean
   /** while set, what each read or listing waits for */
+  onReminderWrite?: () => void
+  holdReminder?: (event: string) => Promise<void> | undefined
+  holdWrite?: () => Promise<void>
   holdRead?: (input: Input) => Promise<void> | undefined
   holdList?: (input: Input) => Promise<void> | undefined
   holdPrompt?: () => Promise<void>
@@ -112,8 +115,13 @@ export async function optimize($: Engine, on: On, options: Options = {}): Promis
     stop: Promise.resolve(false),
   } as unknown as Optimize
   const refused = { deny: ERROR_WORDS }
-  on('*', (_$, e, next) => {
+  on('*', async (_$, e, next) => {
     o.heard.push({ event: next.event, plugin: next.origin.plugin, input: { ...(e as Input) } })
+    if ((e as Input).key === 'reminder') {
+      await o.holdReminder?.(next.event)
+      if (next.event === 'store.set') o.onReminderWrite?.()
+    }
+    if (['store.get', 'store.set', 'process.hookEnv'].includes(next.event) && o.fails(next.event, e as Input)) return refused as never
     return next(e)
   })
   on('fs.list', async (_$, e) => {
@@ -151,7 +159,14 @@ export async function optimize($: Engine, on: On, options: Options = {}): Promis
     await o.holdPrompt?.()
     return (o.promptAnswer ?? { text: e.text }) as never
   })
-  const own = ['fs.read', 'fs.list', 'fs.exists', 'env.get']
+  on('fs.write', async (_$, e) => {
+    await o.holdWrite?.()
+    if (o.fails('fs.write', e as unknown as Input)) return refused as never
+    o.w.files.set(e.path, e.text)
+    o.w.writes.push({ path: e.path, text: e.text })
+    return { value: undefined }
+  })
+  const own = ['fs.read', 'fs.list', 'fs.exists', 'env.get', 'fs.write']
   const others = ((event: string, ...rest: unknown[]) => {
     if (!own.includes(event)) return Reflect.apply(on, undefined, [event, ...rest])
   }) as unknown as On
@@ -271,3 +286,6 @@ export const watcher: Plugin = {
 }
 export const endings = (o: Optimize): unknown[] =>
   o.heard.flatMap((one) => (one.plugin === 'watcher' && one.event === 'ui.log' ? [one.input.text] : []))
+
+export const written = (o: Optimize) => o.w.files.get(`${DATA}/audit.jsonl`)
+export const audits = (o: Optimize) => o.w.writes.filter(one => one.path === `${DATA}/audit.jsonl`)

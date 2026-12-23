@@ -19,6 +19,7 @@ describe('settings', () => {
     expect(await settings($)).toEqual([
       "Main conversation: 1h, from promptCacheTtl in the user's settings file.",
       "Everything else, helpers too: the default, which depends on how the use is billed; the lifetime in use in the report's table shows what it was.",
+      "An agent's own file can decide for that agent, with cacheTtl under experimental. The plugin does not read agent files.",
       'The user\'s settings file: "~/.claude/settings.json".',
     ])
     const events = new Set(seen(o).slice(before).map((one) => one.event))
@@ -108,24 +109,14 @@ describe('settings', () => {
 })
 
 describe('the report', () => {
-  test('withholds a change that would have no effect', async ($, on) => {
-    const o = await optimize($, on)
-    mainLossy(o)
-    expect(await report($)).toContain('  The change: "promptCacheTtl": "1h" in the user\'s settings file, "~/.claude/settings.json".\n')
-    o.settings.project = { promptCacheTtl: '5m' }
-    const text = await report($)
-    expect(text).toContain("  In force now: 5m, from promptCacheTtl in the project's settings file.\n  No change is offered: ")
-    expect(text).not.toContain('The change:')
-  })
-
   for (const name of ['TMPDIR', 'TEMP', 'TMP']) {
     test(`knows the temporary folder that ${name} names`, async ($, on) => {
       const o = await optimize($, on)
       twoShort(o)
       log(o, 'y/s.jsonl', lossy('/scratch/t/x'))
-      expect(await report($)).toContain('\n  1 hour in "/scratch/t/x": saves about <0.1M.\n')
+      expect(await report($)).toContain('| "/scratch/t/x" |')
       o.env[name] = '/scratch/t'
-      expect(await report($)).toContain('\n  1 hour in temporary folders: saves about <0.1M.\n')
+      expect(await report($)).toContain('| temporary folders |')
     })
   }
 })

@@ -11,19 +11,21 @@ import {
   RANGE_BYTES,
   TEXTS,
   TOOL,
-  adviceOf,
+  analysisOf,
   daysOf,
   inForce,
   isOptimize,
   isPersonsPrompt,
   logReader,
   lookText,
+  numbersOf,
   placesOf,
   reportText,
   runsOf,
   settingsText,
 } from './core/optimize'
 import type { CacheValues, InForce, Log, LogReader, Places, Source } from './core/optimize'
+import { auditDone } from './reminder'
 
 const DAY_MS = 24 * 60 * 60 * 1000
 const FOLDERS_AT_ONCE = 8
@@ -126,6 +128,8 @@ async function lookAt($: EngineInterface, days: number, mine: Round, isStopped: 
   if (isStopped()) return TEXTS.STOPPED
   // with no command there is no OK to ask for, so the look does not count.
   if (mine.isTyped) mine.look = { days, since, until, root, files, unlisted, answers: 0 }
+  // with no log there is nothing more to do: without the date the reminder would come each day.
+  if (mine.isTyped && files.length === 0) await auditDone($)
   const bytes = files.reduce((sum, file) => sum + file.size, 0)
   return lookText({ days, logs: files.length, bytes, unlisted, isTyped: mine.isTyped })
 }
@@ -139,17 +143,41 @@ async function analyze($: EngineInterface, look: Look, isStopped: () => boolean)
   const { runs, neverWrote } = runsOf(logs)
   const { days, since, until, files, unlisted } = look
   const rows = logs.reduce((sum, log) => sum + log.broken, 0)
-  return reportText({
+  const path = await numbersPath($)
+  if (isStopped()) return TEXTS.STOPPED
+  const isWritten = path !== undefined && (await writeNumbers($, path, numbersOf(runs, places, { until, days })))
+  const report = reportText({
     days,
     since,
     until,
     logs: files.length - unread,
     unread: { logs: unread, folders: unlisted, rows },
     neverWrote,
-    analysis: adviceOf(runs, places),
+    analysis: analysisOf(runs, places),
+    file: isWritten ? path : undefined,
     force,
     places,
   })
+  // the last look at a stop: from here on the date and the report go together.
+  if (isStopped()) return TEXTS.STOPPED
+  await auditDone($)
+  return report
+}
+
+/** where the numbers of each run go: beside the folder of the plugin's logs, which is cleaned by age */
+async function numbersPath($: EngineInterface): Promise<string | undefined> {
+  const env = await $.process.hookEnv().catch(() => null)
+  return env?.CLAUDE_PLUGIN_DATA ? `${env.CLAUDE_PLUGIN_DATA}/audit.jsonl` : undefined
+}
+
+/** whether the file was written. without it the report still stands, and says so */
+async function writeNumbers($: EngineInterface, path: string, numbers: string): Promise<boolean> {
+  try {
+    await $.fs.write(path, numbers)
+    return true
+  } catch {
+    return false
+  }
 }
 
 // -- the files --

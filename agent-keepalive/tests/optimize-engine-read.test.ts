@@ -43,11 +43,10 @@ const main = (id: string, at: number, w = 100_000) => row(id, at, { w })
 describe('a file is read in ranges', () => {
   test('one larger than a range is read whole, with a row and a character across the edge', LONG, async ($, on) => {
     const o = await optimize($, on)
-    twoShort(o)
     const [a, b] = lossy('/p/é') as [string, string]
     const bytes = log(o, 'y/s.jsonl', [filler(RANGE - 1 - bytesOf(a.slice(0, a.indexOf('é'))).length), a, b])
     expect([...bytes.subarray(RANGE - 1, RANGE + 1)]).toEqual([...bytesOf('é')])
-    expect(await report($)).toContain('\n  1 hour in "/p/é": saves about <0.1M.\n')
+    expect((await report($)).split('\n').find(line => line.includes('| "/p/é" |'))).toContain('| 2 |')
     expect(ranges(o, 'y/s.jsonl')).toEqual([
       ['bytes', 0, RANGE],
       ['bytes', RANGE, bytes.length - RANGE],

@@ -150,6 +150,7 @@ export type World = {
   isRedrawBroken: boolean
   // the plugin's store, kept between sessions, and each value set in it.
   store: Map<string, unknown>
+  storeVersions: Map<string, number>
   storeSets: { key: string; value: unknown }[]
   // the key of each read, write and delete of the store.
   storeKeys: string[]
@@ -199,6 +200,8 @@ export type World = {
 
 export type Options = {
   // List the supplied helpers after an empty first tick, for observation tests.
+  isInteractive?: boolean
+  hookEnv?: Record<string, string> | 'throws'
   helpersAfterFirstTick?: boolean
   agents?: AgentInfo[]
   // what the plugin's store holds at the start, by key.
@@ -294,6 +297,7 @@ export async function session($: Engine, on: On, options: Options = {}): Promise
     redraws: [],
     isRedrawBroken: false,
     store: kept?.store ?? new Map(Object.entries(options.store ?? {})),
+    storeVersions: new Map(),
     storeSets: [],
     storeKeys: [],
     state: kept?.state ?? new Map(),
@@ -339,7 +343,8 @@ export async function session($: Engine, on: On, options: Options = {}): Promise
   on('session.end', (_$, e) => ({ sessionId: e.sessionId }))
   on('process.hookEnv', () => {
     note('process.hookEnv')
-    return { value: { CLAUDE_PLUGIN_DATA: DATA, CLAUDE_CODE_SESSION_ID: w.sessionId } }
+    if (options.hookEnv === 'throws') throw new Error('hook environment unavailable')
+    return { value: options.hookEnv ?? { CLAUDE_PLUGIN_DATA: DATA, CLAUDE_CODE_SESSION_ID: w.sessionId } }
   })
   let isFirstList = true
   on('agent.list', () => {
@@ -433,19 +438,24 @@ export async function session($: Engine, on: On, options: Options = {}): Promise
     if (names.size === 0 && !isThere(w, e.path)) throw new Error(`ENOENT: no such file or directory, scandir '${e.path}'`)
     return { value: [...names].map(([name, kind]) => ({ name, kind, size: 0, mtimeMs: T0, isLink: false })) } as never
   })
+  const versions = w.storeVersions
   on('store.get', (_$, e) => {
     note('store.get')
     w.storeKeys.push(e.key)
     w.onStoreGet?.()
-    return { value: w.store.has(e.key) ? w.store.get(e.key) : options.storedCalibration }
+    const value = w.store.has(e.key) ? w.store.get(e.key) : options.storedCalibration
+    return { value, ...(e.isVersioned ? { version: versions.get(e.key) ?? 0 } : {}) } as never
   })
   on('store.set', (_$, e) => {
     note('store.set')
     w.storeKeys.push(e.key)
+    const held = versions.get(e.key) ?? 0
+    if (e.ifVersion !== undefined && held !== e.ifVersion) return { value: { isSet: false, version: held } } as never
+    versions.set(e.key, held + 1)
     const value = JSON.parse(JSON.stringify(e.value)) as unknown
     w.store.set(e.key, value)
     w.storeSets.push({ key: e.key, value })
-    return { value: undefined }
+    return { value: e.ifVersion === undefined ? undefined : { isSet: true, version: held + 1 } } as never
   })
   on('store.delete', (_$, e) => {
     note('store.delete')
@@ -481,7 +491,7 @@ export async function session($: Engine, on: On, options: Options = {}): Promise
     w.stateSets.push({ plugin: e.plugin, key: e.key, value })
     return { value: { isSet: true, version } } as never
   })
-  await startAgain($)
+  await startAgain($, options.isInteractive ?? false)
   return w
 }
 
@@ -582,8 +592,8 @@ export function logOf(w: World, sessionId: string): LogRecord[] {
 }
 
 // the session starts once more in the copy that runs, as the engine raises it.
-export function startAgain($: Engine) {
-  return $.session.start({ cwd: '/projects/demo', surface: 'terminal', isInteractive: true })
+export function startAgain($: Engine, isInteractive = false) {
+  return $.session.start({ cwd: '/projects/demo', surface: 'terminal', isInteractive })
 }
 
 // the session ends as the engine raises it: for `clear` (a /clear) and `resume`

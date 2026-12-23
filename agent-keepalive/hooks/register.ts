@@ -32,6 +32,7 @@ import {
 } from './core'
 import type { AgentView, Calibration, CoreState, HelperState, PingState, Launch, LogRecord, PendingTool, PingResult } from './core'
 import { commandTyped, promptSubmitted, sessionOver, toolFailed, toolRun } from './optimize'
+import { remind, reminderAnswer } from './reminder'
 
 // -- names and limits --
 
@@ -107,6 +108,8 @@ const sessionStarted: Hook<'session.start'> = async ($, e, next) => {
   // on a failure the plugin sits this session out rather than hold up its start.
   starting = starting.then(() => startSession($)).catch(() => undefined)
   await starting
+  // not waited for: the session does not start later for it. in `claude -p` nobody would see it.
+  if (isVersionRead && !isReplaced && e.isInteractive === true) void remind($)
   return next(e)
 }
 
@@ -619,7 +622,10 @@ async function appendLines($: EngineInterface, path: string, lines: readonly str
 
 // a copy that does nothing, or that another copy replaced, only passes the command on.
 const commandRun: Hook<'command.run'> = async ($, e, next) => {
-  await commandTyped($, e, isVersionRead && !isReplaced)
+  const isWorking = isVersionRead && !isReplaced
+  const answer = isWorking ? await reminderAnswer($, e) : null
+  if (answer !== null) return answer
+  await commandTyped($, e, isWorking)
   return next(e)
 }
 
