@@ -74,6 +74,7 @@ export function readPieces(bytes: Uint8Array, cuts: readonly number[], path = 'p
 
 export const req = (over: Partial<RunRequest> = {}): RunRequest => ({
   id: 'x',
+  start: T,
   ttl: '5m',
   model: 'claude-opus-5-6',
   read: 0,
@@ -108,7 +109,7 @@ type Of = Partial<Pick<Run, 'kind' | 'agentType' | 'start' | 'end'>>
 
 /** one request that writes 100,000 s: 5,000,000 s at five minutes, 8,000,000 s at one hour */
 export const U = (folder: string | undefined, s = 1, over: Of = {}): Run =>
-  run({ folder, requests: [req({ write: 100_000 * s })], ...over })
+  run({ folder, requests: [req({ start: over.start ?? T, write: 100_000 * s })], ...over })
 
 /** as `U`, on the one-hour cache */
 export const H = (folder: string | undefined, s = 1, over: Of = {}): Run =>
@@ -151,3 +152,5 @@ export const places: Places = {
   config: '/home/u/.claude',
   temp: ['/tmp', '/private/tmp', '/var/folders', '/private/var/folders', '/scratch/t'],
 }
+
+export const SETTINGS_PLACES = "The places that the plugin looked at, the first that is set decides. For the main conversation: FORCE_PROMPT_CACHING_5M, CLAUDE_CODE_PROMPT_CACHE_TTL, promptCacheTtl in a settings file, ENABLE_PROMPT_CACHING_1H. For everything else: FORCE_PROMPT_CACHING_5M, CLAUDE_CODE_SUBAGENT_PROMPT_CACHE_TTL, subagentPromptCacheTtl in a settings file, an agent's own file (not read), ENABLE_PROMPT_CACHING_1H."

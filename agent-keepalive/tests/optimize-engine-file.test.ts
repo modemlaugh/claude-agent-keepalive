@@ -27,7 +27,7 @@ const WATCHED = { plugins: [watcher] }
 const NOT_WRITTEN = '## The file of numbers\n\nIt could not be written. If one is there, it is of an earlier audit: do not use it.\n'
 
 /** the first line of the file of an audit at `at` */
-const firstLine = (at: number, runs: number) => `{"audit":"${new Date(at).toISOString()}","days":30,"runs":${runs}}`
+const firstLine = (at: number, runs: number) => `{"audit":"${new Date(at).toISOString()}","days":30,"runs":${runs},"part":1,"parts":1}`
 
 test('an audit writes the numbers of each run to one file, which its report names', async ($, on) => {
   const o = await optimize($, on)
@@ -42,8 +42,8 @@ test('an audit writes the numbers of each run to one file, which its report name
   expect(o.w.writes.map((write) => write.path)).toEqual([FILE])
   expect(written(o)).toBe(
     `${firstLine(NOW, 2)}\n` +
-      '{"kind":"main","ttl":"5m","start":"2026-12-01T00:00:00.000Z","end":"2026-12-01T00:10:00.000Z","folder":"/p/a","requests":2,"waits":1,"lostWaits":1,"lostTokens":100000,"costs":{"asItWas":250000,"fiveMinutes":250000,"oneHour":205000},"models":[{"model":"claude-opus-5-6","readPrice":0.05,"isAssumed":false,"requests":2,"read":0,"write5m":200000,"write1h":0,"more5m":0,"more1h":-100000}]}\n' +
-      '{"kind":"helper","ttl":"5m","start":"2026-12-01T00:00:00.000Z","end":"2026-12-01T00:20:00.000Z","folder":"/p/a","agentType":"code-reviewer","requests":3,"waits":2,"lostWaits":1,"lostTokens":100000,"costs":{"asItWas":265000,"fiveMinutes":375000,"oneHour":210000,"withPings":155000},"models":[{"model":"claude-opus-5-6","readPrice":0.05,"isAssumed":false,"requests":3,"read":100000,"write5m":200000,"write1h":0,"more5m":100000,"more1h":-100000,"morePings":-100000,"pinged":400000,"pingedThen":200000}]}\n',
+      '{"kind":"main","ttl":"5m","start":"2026-12-01T00:00:00.000Z","end":"2026-12-01T00:10:00.000Z","days":["2026-12-01"],"folder":"/p/a","requests":2,"waits":1,"lostWaits":1,"lostTokens":100000,"costs":{"asItWas":250000,"fiveMinutes":250000,"oneHour":205000},"models":[{"model":"claude-opus-5-6","readPrice":0.05,"isAssumed":false,"requests":2,"read":0,"write5m":200000,"write1h":0,"more5m":0,"more1h":-100000}]}\n' +
+      '{"kind":"helper","ttl":"5m","start":"2026-12-01T00:00:00.000Z","end":"2026-12-01T00:20:00.000Z","days":["2026-12-01"],"folder":"/p/a","agentType":"code-reviewer","requests":3,"waits":2,"lostWaits":1,"lostTokens":100000,"costs":{"asItWas":265000,"fiveMinutes":375000,"oneHour":210000,"withPings":155000},"models":[{"model":"claude-opus-5-6","readPrice":0.05,"isAssumed":false,"requests":3,"read":100000,"write5m":200000,"write1h":0,"more5m":100000,"more1h":-100000,"morePings":-100000,"pinged":400000,"pingedThen":200000}]}\n',
   )
   expect(text).toContain(
     `"${FILE}" has the audit in its first line, 2026-12-22T12:00:00.000Z, and then one line of JSON for each run, 2 runs.`,
@@ -162,3 +162,51 @@ acrossReload(
     expect(written(o)!.split('\n')[0]).toBe(firstLine(NOW, 1))
   },
 )
+
+test('a stop while the data folder is asked for leaves the earlier file alone', async ($, on) => {
+  const o = await optimize($, on)
+  log(o, 'p/s.jsonl', [row('a', 0, { w: 100_000 })])
+  const held = gate()
+  o.holdEnv = held.wait
+  const pending = report($)
+  await held.reached
+  await command($)
+  held.open()
+  expect(await pending).toBe(TEXTS.STOPPED)
+  expect(audits(o)).toEqual([])
+  expect(reminderWrites(o)).toEqual([])
+})
+
+for (const outcome of ['success', 'failure', 'stop']) test(`several parts: ${outcome}`, { timeoutMs: 300_000 }, async ($, on) => {
+  const o = await optimize($, on)
+  for (let n = 0; n < 4500; n++) log(o, `p/${n}.jsonl`, [row(`m${n}`, 0, { w: 1, cwd: '/p/' + '界'.repeat(200), model: '界'.repeat(200) })])
+  if (outcome === 'failure') o.fails = (event, input) => event === 'fs.write' && String(input.path).endsWith('audit-2.jsonl')
+  const held = gate()
+  if (outcome === 'stop') o.holdWrite = held.wait
+  const pending = report($)
+  if (outcome === 'stop') { await held.reached; await command($); held.open() }
+  const text = await pending
+  if (outcome === 'success') {
+    expect(seenOf(o, 'fs.write').length).toBeGreaterThan(1)
+    expect(text).toContain('audit-2.jsonl')
+    expect(text).toContain('in the first line of each')
+  } else if (outcome === 'failure') {
+    expect(text).toContain(NOT_WRITTEN)
+    expect(seenOf(o, 'fs.write')).toHaveLength(2)
+    expect(text).not.toContain('MARK')
+  } else {
+    expect(text).toBe(TEXTS.STOPPED)
+    expect(seenOf(o, 'fs.write')).toHaveLength(1)
+    expect(reminderWrites(o)).toEqual([])
+  }
+})
+
+test('parts left from an earlier audit are emptied, and cleanup failures are passed over', async ($, on) => {
+  const o = await optimize($, on)
+  log(o, 'p/s.jsonl', [row('a', 0, { w: 1 })])
+  for (const name of ['audit-2.jsonl', 'audit-3.jsonl', 'audit-4.jsonl', 'audit-x.jsonl']) o.files.set(`${DATA}/${name}`, { bytes: bytesOf(name === 'audit-4.jsonl' ? '' : 'old'), mtimeMs: NOW })
+  o.fails = (event, input) => event === 'fs.write' && String(input.path).endsWith('audit-2.jsonl')
+  expect(await report($)).toContain(`"${FILE}" has the audit`)
+  expect(o.w.files.get(`${DATA}/audit-3.jsonl`)).toBe('')
+  expect(seenOf(o, 'fs.write').map(input => input.path)).toEqual([FILE, `${DATA}/audit-2.jsonl`, `${DATA}/audit-3.jsonl`])
+})

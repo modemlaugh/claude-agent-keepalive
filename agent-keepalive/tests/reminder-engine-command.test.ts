@@ -228,7 +228,7 @@ test('the pop-up and the command call no model and open no log', async ($, on) =
   expect(popups(o)).toHaveLength(1)
   for (const words of ['', '7', 'off', 'on', 'bad']) await type($, words)
   const calls = seen(o).slice(before)
-  expect(calls.filter((one) => ['model.complete', 'agent.spawn', 'settings.read', 'fs.write'].includes(one.event))).toEqual([])
+  expect(calls.filter((one) => ['model.complete', 'model.fork', 'agent.spawn', 'settings.read', 'fs.write'].includes(one.event))).toEqual([])
   const underProjects = calls.filter(
     (one) => (one.event === 'fs.read' || one.event === 'fs.list') && /\/projects(\/|$)/.test(String(one.input.path)),
   )

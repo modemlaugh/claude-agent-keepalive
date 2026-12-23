@@ -1,10 +1,15 @@
 // which lifetime is in force, from what the engine answers: docs/design.md,
 // "What is in force".
 import { describe, expect, test } from 'claude-code/testing'
+import { SETTINGS_PLACES } from './optimize-fixtures'
 import type { Engine } from 'claude-code/testing'
 import { ERROR_WORDS, call, log, lossy, optimize, report, seen, seenOf, twoShort } from './optimize-harness'
 
-const settings = async ($: Engine) => (await call($, { action: 'settings' })).split('\n')
+const settings = async ($: Engine) => {
+  const lines = (await call($, { action: 'settings' })).split('\n')
+  expect(lines.pop()).toBe(SETTINGS_PLACES)
+  return lines
+}
 
 describe('settings', () => {
   test('needs no command and no OK, and opens nothing', async ($, on) => {
@@ -12,7 +17,7 @@ describe('settings', () => {
     o.settings.user = { promptCacheTtl: '1h' }
     const before = seen(o).length
     expect(await settings($)).toEqual([
-      "Main conversation: 1h, from promptCacheTtl in the user's settings file.",
+      "Main conversation, headless runs too: 1h, from promptCacheTtl in the user's settings file.",
       "Everything else, helpers too: the default, which depends on how the use is billed; the lifetime in use in the report's table shows what it was.",
       "An agent's own file can decide for that agent, with cacheTtl under experimental. The plugin does not read agent files.",
       'The user\'s settings file: "~/.claude/settings.json".',
@@ -44,7 +49,7 @@ describe('settings', () => {
     const o = await optimize($, on)
     o.env = { CLAUDE_CODE_PROMPT_CACHE_TTL: '5m', CLAUDE_CODE_SUBAGENT_PROMPT_CACHE_TTL: '1h' }
     expect((await settings($)).slice(0, 2)).toEqual([
-      'Main conversation: 5m, from the environment variable CLAUDE_CODE_PROMPT_CACHE_TTL.',
+      'Main conversation, headless runs too: 5m, from the environment variable CLAUDE_CODE_PROMPT_CACHE_TTL.',
       'Everything else, helpers too: 1h, from the environment variable CLAUDE_CODE_SUBAGENT_PROMPT_CACHE_TTL.',
     ])
   })
@@ -60,7 +65,7 @@ describe('settings', () => {
       const o = await optimize($, on)
       o.settings[source] = { promptCacheTtl: '5m', subagentPromptCacheTtl: '1h' }
       expect((await settings($)).slice(0, 2)).toEqual([
-        `Main conversation: 5m, from promptCacheTtl in ${where}`,
+        `Main conversation, headless runs too: 5m, from promptCacheTtl in ${where}`,
         `Everything else, helpers too: 1h, from subagentPromptCacheTtl in ${where}`,
       ])
     })
@@ -69,9 +74,9 @@ describe('settings', () => {
   test('takes each switch for itself', async ($, on) => {
     const o = await optimize($, on)
     o.env = { ENABLE_PROMPT_CACHING_1H: '1' }
-    expect((await settings($))[0]).toBe('Main conversation: 1h, from the environment variable ENABLE_PROMPT_CACHING_1H.')
+    expect((await settings($))[0]).toBe('Main conversation, headless runs too: 1h, from the environment variable ENABLE_PROMPT_CACHING_1H.')
     o.env.FORCE_PROMPT_CACHING_5M = '1'
-    expect((await settings($))[0]).toBe('Main conversation: 5m, from the environment variable FORCE_PROMPT_CACHING_5M.')
+    expect((await settings($))[0]).toBe('Main conversation, headless runs too: 5m, from the environment variable FORCE_PROMPT_CACHING_5M.')
     o.env = { DISABLE_PROMPT_CACHING: '1' }
     expect((await settings($))[0]).toBe('Prompt caching is off: the environment variable DISABLE_PROMPT_CACHING is set.')
   })
@@ -79,9 +84,9 @@ describe('settings', () => {
   test('sees a value that was changed since', async ($, on) => {
     const o = await optimize($, on)
     o.settings.user = { promptCacheTtl: '1h' }
-    expect((await settings($))[0]).toContain('Main conversation: 1h, ')
+    expect((await settings($))[0]).toContain('Main conversation, headless runs too: 1h, ')
     o.settings.user = { promptCacheTtl: '5m' }
-    expect((await settings($))[0]).toContain('Main conversation: 5m, ')
+    expect((await settings($))[0]).toContain('Main conversation, headless runs too: 5m, ')
   })
 
   test("names the user's settings file in the configuration folder", async ($, on) => {

@@ -310,7 +310,7 @@ describe('the calls that are refused for their input or their caller', () => {
 
   test('days with another action is ignored', async ($, on) => {
     await start($, on)
-    expect(await call($, { action: 'settings', days: 0 })).toContain('Main conversation: ')
+    expect(await call($, { action: 'settings', days: 0 })).toContain('Main conversation, headless runs too: ')
   })
 })
 

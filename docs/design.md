@@ -1443,8 +1443,9 @@ The names of folders, agent types and models come from the logs.
   drive letter, a colon and a slash. Whole names are compared, so `/tmpfiles` is
   not a temporary folder.
 - **The letters' case.** A path that starts with a drive letter, a colon and a
-  slash or a backslash is compared without regard to the case of its letters, as
-  Windows does. In every other path the case must be equal. Project folders on a
+  slash or a backslash is compared in the same way (`\` read as `/`, no slash at
+  the end) and without regard to the case of its letters, as Windows does. In
+  every other path the case must be equal. Project folders on a
   drive that are equal in this comparison are one folder, written as the smallest
   of its spellings by code units, over all runs of the window.
 - **The home folder** is `HOME`, or else `USERPROFILE`, without a slash at the
@@ -1793,6 +1794,9 @@ reader. `Ttl` is that of `index.ts`.
   models. `now` is the cost as it was, and `at` has `pings` only for helpers.
 - `numbersOf(runs: readonly Run[], places: Places, audit: { until: number; days: number }) -> string[]`:
   the text of each part of the file of numbers, at least one.
+- `measureRuns(runs: readonly Run[], places: Places) -> { analysis(): Analysis; numbers(audit): string[] }`:
+  counts the runs once and gives both of the above from that one count. The wiring
+  calls this.
 - `folderName(path: string, places: Places) -> string`: as the report
   writes it, its quotes too.
 - `inForce(values: CacheValues) -> InForce`.

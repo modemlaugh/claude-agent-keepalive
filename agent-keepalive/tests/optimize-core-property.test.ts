@@ -189,7 +189,7 @@ type Line = {
   models: ModelLine[]
 }
 const fileOf = (runs: Run[]): Line[] =>
-  numbersOf(runs, places, { until: 0, days: 30 })
+  numbersOf(runs, places, { until: 0, days: 30 }).join('')
     .split('\n')
     // the first line is the audit's
     .slice(1)

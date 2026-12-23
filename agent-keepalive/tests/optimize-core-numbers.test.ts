@@ -1,16 +1,16 @@
 // docs/design.md, "The file of numbers": a line of JSON for the audit, then one for each run.
 import { describe, expect, test } from 'claude-code/testing'
-import { numbersOf, runsOf } from '../hooks/core/optimize'
+import { analysisOf, measureRuns, numbersOf, runsOf } from '../hooks/core/optimize'
 import type { Log, Run } from '../hooks/core/optimize'
 import { K, U, places, read, req, row, run } from './optimize-fixtures'
 
 const AUDIT = { until: Date.parse('2026-12-22T12:00:00.000Z'), days: 30 }
 
 /** the file's first line for this many runs */
-const first = (runs: number) => `{"audit":"2026-12-22T12:00:00.000Z","days":30,"runs":${runs}}\n`
+const first = (runs: number) => `{"audit":"2026-12-22T12:00:00.000Z","days":30,"runs":${runs},"part":1,"parts":1}\n`
 
 /** the text of the file for these logs */
-const fileOf = (...logs: Log[]) => numbersOf(runsOf(logs).runs, places, AUDIT)
+const fileOf = (...logs: Log[]) => numbersOf(runsOf(logs).runs, places, AUDIT).join('')
 
 /** the lines of the runs, each parsed: all but the first */
 const lines = (text: string) =>
@@ -19,7 +19,7 @@ const lines = (text: string) =>
     .slice(1)
     .filter((line) => line !== '')
     .map((line) => JSON.parse(line))
-const linesOf = (...runs: Run[]) => lines(numbersOf(runs, places, AUDIT))
+const linesOf = (...runs: Run[]) => lines(numbersOf(runs, places, AUDIT).join(''))
 
 describe('The file of numbers', () => {
   test('is the two lines of the design, from the logs on', () => {
@@ -33,13 +33,13 @@ describe('The file of numbers', () => {
     )
     expect(fileOf(main, helper)).toBe(
       first(2) +
-        '{"kind":"main","ttl":"5m","start":"2026-12-01T00:00:00.000Z","end":"2026-12-01T00:10:00.000Z","folder":"/p/a","requests":2,"waits":1,"lostWaits":1,"lostTokens":100000,"costs":{"asItWas":250000,"fiveMinutes":250000,"oneHour":205000},"models":[{"model":"claude-opus-5-6","readPrice":0.05,"isAssumed":false,"requests":2,"read":0,"write5m":200000,"write1h":0,"more5m":0,"more1h":-100000}]}\n' +
-        '{"kind":"helper","ttl":"5m","start":"2026-12-01T00:00:00.000Z","end":"2026-12-01T00:20:00.000Z","folder":"/p/a","agentType":"code-reviewer","requests":3,"waits":2,"lostWaits":1,"lostTokens":100000,"costs":{"asItWas":265000,"fiveMinutes":375000,"oneHour":210000,"withPings":155000},"models":[{"model":"claude-opus-5-6","readPrice":0.05,"isAssumed":false,"requests":3,"read":100000,"write5m":200000,"write1h":0,"more5m":100000,"more1h":-100000,"morePings":-100000,"pinged":400000,"pingedThen":200000}]}\n',
+        '{"kind":"main","ttl":"5m","start":"2026-12-01T00:00:00.000Z","end":"2026-12-01T00:10:00.000Z","days":["2026-12-01"],"folder":"/p/a","requests":2,"waits":1,"lostWaits":1,"lostTokens":100000,"costs":{"asItWas":250000,"fiveMinutes":250000,"oneHour":205000},"models":[{"model":"claude-opus-5-6","readPrice":0.05,"isAssumed":false,"requests":2,"read":0,"write5m":200000,"write1h":0,"more5m":0,"more1h":-100000}]}\n' +
+        '{"kind":"helper","ttl":"5m","start":"2026-12-01T00:00:00.000Z","end":"2026-12-01T00:20:00.000Z","days":["2026-12-01"],"folder":"/p/a","agentType":"code-reviewer","requests":3,"waits":2,"lostWaits":1,"lostTokens":100000,"costs":{"asItWas":265000,"fiveMinutes":375000,"oneHour":210000,"withPings":155000},"models":[{"model":"claude-opus-5-6","readPrice":0.05,"isAssumed":false,"requests":3,"read":100000,"write5m":200000,"write1h":0,"more5m":100000,"more1h":-100000,"morePings":-100000,"pinged":400000,"pingedThen":200000}]}\n',
     )
   })
 
   test('has its first line alone with no run', () => {
-    expect(numbersOf([], places, AUDIT)).toBe(first(0))
+    expect(numbersOf([], places, AUDIT)).toEqual([first(0)])
   })
 
   test('has its lines in the order of the runs, a log\'s helper run last', () => {
@@ -113,4 +113,33 @@ describe('The file of numbers', () => {
     expect(lines(text).length).toBe(1)
     expect(text).not.toContain('SHOWN')
   })
+})
+
+test('every exported name is cleaned and cut by code points, with no extra fields', () => {
+  for (const raw of ['a\u0000b\u200ec\ud800d\u2028e\u2029f"g|h', '😀'.repeat(201), '/home/u/name']) {
+    const shown = raw.startsWith('😀') ? '😀'.repeat(99) + '…' + '😀'.repeat(100) : raw.replace(/[\p{Cc}\p{Cf}\p{Cs}\p{Zl}\p{Zp}]/gu, '?').replaceAll('"', "'")
+    const [line] = linesOf(run({ kind: 'helper', folder: raw, agentType: raw, requests: [req({ model: raw, write: 1 })] }))
+    expect(line.folder).toBe(shown.replace('/home/u/', '~/'))
+    expect(line.agentType).toBe(shown)
+    expect(line.models[0].model).toBe(shown)
+    expect(Object.keys(line)).toEqual(['kind', 'ttl', 'start', 'end', 'days', 'folder', 'agentType', 'requests', 'waits', 'lostWaits', 'lostTokens', 'costs', 'models'])
+    expect(Object.keys(line.models[0])).toEqual(['model', 'readPrice', 'isAssumed', 'requests', 'read', 'write5m', 'write1h', 'more5m', 'more1h', 'morePings', 'pinged', 'pingedThen'])
+  }
+})
+
+test('the rows and file use one set of summaries, owned by this call alone', () => {
+  let reads = 0
+  const request = req({ write: 100_000 })
+  Object.defineProperty(request, 'read', { get() { reads++; return 1000 } })
+  const runs = [run({ requests: [request] })]
+  const measured = measureRuns(runs, places)
+  const counted = reads
+  const file = measured.numbers(AUDIT)
+  const analysis = measured.analysis()
+  expect(reads).toBe(counted)
+  expect(file).toEqual(numbersOf(runs, places, AUDIT))
+  expect(analysis).toEqual(analysisOf(runs, places))
+  request.write = 200_000
+  expect(numbersOf(runs, places, AUDIT)).not.toEqual(file)
+  expect(analysisOf(runs, places).kinds[0]!.now).toBe(10_002_000)
 })

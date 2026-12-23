@@ -11,14 +11,13 @@ import {
   RANGE_BYTES,
   TEXTS,
   TOOL,
-  analysisOf,
   daysOf,
   inForce,
   isOptimize,
   isPersonsPrompt,
   logReader,
   lookText,
-  numbersOf,
+  measureRuns,
   placesOf,
   reportText,
   runsOf,
@@ -140,12 +139,19 @@ async function analyze($: EngineInterface, look: Look, isStopped: () => boolean)
   const force = await readForce($)
   const { logs, unread } = await readLogs($, look, isStopped)
   if (isStopped()) return TEXTS.STOPPED
+  // the engine's limit on a hook's own time stands still while a call is in flight, so the counting is done behind one:
+  // the runs and the file's text behind this one, and the report's rows behind the first write.
+  const folderComing = numbersFolder($)
   const { runs, neverWrote } = runsOf(logs)
+  const measured = measureRuns(runs, places)
   const { days, since, until, files, unlisted } = look
   const rows = logs.reduce((sum, log) => sum + log.broken, 0)
-  const path = await numbersPath($)
+  const parts = measured.numbers({ until, days })
+  const folder = await folderComing
   if (isStopped()) return TEXTS.STOPPED
-  const isWritten = path !== undefined && (await writeNumbers($, path, numbersOf(runs, places, { until, days })))
+  const writing = folder === undefined ? undefined : writeNumbers($, folder, parts, isStopped)
+  const analysis = measured.analysis()
+  const written = await writing
   const report = reportText({
     days,
     since,
@@ -153,8 +159,8 @@ async function analyze($: EngineInterface, look: Look, isStopped: () => boolean)
     logs: files.length - unread,
     unread: { logs: unread, folders: unlisted, rows },
     neverWrote,
-    analysis: analysisOf(runs, places),
-    file: isWritten ? path : undefined,
+    analysis,
+    files: written,
     force,
     places,
   })
@@ -164,19 +170,41 @@ async function analyze($: EngineInterface, look: Look, isStopped: () => boolean)
   return report
 }
 
-/** where the numbers of each run go: beside the folder of the plugin's logs, which is cleaned by age */
-async function numbersPath($: EngineInterface): Promise<string | undefined> {
+/** the plugin's data folder. the numbers of each run go there, beside the folder of its logs, which is cleaned by age */
+async function numbersFolder($: EngineInterface): Promise<string | undefined> {
   const env = await $.process.hookEnv().catch(() => null)
-  return env?.CLAUDE_PLUGIN_DATA ? `${env.CLAUDE_PLUGIN_DATA}/audit.jsonl` : undefined
+  return env?.CLAUDE_PLUGIN_DATA || undefined
 }
 
-/** whether the file was written. without it the report still stands, and says so */
-async function writeNumbers($: EngineInterface, path: string, numbers: string): Promise<boolean> {
-  try {
-    await $.fs.write(path, numbers)
-    return true
-  } catch {
-    return false
+/** the paths of the parts, once each is written: without one of them the report still stands, and says so */
+async function writeNumbers(
+  $: EngineInterface,
+  folder: string,
+  parts: readonly string[],
+  isStopped: () => boolean,
+): Promise<string[] | undefined> {
+  const paths = parts.map((_, i) => `${folder}/audit${i === 0 ? '' : `-${i + 1}`}.jsonl`)
+  for (const [i, path] of paths.entries()) {
+    if (isStopped()) return undefined
+    try {
+      await $.fs.write(path, parts[i]!)
+    } catch {
+      return undefined
+    }
+  }
+  await emptyParts($, folder, parts.length, isStopped)
+  return paths
+}
+
+/** empties the parts of an earlier audit that had more of them than this one: the engine has no call that removes a file */
+async function emptyParts($: EngineInterface, folder: string, last: number, isStopped: () => boolean): Promise<void> {
+  if (isStopped()) return
+  const entries = await $.fs.list(folder).catch(() => [])
+  for (const { name, kind, size } of entries) {
+    const part = /^audit-([1-9][0-9]*)\.jsonl$/.exec(name)
+    if (kind !== 'file' || size === 0 || part === null || Number(part[1]) <= last) continue
+    if (isStopped()) return
+    await $.fs.write(`${folder}/${name}`, '').catch(() => undefined)
   }
 }
 

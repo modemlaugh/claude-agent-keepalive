@@ -7,6 +7,8 @@ import type { Ttl } from './index'
 
 /** one answer of `$.fs.read` holds no more */
 export const RANGE_BYTES = 4_194_304
+/** one call of `$.fs.write` takes no more, in bytes of UTF-8 */
+export const PART_BYTES = 4_194_304
 /** costs are whole numbers of fortieths of a weighted token: each price is then a whole number, and so each limit is exact */
 export const COST_UNITS = 40
 
@@ -291,7 +293,7 @@ export function logReader(path: string, since: number): LogReader {
 // the runs
 
 export type Wait = { ms: number; cached: number; before: Ttl; isLost: boolean; lost: number }
-export type RunRequest = { id: string; ttl: Ttl; model?: string; read: number; write: number; wait?: Wait }
+export type RunRequest = { id: string; start: number; ttl: Ttl; model?: string; read: number; write: number; wait?: Wait }
 export type Run = {
   path: string
   kind: 'main' | 'headless' | 'helper'
@@ -379,9 +381,9 @@ function runOf(
     ...(agentType === undefined ? {} : { agentType }),
     requests: requests.flatMap((request, i) => {
       if (!isOwned(request)) return []
-      const { id, model, read, write } = request
+      const { id, start, model, read, write } = request
       const wait = i === 0 ? undefined : waitBetween(requests[i - 1]!, request, ttls.each[i - 1]!)
-      return [{ id, ttl: ttls.each[i]!, model, read, write, ...(wait ? { wait } : {}) }]
+      return [{ id, start, ttl: ttls.each[i]!, model, read, write, ...(wait ? { wait } : {}) }]
     }),
   }
 }
@@ -413,6 +415,7 @@ export type Choice = '5m' | '1h' | 'pings'
 const WRITE_5M = 1.25 * COST_UNITS
 const WRITE_1H = 2 * COST_UNITS
 const HOUR_MS = 3_600_000
+const DAY_MS = 86_400_000
 /** the most pings that a wait gets, by the read price in fortieths: ceil((1.25 - p) / p), without a division */
 const GIVE_UP: Readonly<Record<number, number>> = { 1: 49, 2: 24, 4: 12 }
 
@@ -426,7 +429,7 @@ const asItWas = ({ kind, ttl }: Run): How => (ttl === '1h' ? '1h' : kind === 'he
  * place of a read, below 0 when a write is spared, and `pings` is the tokens that pings read */
 type Moved = { more: number; pings: number }
 
-function movedBy(run: Run, { wait, read, model }: RunRequest, how: How): Moved {
+function movedBy(run: Run, { wait, read }: RunRequest, how: How, price: number): Moved {
   if (wait === undefined) return { more: 0, pings: 0 }
   const { ms, cached, before, isLost, lost } = wait
   // what the second request read of what was in the cache
@@ -440,7 +443,7 @@ function movedBy(run: Run, { wait, read, model }: RunRequest, how: How): Moved {
     return { more: ms >= HOUR_MS ? reread : 0, pings: 0 }
   }
   const due = Math.floor(ms / DEFAULT_CONFIG.pingAfterStartMs)
-  const most = GIVE_UP[readPrice(model) * COST_UNITS]!
+  const most = GIVE_UP[price * COST_UNITS]!
   // a lost wait may have had no pings, and a wait that began on one hour needed none
   if (how === 'kept') return { more: 0, pings: !isLost && before === '5m' ? Math.min(due, most) * cached : 0 }
   if (due > most) return { more: isLost ? 0 : reread, pings: most * cached }
@@ -449,22 +452,15 @@ function movedBy(run: Run, { wait, read, model }: RunRequest, how: How): Moved {
 
 const sum = <T>(items: readonly T[], of: (item: T) => number): number => items.reduce((total, item) => total + of(item), 0)
 
-/** one request's writes and reads: in fortieths of a weighted token */
-function requestCost(run: Run, request: RunRequest, how: How): number {
-  const { more, pings } = movedBy(run, request, how)
-  const price = readPrice(request.model) * COST_UNITS
-  return (how === '1h' ? WRITE_1H : WRITE_5M) * (request.write + more) + price * (request.read - more + pings)
-}
+/** one request's writes and reads, with what a choice moved between them: in fortieths of a weighted token */
+const costWith = (how: How, { read, write }: RunRequest, { more, pings }: Moved, price: number): number =>
+  (how === '1h' ? WRITE_1H : WRITE_5M) * (write + more) + price * COST_UNITS * (read - more + pings)
 
 /** the cost of a run's cache, its writes and its reads, under one choice: in fortieths of a weighted token */
-export function costOf(run: Run, choice: Choice): number {
-  return sum(run.requests, (request) => requestCost(run, request, choice))
-}
+export const costOf = (run: Run, choice: Choice): number => statsOf(run).at[choice]
 
 /** the cost as it was: at the run's own lifetime, and for a helper on five minutes with the pings that kept a wait */
-export function costNow(run: Run): number {
-  return sum(run.requests, (request) => requestCost(run, request, asItWas(run)))
-}
+export const costNow = (run: Run): number => statsOf(run).now
 
 // ---------------------------------------------------------------------------
 // the rows
@@ -484,7 +480,7 @@ export type Row = {
   now: number
   at: { '5m': number; '1h': number; pings?: number }
 }
-export type List = { rows: Row[]; rest: { rows: number; cost: number } }
+export type List = { rows: Row[]; rest: { rows: number; cost: number; assumed?: string[] } }
 export type Analysis = { runs: number; kinds: Row[]; models: List; types: List; folders: List }
 
 /** a list shows no more rows than this */
@@ -500,8 +496,8 @@ const kindOfRow = ({ kind, ttl }: Run): Kind => (kind === 'main' ? 'main' : kind
  * for what the log does not name */
 type Key = string | null | undefined
 
-/** a run in a row, with those of its requests that are the row's */
-type Part = { run: Run; requests: readonly RunRequest[] }
+/** a run in a row, with the numbers of those of its requests that are the row's */
+type Part = { run: Run; stats: Stats }
 type Keyed = Part & { key: Key }
 
 const keyText = (key: Key): string => (key === null ? TEMPORARY : (key ?? 'unknown'))
@@ -529,33 +525,43 @@ function byModel({ requests }: Run): Map<string | undefined, RunRequest[]> {
   return models
 }
 
-/** the counts that a row and a line of the file have */
-function counts(requests: readonly RunRequest[]) {
-  const waits = requests.flatMap((request) => (request.wait ? [request.wait] : []))
-  return {
-    requests: requests.length,
-    waits: waits.length,
-    lostWaits: waits.filter((wait) => wait.isLost).length,
-    lostTokens: sum(waits, (wait) => wait.lost),
-  }
+/** the numbers of some requests: a row and a line of the file are sums of these. the days are whole days since 1970 */
+type Stats = Record<'requests' | 'waits' | 'lostWaits' | 'lostTokens' | 'now', number> & {
+  days: Set<number>
+  at: Record<Choice, number>
 }
 
-/** the numbers of these runs, each with the requests that count here */
+const emptyStats = (): Stats => ({
+  days: new Set(),
+  requests: 0,
+  waits: 0,
+  lostWaits: 0,
+  lostTokens: 0,
+  now: 0,
+  at: { '5m': 0, '1h': 0, pings: 0 },
+})
+
+function addStats(to: Stats, from: Stats): void {
+  for (const day of from.days) to.days.add(day)
+  for (const field of ['requests', 'waits', 'lostWaits', 'lostTokens', 'now'] as const) to[field] += from[field]
+  for (const choice of ['5m', '1h', 'pings'] as const) to.at[choice] += from.at[choice]
+}
+
 function rowFor(kind: Kind, parts: readonly Part[]): Row {
-  const cost = (how: (run: Run) => How) =>
-    sum(parts, ({ run, requests }) => sum(requests, (request) => requestCost(run, request, how(run))))
+  const stats = emptyStats()
+  for (const part of parts) addStats(stats, part.stats)
   const on = (ttl: Ttl) => parts.filter(({ run }) => run.ttl === ttl).length
+  const { days, requests, waits, lostWaits, lostTokens, now, at } = stats
   return {
     kind,
     runs: { '5m': on('5m'), '1h': on('1h') },
-    days: new Set(parts.map(({ run }) => dayOf(run.start))).size,
-    ...counts(parts.flatMap(({ requests }) => requests)),
-    now: cost(asItWas),
-    at: {
-      '5m': cost(() => '5m'),
-      '1h': cost(() => '1h'),
-      ...(kind === 'helpers' ? { pings: cost(() => 'pings') } : {}),
-    },
+    days: days.size,
+    requests,
+    waits,
+    lostWaits,
+    lostTokens,
+    now,
+    at: { '5m': at['5m'], '1h': at['1h'], ...(kind === 'helpers' ? { pings: at.pings } : {}) },
   }
 }
 
@@ -578,7 +584,11 @@ function listOf(parts: readonly Keyed[], naming: (key: Key) => Pick<Row, 'name' 
     )
     .map(({ row }) => row)
   const left = all.slice(LIST_ROWS)
-  return { rows: all.slice(0, LIST_ROWS), rest: { rows: left.length, cost: sum(left, (row) => row.now) } }
+  const assumed = [...new Set(left.filter((row) => row.isAssumed).map((row) => row.name!))]
+  return {
+    rows: all.slice(0, LIST_ROWS),
+    rest: { rows: left.length, cost: sum(left, (row) => row.now), ...(assumed.length > 0 ? { assumed } : {}) },
+  }
 }
 
 /** what tells each run's folder from the others. a folder on a drive can have several spellings: the smallest stands
@@ -598,7 +608,11 @@ function folderKeys(runs: readonly Run[], places: Places): (run: Run) => Key {
 }
 
 export function analysisOf(runs: readonly Run[], places: Places): Analysis {
-  const whole = (run: Run, key: Key): Keyed => ({ run, requests: run.requests, key })
+  return measureRuns(runs, places).analysis()
+}
+
+function analysisFrom(runs: readonly Run[], places: Places, numbers: Map<Run, Measured>): Analysis {
+  const whole = (run: Run, key: Key): Keyed => ({ run, stats: numbers.get(run)!.stats, key })
   const folderOf = folderKeys(runs, places)
   /** a name from the log in quotes, so that none can look like `unknown` */
   const named = (key: Key, shown: (name: string) => string) => (typeof key === 'string' ? `"${shown(key)}"` : keyText(key))
@@ -609,7 +623,7 @@ export function analysisOf(runs: readonly Run[], places: Places): Analysis {
       return members.length > 0 ? [rowFor(kind, members.map((run) => whole(run, undefined)))] : []
     }),
     models: listOf(
-      runs.flatMap((run) => [...byModel(run)].map(([key, requests]) => ({ run, requests, key }))),
+      runs.flatMap((run) => numbers.get(run)!.models.map(({ key, stats }) => ({ run, stats, key }))),
       // a model is never null
       (key) => ({ name: named(key, nameShown), ...priceOf(key ?? undefined) }),
     ),
@@ -619,7 +633,7 @@ export function analysisOf(runs: readonly Run[], places: Places): Analysis {
     ),
     folders: listOf(
       runs.map((run) => whole(run, folderOf(run))),
-      (key) => ({ name: named(key, (path) => pathShown(path, places)) }),
+      (key) => ({ name: typeof key === 'string' ? folderName(key, places) : keyText(key) }),
     ),
   }
 }
@@ -627,61 +641,125 @@ export function analysisOf(runs: readonly Run[], places: Places): Analysis {
 // ---------------------------------------------------------------------------
 // the file of numbers
 
-/** what a line has for one model of its run: the token sums that price it again with other prices */
-function modelLine(run: Run, model: string | undefined, requests: readonly RunRequest[]) {
-  const moved = (how: How) => {
-    const each = requests.map((request) => movedBy(run, request, how))
-    return { more: sum(each, ({ more }) => more), pings: sum(each, ({ pings }) => pings) }
+/** the numbers of one model of a run, in one pass over its requests, and what its line in the file has: the token sums
+ * that price it again with other prices */
+function modelNumbers(run: Run, model: string | undefined, requests: readonly RunRequest[]) {
+  const { readPrice: price, isAssumed } = priceOf(model)
+  const isHelper = run.kind === 'helper'
+  const own = asItWas(run)
+  const stats = emptyStats()
+  const tokens = { read: 0, write5m: 0, write1h: 0, more5m: 0, more1h: 0 }
+  const pinged = { morePings: 0, pinged: 0, pingedThen: 0 }
+  for (const request of requests) {
+    stats.days.add(Math.floor(request.start / DAY_MS))
+    stats.requests += 1
+    if (request.wait) {
+      stats.waits += 1
+      stats.lostWaits += Number(request.wait.isLost)
+      stats.lostTokens += request.wait.lost
+    }
+    const five = movedBy(run, request, '5m', price)
+    const hour = movedBy(run, request, '1h', price)
+    const pings = movedBy(run, request, 'pings', price)
+    const now = own === '5m' ? five : own === '1h' ? hour : movedBy(run, request, own, price)
+    stats.at['5m'] += costWith('5m', request, five, price)
+    stats.at['1h'] += costWith('1h', request, hour, price)
+    stats.at.pings += costWith('pings', request, pings, price)
+    stats.now += costWith(own, request, now, price)
+    tokens.read += request.read
+    tokens[request.ttl === '5m' ? 'write5m' : 'write1h'] += request.write
+    tokens.more5m += five.more
+    tokens.more1h += hour.more
+    pinged.morePings += pings.more
+    pinged.pinged += pings.pings
+    pinged.pingedThen += now.pings
   }
-  const written = (ttl: Ttl) => sum(requests, (request) => (request.ttl === ttl ? request.write : 0))
-  const pinged = () => {
-    const { more, pings } = moved('pings')
-    return { morePings: more, pinged: pings, pingedThen: moved(asItWas(run)).pings }
-  }
-  return {
+  const line = {
     model: model === undefined ? null : nameShown(model),
-    ...priceOf(model),
-    requests: requests.length,
-    read: sum(requests, (request) => request.read),
-    write5m: written('5m'),
-    write1h: written('1h'),
-    more5m: moved('5m').more,
-    more1h: moved('1h').more,
-    ...(run.kind === 'helper' ? pinged() : {}),
+    readPrice: price,
+    isAssumed,
+    requests: stats.requests,
+    ...tokens,
+    ...(isHelper ? pinged : {}),
+  }
+  return { key: model, stats, line }
+}
+
+/** a run's numbers, and those of each of its models */
+type Measured = { stats: Stats; models: ReturnType<typeof modelNumbers>[] }
+
+function measured(run: Run): Measured {
+  const models = [...byModel(run)].map(([model, requests]) => modelNumbers(run, model, requests))
+  const stats = emptyStats()
+  for (const model of models) addStats(stats, model.stats)
+  return { stats, models }
+}
+
+const statsOf = (run: Run): Stats => measured(run).stats
+
+/** the report's rows and the file's parts from one count of the runs, which can hold more than a million requests. the
+ * counting is done here, once. each of the two only adds up */
+export function measureRuns(runs: readonly Run[], places: Places) {
+  const numbers = new Map(runs.map((run) => [run, measured(run)]))
+  return {
+    analysis: () => analysisFrom(runs, places, numbers),
+    numbers: (audit: Audit) => partsFrom(runs, places, audit, numbers),
   }
 }
 
 /** one run as the file has it. no id of a message and no path of a log */
-function runLine(run: Run, folder: Key, places: Places) {
+function runLine(run: Run, folder: Key, places: Places, { stats, models }: Measured) {
   const isHelper = run.kind === 'helper'
-  const cost = (choice: Choice) => costOf(run, choice) / COST_UNITS
   return {
     kind: run.kind,
     ttl: run.ttl,
     start: new Date(run.start).toISOString(),
     end: new Date(run.end).toISOString(),
+    days: [...stats.days].sort((a, b) => a - b).map((day) => dayOf(day * DAY_MS)),
     folder: typeof folder === 'string' ? pathShown(folder, places) : folder === null ? TEMPORARY : null,
     ...(isHelper ? { agentType: run.agentType === undefined ? null : nameShown(run.agentType) } : {}),
-    ...counts(run.requests),
+    requests: stats.requests,
+    waits: stats.waits,
+    lostWaits: stats.lostWaits,
+    lostTokens: stats.lostTokens,
     costs: {
-      asItWas: costNow(run) / COST_UNITS,
-      fiveMinutes: cost('5m'),
-      oneHour: cost('1h'),
-      ...(isHelper ? { withPings: cost('pings') } : {}),
+      asItWas: stats.now / COST_UNITS,
+      fiveMinutes: stats.at['5m'] / COST_UNITS,
+      oneHour: stats.at['1h'] / COST_UNITS,
+      ...(isHelper ? { withPings: stats.at.pings / COST_UNITS } : {}),
     },
-    models: [...byModel(run)].map(([model, requests]) => modelLine(run, model, requests)),
+    models: models.map((model) => model.line),
   }
 }
 
-/** the whole text of the file of numbers: a line of JSON for the audit, then one for each run. the audit's time tells
- * a report whether the file is its own */
-export function numbersOf(runs: readonly Run[], places: Places, { until, days }: { until: number; days: number }): string {
+type Audit = { until: number; days: number }
+
+/** the file of numbers in its parts, since one write takes no more than `PART_BYTES`: in each a line of JSON for the
+ * audit, then one for each run, never cut. the audit's time tells a report whether a part is its own */
+export function numbersOf(runs: readonly Run[], places: Places, audit: Audit): string[] {
+  return measureRuns(runs, places).numbers(audit)
+}
+
+function partsFrom(runs: readonly Run[], places: Places, { until, days }: Audit, numbers: Map<Run, Measured>): string[] {
   const folderOf = folderKeys(runs, places)
-  const lines = [
-    { audit: new Date(until).toISOString(), days, runs: runs.length },
-    ...runs.map((run) => runLine(run, folderOf(run), places)),
-  ]
-  return lines.map((line) => `${JSON.stringify(line)}\n`).join('')
+  const encoder = new TextEncoder()
+  const first = (part: number, parts: number) =>
+    `${JSON.stringify({ audit: new Date(until).toISOString(), days, runs: runs.length, part, parts })}\n`
+  // how many parts there are is known at the end. there are never more than runs, so no first line is longer than this one
+  const room = PART_BYTES - encoder.encode(first(runs.length, runs.length)).length
+  const parts: string[][] = [[]]
+  let size = 0
+  for (const run of runs) {
+    const line = `${JSON.stringify(runLine(run, folderOf(run), places, numbers.get(run)!))}\n`
+    const bytes = encoder.encode(line).length
+    if (size + bytes > room && size > 0) {
+      parts.push([])
+      size = 0
+    }
+    parts.at(-1)!.push(line)
+    size += bytes
+  }
+  return parts.map((lines, i) => first(i + 1, parts.length) + lines.join(''))
 }
 
 // ---------------------------------------------------------------------------
@@ -810,6 +888,13 @@ const unreadLine = ({ unread }: InForce): string[] =>
 const AGENT_FILE =
   "An agent's own file can decide for that agent, with cacheTtl under experimental. The plugin does not read agent files."
 
+/** in every answer: Claude then has the settings' names also when it cannot reach the documentation */
+const LOOKED_AT =
+  'The places that the plugin looked at, the first that is set decides. For the main conversation: ' +
+  'FORCE_PROMPT_CACHING_5M, CLAUDE_CODE_PROMPT_CACHE_TTL, promptCacheTtl in a settings file, ENABLE_PROMPT_CACHING_1H. ' +
+  'For everything else: FORCE_PROMPT_CACHING_5M, CLAUDE_CODE_SUBAGENT_PROMPT_CACHE_TTL, subagentPromptCacheTtl in a ' +
+  "settings file, an agent's own file (not read), ENABLE_PROMPT_CACHING_1H."
+
 export function settingsText(force: InForce, places: Places): string {
   const line = (of: keyof typeof LIFETIMES, label: string) =>
     `${label}: ${inForceText(force[of], LIFETIMES[of].key)}.${force[of].level === 'policy' ? ` ${MANAGED}` : ''}`
@@ -818,11 +903,12 @@ export function settingsText(force: InForce, places: Places): string {
   const file = places.config === undefined ? undefined : quotedPath(`${places.config}/settings.json`, places)
   return [
     ...(force.isOff ? ['Prompt caching is off: the environment variable DISABLE_PROMPT_CACHING is set.'] : []),
-    line('main', 'Main conversation'),
+    line('main', 'Main conversation, headless runs too'),
     line('others', 'Everything else, helpers too'),
     ...(canAgentFileDecide ? [AGENT_FILE] : []),
     ...(file === undefined ? [] : [`The user's settings file: ${file}.`]),
     ...unreadLine(force),
+    LOOKED_AT,
   ].join('\n')
 }
 
@@ -834,8 +920,8 @@ type Report = {
   unread: { logs: number; folders: number; rows: number }
   neverWrote: number
   analysis: Analysis
-  /** the file of numbers that was written: absent when it could not be */
-  file?: string
+  /** the parts of the file of numbers that were written: absent when one could not be */
+  files?: string[]
   force: InForce
   places: Places
 }
@@ -919,7 +1005,11 @@ function section(
     rest.rows === 1
       ? `1 more row, which cost less, is not shown: ${amount}.`
       : `${counted(rest.rows)} more rows, which cost less, are not shown: ${amount} together.`
-  return ['', `## ${heading}`, '', ...note, ...table(rows, titles, naming), ...(rest.rows === 0 ? [] : ['', more])]
+  const { assumed = [] } = rest
+  const others = assumed.length > LIST_ROWS ? ` and ${counted(assumed.length - LIST_ROWS)} more` : ''
+  const prices =
+    assumed.length === 0 ? '' : ` The read price of these is assumed, 0.1: ${assumed.slice(0, LIST_ROWS).join(', ')}${others}.`
+  return ['', `## ${heading}`, '', ...note, ...table(rows, titles, naming), ...(rest.rows === 0 ? [] : ['', more + prices])]
 }
 
 /** the tables with the sentences on them, or what stands in their place with no run */
@@ -936,7 +1026,7 @@ function tables({ analysis: { kinds, models, types, folders }, neverWrote }: Rep
     '',
     `A wait is 5 minutes or more between two requests of one run. It is lost when the cache was gone after it. ${never}`,
     '',
-    'Days are the different calendar days (UTC) on which the runs started. "As it was" is each run at its own lifetime. ' +
+    'Days are the different calendar days (UTC) on which there were requests. "As it was" is each run at its own lifetime. ' +
       '"At 5 minutes" is without pings, for helpers too. "With pings" is an estimate of this plugin\'s pings, one for each ' +
       `${DEFAULT_CONFIG.pingAfterStartMs / 1000} seconds of a wait. A helper's wait on 5 minutes that was not lost was kept ` +
       'by pings, and "As it was" counts them.',
@@ -950,12 +1040,18 @@ function tables({ analysis: { kinds, models, types, folders }, neverWrote }: Rep
 }
 
 /** what the report says of the file of numbers. its audit's time tells Claude whether a file is this report's */
-function fileLines({ file, until, analysis, places }: Report): string[] {
-  if (file === undefined) return ['It could not be written. If one is there, it is of an earlier audit: do not use it.']
+function fileLines({ files, until, analysis, places }: Report): string[] {
+  if (files === undefined) return ['It could not be written. If one is there, it is of an earlier audit: do not use it.']
+  const names = files.map((file) => quotedPath(file, places))
+  const time = new Date(until).toISOString()
+  const count = things(analysis.runs, 'run', 'runs')
   return [
-    `${quotedPath(file, places)} has the audit in its first line, ${new Date(until).toISOString()}, and then one line of ` +
-      `JSON for each run, ${things(analysis.runs, 'run', 'runs')}. If the first line has another time, the file is of ` +
-      'another audit: do not use it. The next audit writes over it.',
+    names.length === 1
+      ? `${names[0]} has the audit in its first line, ${time}, and then one line of JSON for each run, ${count}. If the ` +
+        'first line has another time, the file is of another audit: do not use it. The next audit writes over it.'
+      : `${names.slice(0, -1).join(', ')} and ${names.at(-1)} have the audit in the first line of each, ${time}, and then ` +
+        `one line of JSON for each run, ${count} in all. If the first line of one has another time, it is of another ` +
+        'audit: do not use it. The next audit writes over them.',
     '',
     'Its costs are in weighted tokens. To price a choice with other ratios, add up over the `models` of a run: write ' +
       'price * (write5m + write1h + more) + read price * (read - more + pings). At 5 minutes: more5m, no pings. At 1 ' +

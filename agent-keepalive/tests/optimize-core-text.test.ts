@@ -4,7 +4,7 @@
 import { describe, expect, test } from 'claude-code/testing'
 import { analysisOf, reportText, settingsText, lookText } from '../hooks/core/optimize'
 import type { Analysis, Deciding, InForce, Kind, List, Row } from '../hooks/core/optimize'
-import { Y, places } from './optimize-fixtures'
+import { Y, places, SETTINGS_PLACES } from './optimize-fixtures'
 
 const NONE_OPENED = 'None was opened: only names, sizes and dates were looked at.'
 const ASK =
@@ -100,39 +100,39 @@ describe('What settings answers', () => {
   test('names each level, for both lifetimes', () => {
     for (const [deciding, main, others] of levels)
       expect(settingsText(force({ main: deciding, others: deciding }), places), deciding.level).toBe(
-        `Main conversation: ${deciding.ttl}, from ${main}.\n` +
+        `Main conversation, headless runs too: ${deciding.ttl}, from ${main}.\n` +
           `Everything else, helpers too: ${deciding.ttl}, from ${others}.\n` +
-          `${deciding.level === 'ENABLE_PROMPT_CACHING_1H' ? `${AGENT_FILE}\n` : ''}${FILE_LINE}`,
+          `${deciding.level === 'ENABLE_PROMPT_CACHING_1H' ? `${AGENT_FILE}\n` : ''}${FILE_LINE}\n${SETTINGS_PLACES}`,
       )
   })
 
   test('says for the default that it depends on the billing', () => {
     expect(settingsText(force({ main: { level: 'user', ttl: '1h' } }), places)).toBe(
-      "Main conversation: 1h, from promptCacheTtl in the user's settings file.\n" +
-        `Everything else, helpers too: ${DEFAULT_WORDS}.\n${AGENT_FILE}\n${FILE_LINE}`,
+      ("Main conversation, headless runs too: 1h, from promptCacheTtl in the user's settings file.\n" +
+        `Everything else, helpers too: ${DEFAULT_WORDS}.\n${AGENT_FILE}\n${FILE_LINE}`) + `\n${SETTINGS_PLACES}`,
     )
   })
 
   test('says who can change a managed setting, after the lifetime that it decides', () => {
     const policy: Deciding = { level: 'policy', ttl: '5m' }
     expect(settingsText(force({ main: policy, others: policy }), places)).toBe(
-      `Main conversation: 5m, from promptCacheTtl in the managed settings. ${MANAGED}\n` +
-        `Everything else, helpers too: 5m, from subagentPromptCacheTtl in the managed settings. ${MANAGED}\n${FILE_LINE}`,
+      (`Main conversation, headless runs too: 5m, from promptCacheTtl in the managed settings. ${MANAGED}\n` +
+        `Everything else, helpers too: 5m, from subagentPromptCacheTtl in the managed settings. ${MANAGED}\n${FILE_LINE}`) + `\n${SETTINGS_PLACES}`,
     )
   })
 
   test('says that caching is off before the other lines', () => {
     expect(settingsText(force({ isOff: true }), places)).toBe(
-      'Prompt caching is off: the environment variable DISABLE_PROMPT_CACHING is set.\n' +
-        `Main conversation: ${DEFAULT_WORDS}.\nEverything else, helpers too: ${DEFAULT_WORDS}.\n${AGENT_FILE}\n${FILE_LINE}`,
+      ('Prompt caching is off: the environment variable DISABLE_PROMPT_CACHING is set.\n' +
+        `Main conversation, headless runs too: ${DEFAULT_WORDS}.\nEverything else, helpers too: ${DEFAULT_WORDS}.\n${AGENT_FILE}\n${FILE_LINE}`) + `\n${SETTINGS_PLACES}`,
     )
   })
 
-  test('names the reads that failed in the last line', () => {
+  test('names the reads that failed before the places', () => {
     const unread = force({
       unread: ['FORCE_PROMPT_CACHING_5M', 'policy', 'flag', 'local', 'project', 'user', 'DISABLE_PROMPT_CACHING'],
     })
-    expect(settingsText(unread, places).split('\n').at(-1)).toBe(
+    expect(settingsText(unread, places).split('\n').at(-2)).toBe(
       'Could not be read, and counted as not set: the environment variable FORCE_PROMPT_CACHING_5M, ' +
         'the managed settings, the settings given with --settings, the project\'s local settings file, ' +
         "the project's settings file, the user's settings file, the environment variable DISABLE_PROMPT_CACHING.",
@@ -141,18 +141,18 @@ describe('What settings answers', () => {
 
   test('leaves out the line of the file when there is no configuration folder', () => {
     expect(settingsText(force({ unread: ['policy', 'project'] }), { temp: [] })).toBe(
-      `Main conversation: ${DEFAULT_WORDS}.\nEverything else, helpers too: ${DEFAULT_WORDS}.\n${AGENT_FILE}\n` +
-        "Could not be read, and counted as not set: the managed settings, the project's settings file.",
+      (`Main conversation, headless runs too: ${DEFAULT_WORDS}.\nEverything else, helpers too: ${DEFAULT_WORDS}.\n${AGENT_FILE}\n` +
+        "Could not be read, and counted as not set: the managed settings, the project's settings file.") + `\n${SETTINGS_PLACES}`,
     )
   })
 
   test('holds a managed level, caching off and failed reads together, with no line of the file', () => {
     const all = force({ isOff: true, main: { level: 'policy', ttl: '1h' }, unread: ['policy', 'project'] })
     expect(settingsText(all, { temp: [] })).toBe(
-      'Prompt caching is off: the environment variable DISABLE_PROMPT_CACHING is set.\n' +
-        `Main conversation: 1h, from promptCacheTtl in the managed settings. ${MANAGED}\n` +
+      ('Prompt caching is off: the environment variable DISABLE_PROMPT_CACHING is set.\n' +
+        `Main conversation, headless runs too: 1h, from promptCacheTtl in the managed settings. ${MANAGED}\n` +
         `Everything else, helpers too: ${DEFAULT_WORDS}.\n${AGENT_FILE}\n` +
-        "Could not be read, and counted as not set: the managed settings, the project's settings file.",
+        "Could not be read, and counted as not set: the managed settings, the project's settings file.") + `\n${SETTINGS_PLACES}`,
     )
   })
 
@@ -171,7 +171,7 @@ describe('What settings answers', () => {
   })
 
   test('writes the file\'s path cleaned and whole, also in a temporary folder', () => {
-    const last = (config: string) => settingsText(force(), { ...places, config }).split('\n').at(-1)
+    const last = (config: string) => settingsText(force(), { ...places, config }).split('\n').at(-2)
     const long = `/tmp/${'c'.repeat(300)}`
     expect(last(long)).toBe(`The user's settings file: "${long}/settings.json".`)
     expect(last('/home/u/a\nb"c')).toBe(`The user's settings file: "~/a?b'c/settings.json".`)
@@ -266,7 +266,7 @@ const report = (over: Partial<Report> = {}) =>
     unread: { logs: 1, folders: 0, rows: 3 },
     neverWrote: 7,
     analysis: ANALYSIS,
-    file: FILE,
+    files: [FILE],
     force: force(),
     places,
     ...over,
@@ -297,7 +297,7 @@ const EXAMPLE = [
   '',
   'A wait is 5 minutes or more between two requests of one run. It is lost when the cache was gone after it. 7 runs never wrote to the cache and are in no row.',
   '',
-  'Days are the different calendar days (UTC) on which the runs started. "As it was" is each run at its own lifetime. "At 5 minutes" is without pings, for helpers too. "With pings" is an estimate of this plugin\'s pings, one for each 270 seconds of a wait. A helper\'s wait on 5 minutes that was not lost was kept by pings, and "As it was" counts them.',
+  'Days are the different calendar days (UTC) on which there were requests. "As it was" is each run at its own lifetime. "At 5 minutes" is without pings, for helpers too. "With pings" is an estimate of this plugin\'s pings, one for each 270 seconds of a wait. A helper\'s wait on 5 minutes that was not lost was kept by pings, and "As it was" counts them.',
   '',
   '## By model',
   '',
@@ -333,10 +333,11 @@ const EXAMPLE = [
   '',
   '## In force now, in this session\'s folder',
   '',
-  'Main conversation: 1h, from promptCacheTtl in the user\'s settings file.',
+  'Main conversation, headless runs too: 1h, from promptCacheTtl in the user\'s settings file.',
   'Everything else, helpers too: the default, which depends on how the use is billed; the lifetime in use in the report\'s table shows what it was.',
   'An agent\'s own file can decide for that agent, with cacheTtl under experimental. The plugin does not read agent files.',
   'The user\'s settings file: "~/.claude/settings.json".',
+  SETTINGS_PLACES,
   '',
   '## The file of numbers',
   '',
@@ -454,7 +455,7 @@ describe('The report', () => {
   })
 
   test('says that the file could not be written, and names none', () => {
-    const text = report({ file: undefined })
+    const text = report({ files: undefined })
     expect(under(text, 'The file of numbers')).toBe(
       'It could not be written. If one is there, it is of an earlier audit: do not use it.',
     )
@@ -464,7 +465,7 @@ describe('The report', () => {
   test('writes the file\'s path cleaned and whole, the time of its audit, and one run in the singular', () => {
     const long = 'd'.repeat(300)
     const text = report({
-      file: `/home/u/${long}\n/audit.jsonl`,
+      files: [`/home/u/${long}\n/audit.jsonl`],
       until: Date.parse('2026-12-21T23:59:59.999Z'),
       analysis: { ...ANALYSIS, runs: 1 },
     })
@@ -491,4 +492,15 @@ describe('The report', () => {
     const table = under(report({ analysis: { ...ANALYSIS, models } }), 'By model').split('\n\n').at(-1)!
     expect(rows(table).map((cells) => cells[2])).toEqual(['0.025', '0.05', '0.1, assumed'])
   })
+})
+
+test('two and three parts are all named, in order, in the words of the design', () => {
+  const part = (n: number) => `/home/u/d/audit${n === 1 ? '' : `-${n}`}.jsonl`
+  const first = (files: string[]) =>
+    under(report({ files, analysis: { ...ANALYSIS, runs: 20_000 } }), 'The file of numbers').split('\n')[0]
+  const rest =
+    ' have the audit in the first line of each, 2026-12-22T12:00:00.000Z, and then one line of JSON for each run, 20,000 runs in all. ' +
+    'If the first line of one has another time, it is of another audit: do not use it. The next audit writes over them.'
+  expect(first([part(1), part(2)])).toBe(`"~/d/audit.jsonl" and "~/d/audit-2.jsonl"${rest}`)
+  expect(first([part(1), part(2), part(3)])).toBe(`"~/d/audit.jsonl", "~/d/audit-2.jsonl" and "~/d/audit-3.jsonl"${rest}`)
 })

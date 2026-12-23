@@ -230,7 +230,7 @@ describe("an engine call that fails: the answer is the design's, without the err
     markedLog(o)
     o.fails = (event) => event === 'settings.read'
     const answers = [await call($, { action: 'settings' }), await report($)]
-    expect(answers[0]!.split('\n').at(-1)).toBe(`Could not be read, and counted as not set: ${ALL_SOURCES}.`)
+    expect(answers[0]!.split('\n').at(-2)).toBe(`Could not be read, and counted as not set: ${ALL_SOURCES}.`)
     expect(answers[1]).toContain(`\nCould not be read, and counted as not set: ${ALL_SOURCES}.\n`)
     nothingMarked(o, answers)
     expect(endings(o)).toEqual(Array(3).fill('agent-keepalive: returned'))
@@ -243,7 +243,7 @@ describe("an engine call that fails: the answer is the design's, without the err
     await command($)
     const answers = [await look($), await call($, { action: 'settings' })]
     expect(answers[0]).toBe(TEXTS.NO_FOLDER)
-    expect(answers[1]!.split('\n').slice(1)).toEqual([
+    expect(answers[1]!.split('\n').slice(1, -1)).toEqual([
       expect.stringContaining('Everything else, helpers too: the default'),
       "An agent's own file can decide for that agent, with cacheTtl under experimental. The plugin does not read agent files.",
       'Could not be read, and counted as not set: the environment variable FORCE_PROMPT_CACHING_5M, the environment variable CLAUDE_CODE_PROMPT_CACHE_TTL, the environment variable CLAUDE_CODE_SUBAGENT_PROMPT_CACHE_TTL, the environment variable ENABLE_PROMPT_CACHING_1H, the environment variable DISABLE_PROMPT_CACHING.',

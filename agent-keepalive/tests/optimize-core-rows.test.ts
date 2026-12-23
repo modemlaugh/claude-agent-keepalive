@@ -70,12 +70,12 @@ describe('The rows of the kinds', () => {
 })
 
 describe('The days of a row', () => {
-  test('are the different UTC days on which its runs started', () => {
-    const starting = (at: number) => U('/p/a', 1, { start: at, end: at })
+  test('are the different UTC days of its requests', () => {
+    const starting = (at: number) => run({ requests: [req({ start: at, write: 100_000 })] })
     const two = analysis([starting(T + DAY - 1), starting(T + DAY), starting(T + DAY * 1.5)])
     expect([two.kinds[0]!.days, two.folders.rows[0]!.days]).toEqual([2, 2])
-    const one = analysis([U('/p/a', 1, { start: T, end: T + 2 * DAY })])
-    expect([one.kinds[0]!.days, one.folders.rows[0]!.days]).toEqual([1, 1])
+    const one = analysis([run({ start: T, end: T + 2 * DAY, requests: [req({ start: T, write: 1 }), req({ start: T + 2 * DAY, write: 1 })] })])
+    expect([one.kinds[0]!.days, one.folders.rows[0]!.days]).toEqual([2, 2])
   })
 
   test('are its own for each agent type', () => {
@@ -171,7 +171,7 @@ function threeHelpers(): Run[] {
   const written = (model: string | undefined) => req({ model, write: 100_000 })
   const kept = (model: string | undefined) => req({ model, read: 90_000, write: 10_000, wait: wait({ isLost: false }) })
   const lost = (model: string) => req({ model, read: 10_000, write: 90_000, wait: wait({ isLost: true, lost: 90_000 }) })
-  const helper = (day: number, over: Partial<Run>) => run({ kind: 'helper', start: T + day * DAY, end: T + day * DAY, ...over })
+  const helper = (day: number, over: Partial<Run>) => run({ kind: 'helper', start: T + day * DAY, end: T + day * DAY, ...over, requests: over.requests?.map(request => ({ ...request, start: T + day * DAY })) ?? [] })
   const opus = 'claude-opus-5-6'
   const fable = 'claude-fable-5-2'
   return [
@@ -259,7 +259,8 @@ describe('A long list', () => {
   test('has the same limit for the models and the agent types', () => {
     const models = analysis(several(21, (s) => run({ requests: [req({ model: `m-${s}`, write: 100_000 * s })] }))).models
     const types = analysis(several(21, (s) => U('/p/a', s, { kind: 'helper', agentType: `t-${s}` }))).types
-    for (const list of [models, types]) expect([list.rows.length, list.rest]).toEqual([20, { rows: 1, cost: 5_000_000 }])
+    for (const list of [models, types]) expect([list.rows.length, list.rest.rows, list.rest.cost]).toEqual([20, 1, 5_000_000])
+    expect(models.rest.assumed).toEqual(['"m-1"'])
   })
 })
 
@@ -286,6 +287,11 @@ describe('The names of the rows', () => {
     for (const runs of [mixed, [...mixed].reverse()])
       expect(names(analysis(runs, none).folders)).toEqual(['"C:/P/WORK"', '"C:/P/WORK"'])
     expect(names(analysis([Y('/p/a'), Y('/p/A')], none).folders)).toEqual(['"/p/A"', '"/p/a"'])
+  })
+
+  test('take a folder on a drive as one, written with either slash and with one at its end', () => {
+    const { folders } = analysis([U('C:\\P\\Work'), U('c:/p/work'), U('C:\\P\\Work\\')], placesFor({}))
+    expect(folders.rows.map((row) => [row.name, row.runs['5m']])).toEqual([['"C:\\P\\Work"', 3]])
   })
 
   test('clean an agent type and a model, and keep the home folder\'s path', () => {
@@ -323,4 +329,49 @@ test('the order of the runs changes nothing, and the input stays', () => {
   const fixed = frozen({ ...places, temp: [...places.temp] })
   const forward = analysisOf(frozen(runs), fixed)
   expect(analysisOf(frozen([...runs].reverse()), fixed)).toEqual(forward)
+})
+
+test('each model counts only its own request days', () => {
+  const found = analysis([run({ requests: [req({ start: T, write: 1 }), req({ start: T + 2 * DAY, model: 'other', write: 1 })] })])
+  expect(found.kinds[0]!.days).toBe(2)
+  expect(found.models.rows.map(row => row.days)).toEqual([1, 1])
+})
+
+test('every long list orders the full names and uses the cost as it was for its rest', () => {
+  const runs = Array.from({ length: 25 }, (_, n) => run({
+    kind: 'helper', ttl: '1h', folder: `/p/${String(n).padStart(2, '0')}`, agentType: `t${String(n).padStart(2, '0')}`,
+    requests: [req({ model: `m${String(n).padStart(2, '0')}`, ttl: '1h', write: (25 - n) * 100_000 })],
+  }))
+  const found = analysis(runs)
+  for (const [list, prefix] of [[found.models, 'm'], [found.types, 't'], [found.folders, '/p/']] as const) {
+    expect(list.rows.map(row => row.name)).toEqual(Array.from({ length: 20 }, (_, n) => `"${prefix}${String(n).padStart(2, '0')}"`))
+    expect([list.rest.rows, list.rest.cost]).toEqual([5, 120_000_000])
+  }
+})
+
+test('raw model and agent names stay separate after cleaning, and ties use code units', () => {
+  const runs = ['z', 'ä', 'a\nb', 'a?b', 'unknown'].map(name => run({ kind: 'helper', agentType: name, requests: [req({ model: name, write: 1 })] }))
+  const found = analysis(runs)
+  for (const list of [found.models, found.types]) expect(list.rows.map(row => row.name)).toEqual(['"a?b"', '"a?b"', '"unknown"', '"z"', '"ä"'])
+})
+
+test('each kind keeps its own model and folder row even when the name is shared', () => {
+  const same = [U('/p/a'), U('/p/a', 1, HEADLESS), H('/p/a', 1, HEADLESS), U('/p/a', 1, HELPER)]
+  const found = analysis(same)
+  for (const list of [found.models, found.folders]) {
+    expect(list.rows.map(row => [row.kind, row.runs])).toEqual([
+      ['headless-1h', { '5m': 0, '1h': 1 }],
+      ['main', { '5m': 1, '1h': 0 }],
+      ['headless-5m', { '5m': 1, '1h': 0 }],
+      ['helpers', { '5m': 1, '1h': 0 }],
+    ])
+  }
+})
+
+test('folders that clean to the same name still have separate rows', () => {
+  const found = analysis([U('/p/a\nb'), U('/p/a?b')])
+  expect(found.folders.rows.map(row => [row.name, row.runs])).toEqual([
+    ['"/p/a?b"', { '5m': 1, '1h': 0 }],
+    ['"/p/a?b"', { '5m': 1, '1h': 0 }],
+  ])
 })

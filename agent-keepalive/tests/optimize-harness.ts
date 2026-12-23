@@ -76,6 +76,8 @@ export type Optimize = {
   holdReminder?: (event: string) => Promise<void> | undefined
   /** while set, a read of the reminder's value is answered without its version */
   isUnversioned?: boolean
+  /** what the engine's answer with the hooks' environment waits for */
+  holdEnv?: () => Promise<void>
   /** what each write of a file waits for */
   holdWrite?: () => Promise<void>
   /** while set, what each read or listing waits for */
@@ -123,6 +125,7 @@ export async function optimize($: Engine, on: On, options: Options = {}): Promis
   } as unknown as Optimize
   const refused = { deny: ERROR_WORDS }
   on('*', async (_$, e, next) => {
+    if (next.event === 'process.hookEnv') await o.holdEnv?.()
     o.heard.push({ event: next.event, plugin: next.origin.plugin, input: { ...(e as Input) } })
     if ((e as Input).key === 'reminder') {
       await o.holdReminder?.(next.event)
@@ -171,7 +174,10 @@ export async function optimize($: Engine, on: On, options: Options = {}): Promis
   })
   on('fs.write', async (_$, e) => {
     await o.holdWrite?.()
-    if (o.fails('fs.write', e as unknown as Input)) return refused as never
+    // the engine takes no more in one write
+    const isTooLarge = new TextEncoder().encode(e.text).length > 4_194_304
+    if (isTooLarge || o.fails('fs.write', e as unknown as Input)) return refused as never
+    o.files.set(e.path, { bytes: bytesOf(e.text), mtimeMs: NOW })
     o.w.files.set(e.path, e.text)
     o.w.writes.push({ path: e.path, text: e.text })
     return { value: undefined }

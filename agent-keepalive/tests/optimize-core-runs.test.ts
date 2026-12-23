@@ -24,7 +24,7 @@ describe('The kinds of runs', () => {
       start: T,
       end: T,
       folder: '/p/a',
-      requests: [{ id: 'A', ttl: '5m', model: 'claude-opus-5-6', read: 0, write: 9 }],
+      requests: [{ id: 'A', start: T, ttl: '5m', model: 'claude-opus-5-6', read: 0, write: 9 }],
     })
   })
 
