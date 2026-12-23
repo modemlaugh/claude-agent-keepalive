@@ -997,7 +997,10 @@ and not the order in which settings decide, because they go stale. It must hold:
   file was found on the disk: a name in the report can be cleaned or cut, and two
   can look the same;
 - to say how many runs an advice rests on, and how sure it is. With no logs or
-  too few to judge, to say so and advise nothing. "Change nothing" is an answer.
+  too few to judge, to say so and advise nothing. "Change nothing" is an answer;
+- to say that the costs are API price ratios, and that the usage limits of a
+  subscription can count the cache in another way, unless the documentation says
+  how they count it.
 
 **The change**
 
