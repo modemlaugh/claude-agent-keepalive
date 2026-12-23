@@ -988,11 +988,12 @@ and not the order in which settings decide, because they go stale. It must hold:
   some runs load no plugins. When it is not, the waits were too long for them;
 - to look at agent types and folders apart before advising one value for all: a
   sum can hide that some of them get worse;
-- to test an advice on later runs before giving it: form it on the older half of
-  the runs, and price it on the newer half;
-- to name a folder or an agent type only when it keeps coming back, by its number
-  of days, and to advise no change for a saving that is small beside the cost of
-  all runs together;
+- to test an advice on later runs before giving it: cut the window in two halves by
+  its dates, the same for every group, form the advice on the older half, and price
+  it on the newer half. A group with no runs in the newer half gets no change;
+- to name a folder or an agent type for a change only when it keeps coming back, by
+  its number of days, and still runs at the end of the window. To advise no change
+  for a saving that is small beside the cost of all runs together;
 - to offer a change for a folder or an agent only when that very folder or agent
   file was found on the disk: a name in the report can be cleaned or cut, and two
   can look the same;

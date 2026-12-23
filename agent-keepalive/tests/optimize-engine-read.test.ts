@@ -11,7 +11,6 @@ import {
   command,
   couldNotRead,
   gate,
-  headless,
   listed,
   log,
   look,
@@ -21,7 +20,6 @@ import {
   prompt,
   report,
   seenOf,
-  twoShort,
 } from './optimize-harness'
 import type { Optimize } from './optimize-harness'
 

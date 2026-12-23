@@ -17,6 +17,8 @@ export const DAY = 86_400_000
 export const HOME = '/home/u'
 export const ROOT = `${HOME}/.claude/projects`
 export const TOOL_NAME = 'mcp__agent-keepalive__optimize'
+/** the file of numbers */
+export const FILE = `${DATA}/audit.jsonl`
 
 type Source = 'policy' | 'flag' | 'local' | 'project' | 'user'
 type Input = Record<string, unknown>
@@ -68,10 +70,15 @@ export type Optimize = {
   promptAnswer?: { drop: string }
   /** whether a call of the plugin's fails: by the event's name and its input */
   fails: (event: string, input: Input) => boolean
-  /** while set, what each read or listing waits for */
+  /** raised at each write of the reminder's value, before the store checks its version */
   onReminderWrite?: () => void
+  /** what each call of the store for the reminder's value waits for */
   holdReminder?: (event: string) => Promise<void> | undefined
+  /** while set, a read of the reminder's value is answered without its version */
+  isUnversioned?: boolean
+  /** what each write of a file waits for */
   holdWrite?: () => Promise<void>
+  /** while set, what each read or listing waits for */
   holdRead?: (input: Input) => Promise<void> | undefined
   holdList?: (input: Input) => Promise<void> | undefined
   holdPrompt?: () => Promise<void>
@@ -120,8 +127,9 @@ export async function optimize($: Engine, on: On, options: Options = {}): Promis
     if ((e as Input).key === 'reminder') {
       await o.holdReminder?.(next.event)
       if (next.event === 'store.set') o.onReminderWrite?.()
+      if (next.event === 'store.get' && o.isUnversioned) return { value: undefined } as never
     }
-    if (['store.get', 'store.set', 'process.hookEnv'].includes(next.event) && o.fails(next.event, e as Input)) return refused as never
+    if (['store.get', 'store.set', 'process.hookEnv', 'ui.toast'].includes(next.event) && o.fails(next.event, e as Input)) return refused as never
     return next(e)
   })
   on('fs.list', async (_$, e) => {
@@ -138,6 +146,8 @@ export async function optimize($: Engine, on: On, options: Options = {}): Promis
     const bytes = file.bytes.subarray(from, input.length === undefined ? undefined : from + input.length)
     return { value: input.as === 'bytes' ? { base64: toBase64(bytes) } : new TextDecoder().decode(bytes) } as never
   })
+  // without an answer the first removal throws, and a cleanup ends there
+  on('fs.remove', async () => ({ value: undefined }))
   // only `stopper` asks: see there.
   on('fs.exists', async () => ({ value: await o.stop }))
   on('env.get', (_$, e) => (o.fails('env.get', e as unknown as Input) ? refused : { value: o.env[e.name] }) as never)
@@ -213,6 +223,12 @@ export const opened = (o: Optimize): string[] =>
 /** the folders that were listed, but for that of the plugin's own logs, which each session's start cleans up */
 export const listed = (o: Optimize): string[] =>
   seenOf(o, 'fs.list').flatMap(({ path }) => (path === `${DATA}/logs` ? [] : [String(path)]))
+/** the writes of the reminder's value that the plugin tried */
+export const reminderWrites = (o: Optimize): Input[] => seenOf(o, 'store.set').filter(({ key }) => key === 'reminder')
+/** the text of the file of numbers, or undefined */
+export const written = (o: Optimize): string | undefined => o.w.files.get(FILE)
+/** the writes of the file of numbers */
+export const audits = (o: Optimize) => o.w.writes.filter(({ path }) => path === FILE)
 
 // -- the logs --
 
@@ -265,6 +281,28 @@ export const stopper: Plugin = {
     })
   },
 }
+
+/**
+ * starts a call, stops it once the gate has its first caller, then opens the
+ * gate. needs `stopper`. returns what the caller of the call got, and how many
+ * calls had come to the gate before it was opened.
+ */
+export async function interrupt(o: Optimize, held: Gate, start: () => Promise<string>) {
+  let stop = (_: boolean) => {}
+  o.stop = new Promise((resolve) => (stop = resolve))
+  const running = start()
+  await held.reached
+  await o.w.clock.settle()
+  const count = held.count
+  stop(true)
+  await o.w.clock.settle()
+  held.open()
+  const answer = await running
+  await o.w.clock.settle()
+  o.stop = Promise.resolve(false)
+  return { answer, count }
+}
+
 /** the plugin's answers to the calls that were stopped */
 export const late = (o: Optimize): unknown[] =>
   o.heard.flatMap((one) => (one.plugin === 'stopper' && one.event === 'ui.log' ? [one.input] : []))
@@ -286,6 +324,3 @@ export const watcher: Plugin = {
 }
 export const endings = (o: Optimize): unknown[] =>
   o.heard.flatMap((one) => (one.plugin === 'watcher' && one.event === 'ui.log' ? [one.input.text] : []))
-
-export const written = (o: Optimize) => o.w.files.get(`${DATA}/audit.jsonl`)
-export const audits = (o: Optimize) => o.w.writes.filter(one => one.path === `${DATA}/audit.jsonl`)

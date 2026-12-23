@@ -50,8 +50,8 @@ Ask of each kind of run:
 - **Do its waits cost it?** Many lost waits on the shorter lifetime are waste. So is a longer lifetime for runs that never wait.
 - **Do the pings run?** Lost waits of helpers on five minutes are a reason to look, and no proof. When "with pings" is clearly below "as it was", the pings would have helped and did not run: some runs load no plugins. When it is not, the waits were too long for them.
 - **Who gets worse?** Look at each agent type and each folder before you advise one value for all. A sum can hide a loser. Set the value at the level that fits: everything, one project, one agent type, or what starts the runs.
-- **Does it come back?** Name a folder or an agent type only if it was used on many days, and lately.
-- **Would it have helped?** Sort the runs by `start` and cut them in two halves. Form the advice on the older half, and price it on the newer half. Give it only if it saves there too.
+- **Does it still run?** Name a folder or an agent type for a change only if it was used on many days, and also in the last days of the window. One that stopped gets no change: say when it last ran.
+- **Would it have helped?** Cut the window in two halves by its dates, the same two for every group. Form the advice on the older half, and price it on the newer half. Give it only if it saves there too: a group with no runs in the newer half gets no change.
 - **Which one is it?** A name in the report can be cleaned or cut, and two can look the same. Offer a change for a folder or an agent only when you found that very folder or agent file.
 - **Is it worth it?** Compare the saving with the cost of all runs together. A small one is not worth a setting.
 

@@ -2,14 +2,9 @@
 // "What is in force".
 import { describe, expect, test } from 'claude-code/testing'
 import type { Engine } from 'claude-code/testing'
-import { row } from './optimize-fixtures'
 import { ERROR_WORDS, call, log, lossy, optimize, report, seen, seenOf, twoShort } from './optimize-harness'
-import type { Optimize } from './optimize-harness'
 
 const settings = async ($: Engine) => (await call($, { action: 'settings' })).split('\n')
-
-/** a main conversation that is better on one hour */
-const mainLossy = (o: Optimize) => log(o, 'p/s.jsonl', [row('a', 0, { w: 100_000 }), row('b', 600, { w: 100_000 })])
 
 describe('settings', () => {
   test('needs no command and no OK, and opens nothing', async ($, on) => {

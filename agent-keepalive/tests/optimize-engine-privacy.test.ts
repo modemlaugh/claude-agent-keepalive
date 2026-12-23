@@ -6,6 +6,7 @@ import type { Engine } from 'claude-code/testing'
 import { T, row } from './optimize-fixtures'
 import {
   ERROR_WORDS,
+  FILE,
   ROOT,
   TEXTS,
   analyze,
@@ -26,7 +27,6 @@ import {
   twoShort,
   watcher,
   written,
-  seenOf,
 } from './optimize-harness'
 import type { Optimize } from './optimize-harness'
 
@@ -96,9 +96,21 @@ const others = () => [
   marked('m6', 5, 9, { timestamp: `2026-12-01T${mark()}` }),
 ]
 
-/** a main conversation of two requests that is better on one hour, with markers all around it */
+/** a helper's row of this agent type, with a marker in each field near it */
+const helperRow = (agentType: unknown) =>
+  JSON.stringify({
+    ...JSON.parse(marked('helper', 0, 100_000)),
+    attributionAgent: agentType,
+    agentId: mark(),
+    agentName: mark(),
+    attributionSkill: mark(),
+    attributionPlugin: mark(),
+    description: mark(),
+  })
+
+/** a main conversation of two requests that is better on one hour and a helper's run, with markers all around them */
 function markedLog(o: Optimize, extra: readonly string[] = []) {
-  log(o, 'p/s/subagents/a.jsonl', [JSON.stringify({ ...JSON.parse(marked('helper', 0, 100000)), attributionAgent: 'code-reviewer', agentId: mark(), agentName: mark(), attributionSkill: mark(), attributionPlugin: mark(), description: mark() })])
+  log(o, 'p/s/subagents/a.jsonl', [helperRow('code-reviewer')])
   log(o, 'p/s.jsonl', [marked('m1', 0, 100_000), ...others(), ...extra, marked('m2', 600, 100_000)])
   for (const source of ['policy', 'flag', 'local', 'project', 'user'] as const)
     o.settings[source] = { [mark()]: mark(), env: { X: mark() }, apiKeyHelper: mark(), promptCacheTtl: mark() }
@@ -165,8 +177,23 @@ test('from the command on, the plugin makes no call but these', async ($, on) =>
   markedLog(o)
   const before = seen(o).length
   await allAnswers($, o)
-  const events = new Set(seen(o).slice(before).map((one) => one.event))
-  expect([...events].sort()).toEqual(['clock.now', 'env.get', 'fs.list', 'fs.read', 'fs.write', 'process.hookEnv', 'settings.read', 'store.get', 'store.set', 'tool.register'])
+  const calls = seen(o).slice(before)
+  const events = new Set(calls.map((one) => one.event))
+  expect([...events].sort()).toEqual([
+    'clock.now',
+    'env.get',
+    'fs.list',
+    'fs.read',
+    'fs.write',
+    'process.hookEnv',
+    'settings.read',
+    'store.get',
+    'store.set',
+    'tool.register',
+  ])
+  // one file is written, and one key of the store is used
+  expect(calls.filter((one) => one.event === 'fs.write').map((one) => one.input.path)).toEqual([FILE])
+  expect([...new Set(calls.filter((one) => one.event.startsWith('store.')).map((one) => one.input.key))]).toEqual(['reminder'])
 })
 
 describe("an engine call that fails: the answer is the design's, without the error's words, and the hook does not throw", () => {
@@ -274,9 +301,9 @@ describe('the folders in the report', () => {
 
 })
 
-describe('a headless run whose rows lack a listed text', () => {
-  /** the report on a marked run that is an exception if it has a folder, and on two others */
-  async function reportOn($: Engine, o: Optimize, change: (row: any) => void): Promise<string> {
+describe('a run whose rows lack a listed text', () => {
+  /** the report on a marked run of two rows, in the log at `path`, and on two others */
+  async function reportOn($: Engine, o: Optimize, change: (row: any) => void, path = 'private/s.jsonl'): Promise<string> {
     twoShort(o)
     const lines = [0, 600].map((at, i) => {
       const row = JSON.parse(marked(`m${i}`, at, 100_000))
@@ -284,7 +311,7 @@ describe('a headless run whose rows lack a listed text', () => {
       change(row)
       return JSON.stringify(row)
     })
-    log(o, 'private/s.jsonl', lines)
+    log(o, path, lines)
     return report($)
   }
 
@@ -309,15 +336,36 @@ describe('a headless run whose rows lack a listed text', () => {
         })
         nothingMarked(o, [text])
       })
+
+  // the agent type is a helper's: its log is under `subagents`
+  for (const [form, value] of [
+    ['missing', () => undefined],
+    ['empty', () => ''],
+    ['an object', () => ({ text: mark() })],
+    ['an array', () => [mark()]],
+  ] as const)
+    test(`gives no other text of them: attributionAgent is ${form}`, async ($, on) => {
+      const o = await optimize($, on)
+      const text = await reportOn($, o, (row) => Object.assign(row, JSON.parse(helperRow(value()))), 'private/s/subagents/a.jsonl')
+      expect(cells(text, 'Helpers').slice(2, 3)).toEqual(['1'])
+      nothingMarked(o, [text])
+    })
 })
-for (const event of ['fs.write', 'store.get', 'store.set', 'process.hookEnv'])
- test(`a failed ${event} reveals no error words`, WATCHED, async ($, on) => {
- const o = await optimize($, on)
- markedLog(o)
- o.fails = name => name === event
- const text = await report($)
- expect(text).toContain('# Prompt cache lifetime')
- expect(text).not.toContain(ERROR_WORDS)
- expect(written(o) ?? '').not.toContain('MARK')
- expect(endings(o)).toEqual(['agent-keepalive: returned', 'agent-keepalive: returned'])
+
+describe("no error's words reach an answer or the file", () => {
+  for (const event of ['fs.write', 'store.get', 'store.set', 'process.hookEnv'])
+    test(`when ${event} fails`, WATCHED, async ($, on) => {
+      const o = await optimize($, on)
+      markedLog(o)
+      o.fails = (name) => name === event
+      await command($)
+      const answers = [await look($)]
+      await prompt($)
+      answers.push(await analyze($))
+      expect(answers[1]).toContain('# Prompt cache lifetime')
+      // the error's words start with the marker
+      for (const answer of answers) expect(answer).not.toContain('MARK')
+      expect(JSON.stringify([o.w.toasts, o.w.writes, o.w.storeSets, o.w.stateSets])).not.toContain('MARK')
+      expect(endings(o)).toEqual(['agent-keepalive: returned', 'agent-keepalive: returned'])
+    })
 })
