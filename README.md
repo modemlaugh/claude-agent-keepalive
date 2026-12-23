@@ -89,14 +89,16 @@ and says so once when a session starts.
 
 ## Status
 
-Version 0.2.1. Each release is a `v<version>` tag, and the `stable` branch
+Version 0.3.0. Each release is a `v<version>` tag, and the `stable` branch
 moves to it. Installs follow `stable`.
 
-Last tested on Claude Code 2.1.355 with Sonnet 5.6, and before that on 2.1.354
-with Opus 5.6 and Sonnet 5.6. In the earlier, longer test, helpers of an agent
-type with limited tools and a helper with every tool stayed warm through a wait
-of ten minutes, and a helper whose pings Claude Code refused did not. The plugin
-covers subagents. Agent-team teammates are not tested yet.
+Last tested with Sonnet 5.6: the advice on Claude Code 2.1.355 and 2.1.356, and
+the pings on 2.1.355, with a helper that waited ten minutes in the foreground
+after a large last message. Before that, on 2.1.354 with Opus 5.6 and Sonnet
+5.6, helpers of an agent type with limited tools and a helper with every tool
+stayed warm through a wait of ten minutes, and a helper whose pings Claude Code
+refused did not. The plugin covers subagents. Agent-team teammates are not
+tested yet.
 
 ## Install
 
