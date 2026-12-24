@@ -493,6 +493,8 @@ export function tick(state: CoreState, input: TickInput): TickOutput {
     }
     if (h === undefined) continue
     h.type = row.type
+    // the session's switch is off: the books are kept, and no helper is judged, so no line is logged for one
+    if (s.pingsOff === true) continue
 
     // rules 1 and 2 are silent; rule 3 logs a stop line
     if (!isActive(row.status) || request?.cacheTtl !== '5m') continue
@@ -693,11 +695,23 @@ export function pingRefused(state: CoreState, input: { id: string; at: number; c
   return { state: s, logs }
 }
 
+/** takes out a ping whose call was not made: nothing was sent, so only its slot and its count are given back */
+export function discardUnsent(state: CoreState, id: string): CoreState {
+  const s = copyOf(state)
+  const ping = own(s.pings, id)
+  if (ping === undefined) return s
+  delete s.pings[id]
+  const { helper, current } = standing(s, ping)
+  if (helper !== undefined && current) helper.pings = Math.max(0, helper.pings - 1)
+  return s
+}
+
 // ---------------------------------------------------------------------------
 // the status line (docs/design.md, "The status line" and "Edge cases")
 
 export function warmCount(state: CoreState, input: { now: number; agents: readonly AgentView[]; config: Config }): number {
   const { now, agents, config } = input
+  if (state.pingsOff === true) return 0
   const entries = wellFormed(state.calibration.unshared)
   let n = 0
   for (const row of rowsById(agents).values()) {
