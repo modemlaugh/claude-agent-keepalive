@@ -93,6 +93,8 @@ let logFolder: string | null = null
 let logPath: string | null = null
 // the writes of the log, and of the state, one at a time.
 let logQueue: Promise<void> = Promise.resolve()
+// the records of each commit whose state is still being saved.
+const unwritten = new Set<readonly LogRecord[]>()
 let stateQueue: Promise<void> = Promise.resolve()
 // what $.state and $.store last took, as JSON: the store is repaired when its value differs.
 let savedState: string | null = null
@@ -316,22 +318,28 @@ const sessionEnded: Hook<'session.end'> = async ($, e, next) => {
   return result
 }
 
-// the session ends for good: the waits that are still on get their lines now. an
-// exit stays fast: nothing is waited for but the lines, and with none there is no
-// call at all. the state is saved for a session that goes on all the same.
+// the session ends for good: the waits that are still on get their lines now, and
+// so do those that closed just before, whose state is still being saved. an exit
+// stays fast: nothing is waited for but the lines, and with none there is no call
+// at all. the state is saved for a session that goes on all the same.
 async function lastLines($: EngineInterface) {
-  if (core === null || isReplaced || !Object.values(core.waits ?? {}).some(one => one.ran > 0)) return
-  try {
-    const at = await $.clock.now()
-    await starting
-    if (core === null || isReplaced) return
-    const out = endWaits(core, at)
-    core = out.state
-    void save($)
-    await writeLog($, out.logs)
-  } catch {
-    // the clock did not answer: these waits stay without a line, as after a crash.
+  if (core === null || isReplaced) return
+  if (Object.values(core.waits ?? {}).some(one => one.ran > 0)) {
+    try {
+      const at = await $.clock.now()
+      await starting
+      if (core === null || isReplaced) return
+      const out = endWaits(core, at)
+      core = out.state
+      void commit($, out.logs)
+    } catch {
+      // the clock did not answer: these waits stay without a line, as after a crash.
+    }
   }
+  const lines = [...unwritten].flat()
+  unwritten.clear()
+  void writeLog($, lines)
+  await logQueue
 }
 
 // compares $.session.id() with the state's session. on a difference: the
@@ -587,9 +595,12 @@ function askForDrawing($: EngineInterface, now: number) {
 // this copy holds the state, the core's records to the log. true when the state
 // landed.
 async function commit($: EngineInterface, logs: readonly LogRecord[]): Promise<boolean> {
+  unwritten.add(logs)
   const hasLanded = await save($)
+  // the session's end takes them out when it writes them first.
+  const isUnwritten = unwritten.delete(logs)
   if (isReplaced) return false
-  await writeLog($, logs)
+  if (isUnwritten) await writeLog($, logs)
   return hasLanded
 }
 

@@ -328,6 +328,33 @@ describe('the session ends', () => {
     expect(returns(w)).toHaveLength(1)
   })
 
+  // the line of a wait that has just closed waits for the state, which is saved first
+  for (const ms of [undefined, 20, 60 * SECOND]) {
+    const state = ms === undefined ? '' : `, whose state takes ${ms} ms to save`
+    test(`just after the end of a run${state}: its line is written when the hook returns, and once`, { timeoutMs: LONG }, async ($, on) => {
+      const { w } = await pinged($, on)
+      w.stateSetMs = ms
+      await complete($, 'helper-a', BASE)
+      if (ms !== undefined) await w.clock.settle()
+      await quit($, 'other')
+      expect(returns(w).map(one => [one.pings, one.spent])).toEqual([[1, 6125]])
+      await at(w, 340 * SECOND)
+      expect(returns(w)).toHaveLength(1)
+    })
+  }
+
+  test('just after a tick that saw the return: its line is written when the hook returns, and once', { timeoutMs: LONG }, async ($, on) => {
+    const { w } = await pinged($, on)
+    w.agents = [helper(WHOLE, { at: T0 + 276 * SECOND })]
+    w.stateSetMs = 60 * SECOND
+    await at(w, 281 * SECOND)
+    expect(returns(w)).toEqual([])
+    await quit($, 'other')
+    expect(returns(w).map(one => [one.kept, one.pings])).toEqual([['whole', 1]])
+    await at(w, 345 * SECOND)
+    expect(returns(w)).toHaveLength(1)
+  })
+
   test('a copy that another copy replaced writes nothing', { timeoutMs: LONG }, async ($, on) => {
     const { w } = await pinged($, on)
     claimByNewCopy(w)
