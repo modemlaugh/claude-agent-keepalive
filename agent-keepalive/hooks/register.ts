@@ -690,7 +690,7 @@ async function catchUp($: EngineInterface) {
 
 // the mark goes or comes with the choice, not only at the next tick.
 async function redraw($: EngineInterface) {
-  const now = await $.clock.now().catch(() => undefined)
+  const now = await timeNow($).catch(() => undefined)
   if (now !== undefined) askForDrawing($, now)
 }
 

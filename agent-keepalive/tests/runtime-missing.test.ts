@@ -11,6 +11,7 @@ import { expect, test } from 'claude-code/testing'
 import { register } from '../hooks/register'
 import { TEXTS } from '../hooks/core/optimize'
 import { REMINDER_TEXTS } from '../hooks/core/reminder'
+import { SWITCH_TEXTS } from '../hooks/core/session-switch'
 import { DATA, LOG, REUSED, SESSION, T0, row } from './engine-harness'
 
 const HOME = '/home/u'
@@ -184,6 +185,7 @@ for (const missing of ['state.get', 'state.set', 'session.id', 'session', 'agent
     expect(await run(w)).toBe('base')
     await tickAt(w, 280_000)
     expect(await command(w, 'reminder')).not.toBe('')
+    for (const word of ['off', 'on', 'on', 'off now']) expect(await command(w, word)).not.toBe('')
     expect(await end(w)).toBe('beneath')
     expect(w.pings).toEqual([])
   })
@@ -194,6 +196,15 @@ test('$.model.complete missing: nothing is sent, and the ping counts as refused'
   expect(await run(w)).toBe('base')
   expect(logged(w)).toEqual(['refused'])
   expect(w.pings).toEqual([])
+})
+
+test('$.clock.now missing: `off` and `on` do what they say, and the mark waits for the next drawing', async () => {
+  const w = world('clock.now')
+  await start(w)
+  expect(await command(w, 'off')).toBe(SWITCH_TEXTS.OFF)
+  expect((w.state.value as { pingsOff?: boolean }).pingsOff).toBe(true)
+  expect(await command(w, 'on')).toBe(SWITCH_TEXTS.ON)
+  expect((w.state.value as { pingsOff?: boolean }).pingsOff).toBeUndefined()
 })
 
 test('$.clock.now missing: the reminder command and a look say that they could not', async () => {
