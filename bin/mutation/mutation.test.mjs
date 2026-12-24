@@ -1,0 +1,341 @@
+// tests of the mutation tool itself: node --test bin/mutation/mutation.test.mjs
+import assert from 'node:assert/strict'
+import { execFileSync, spawnSync } from 'node:child_process'
+import { chmodSync, mkdirSync, mkdtempSync, readdirSync, readFileSync, rmSync, writeFileSync } from 'node:fs'
+import { stripTypeScriptTypes } from 'node:module'
+import { tmpdir } from 'node:os'
+import { dirname, join } from 'node:path'
+import { describe, test } from 'node:test'
+import { fileURLToPath } from 'node:url'
+import {
+  changedLines,
+  classify,
+  fileTimes,
+  parseOnly,
+  partOf,
+  partsFor,
+  select,
+  shardOf,
+  shardsFor,
+  stagesFor,
+  summaryOf,
+} from './lib.mjs'
+import { applyMutant, mutantsOf } from './mutants.mjs'
+
+const ROOT = join(dirname(fileURLToPath(import.meta.url)), '..', '..')
+
+const mutated = source => mutantsOf({ 'hooks/a.ts': source }).map(m => applyMutant(source, m))
+const changesOf = source => mutantsOf({ 'hooks/a.ts': source }).map(m => m.change)
+
+describe('mutants', () => {
+  test('a comparison, a sum and a logical operator', () => {
+    assert.deepEqual(mutated('x = a < b\n').filter(s => s !== ';\n'), ['x = a <= b\n'])
+    assert.ok(mutated('x = a + b\n').includes('x = a - b\n'))
+    assert.ok(mutated('x = a && b\n').includes('x = a || b\n'))
+    assert.ok(mutated('x = a === b\n').includes('x = a !== b\n'))
+    assert.ok(mutated('x -= b\n').includes('x += b\n'))
+  })
+  test('a fallback is dropped', () => {
+    assert.ok(mutated('x = a ?? b ?? c\n').includes('x = a ?? b\n'))
+  })
+  test('a negation, a boolean, a number and a string', () => {
+    assert.ok(mutated('x = !a\n').includes('x = a\n'))
+    assert.ok(mutated('x = true\n').includes('x = false\n'))
+    assert.ok(mutated('x = 30_000\n').includes('x = 30001\n'))
+    assert.ok(mutated("x = 'word'\n").includes("x = ''\n"))
+    assert.ok(mutated("x = ''\n").includes("x = 'mutated'\n"))
+    assert.ok(mutated('x = `a ${b} c`\n').includes("x = ''\n"))
+  })
+  test('the condition of an if, a choice and a loop', () => {
+    const out = mutated('if (a) b()\n')
+    assert.ok(out.includes('if (true) b()\n'))
+    assert.ok(out.includes('if (false) b()\n'))
+    assert.ok(mutated('x = a ? b : c\n').includes('x = false ? b : c\n'))
+    assert.ok(mutated('while (a) b()\n').includes('while (false) b()\n'))
+    assert.ok(!mutated('while (a) b()\n').includes('while (true) b()\n'))
+  })
+  test('a statement is removed', () => {
+    assert.ok(mutated('if (a) return\nb()\n').includes('if (a) ;\nb()\n'))
+    // the `;` left behind keeps the lines around it apart
+    assert.ok(mutated('x = a\nb();\n;[1].map(c)\n').includes('x = a\n;\n;[1].map(c)\n'))
+  })
+  test('min and max, some and every', () => {
+    assert.ok(mutated('x = Math.min(a, b)\n').includes('x = Math.max(a, b)\n'))
+    assert.ok(mutated('x = a.some(b)\n').includes('x = a.every(b)\n'))
+  })
+  test('nothing in types, imports or property names', () => {
+    assert.deepEqual(changesOf("import { a } from 'b'\nexport type { c } from 'd'\n"), [])
+    assert.deepEqual(changesOf("type A = 'x' | 1 | true\ninterface B { c: 'd' }\ndeclare const e: 'f'\n"), [])
+    assert.deepEqual(changesOf("let a: 'x' | 2\n"), [])
+    assert.deepEqual(changesOf("x = { 'a b': c as 'd' }\n").filter(c => !c.endsWith('removed')), [])
+  })
+  test('the line and the last line of a change', () => {
+    const [m] = mutantsOf({ 'hooks/a.ts': "// é😀\nconst é = 'ü😀'\n" })
+    assert.deepEqual([m.file, m.line, m.endLine, m.change], ['hooks/a.ts', 2, 2, "`'ü😀'` to `''`"])
+    const removed = mutantsOf({ 'hooks/a.ts': 'f(a,\n  b)\n' }).find(x => x.change.endsWith('removed'))
+    assert.deepEqual([removed.line, removed.endLine], [1, 2])
+  })
+  test('every mutant of the plugin still parses', () => {
+    const hooks = join(ROOT, 'agent-keepalive', 'hooks')
+    const sources = {}
+    for (const file of readdirSync(hooks, { recursive: true })) {
+      if (file.endsWith('.ts')) sources[`hooks/${file}`] = readFileSync(join(hooks, file), 'utf8')
+    }
+    const mutants = mutantsOf(sources)
+    assert.ok(mutants.length > 500)
+    for (const m of mutants) {
+      const out = applyMutant(sources[m.file], m)
+      assert.notEqual(out, sources[m.file])
+      assert.doesNotThrow(() => stripTypeScriptTypes(out), `${m.file}:${m.line} ${m.change}`)
+    }
+    assert.equal(new Set(mutants.map(m => m.id)).size, mutants.length)
+  })
+})
+
+const DIFF = `diff --git a/agent-keepalive/hooks/core/a.ts b/agent-keepalive/hooks/core/a.ts
+--- a/agent-keepalive/hooks/core/a.ts
++++ b/agent-keepalive/hooks/core/a.ts
+@@ -3 +3,2 @@ export function f() {
+-old
++new
++++ not a header
+@@ -10,2 +11,0 @@
+-gone
+-gone
+diff --git a/agent-keepalive/hooks/b.ts b/agent-keepalive/hooks/b.ts
+--- a/agent-keepalive/hooks/b.ts
++++ /dev/null
+@@ -1,4 +0,0 @@
+-x
+`
+
+describe('which mutants', () => {
+  const m = (file, line, endLine = line) => ({ file, line, endLine })
+  const all = [m('hooks/core/a.ts', 2), m('hooks/core/a.ts', 3), m('hooks/core/a.ts', 1, 4), m('hooks/core/a.ts', 11), m('hooks/b.ts', 1)]
+
+  test('the changed lines of a diff', () => {
+    assert.deepEqual(changedLines(DIFF, 'agent-keepalive/'), { 'hooks/core/a.ts': [3, 4] })
+  })
+  test('a mutant is in when one of its lines changed', () => {
+    assert.deepEqual(select(all, changedLines(DIFF, 'agent-keepalive/')), [all[1], all[2]])
+  })
+  test('the files and lines named by hand', () => {
+    assert.deepEqual(parseOnly('hooks/core/a.ts:2-3 hooks/b.ts', all), {
+      'hooks/core/a.ts': [2, 3],
+      'hooks/b.ts': null,
+    })
+    assert.deepEqual(select(all, parseOnly('hooks/core/a.ts:11', all)), [all[3]])
+    assert.throws(() => parseOnly('hooks/none.ts', all), /no change/)
+    assert.throws(() => parseOnly('hooks/b.ts:x', all), /cannot read/)
+  })
+})
+
+describe('the verdict of a test run', () => {
+  const run = (code, output, killed = false) => classify({ code, output, killed })
+  const summary = (pass, fail) => `\n ${pass} pass\n ${fail} fail\nRan ${pass + fail} tests across 2 files. [0.14s]\n`
+  const fail = why => `(fail) a test [1.00ms]\n  ${why}\n`
+
+  test('all tests pass', () => assert.equal(run(0, summary(3, 0)), 'passed'))
+  test('a test fails', () => assert.equal(run(1, fail('AssertionError: no') + summary(2, 1)), 'caught'))
+  test('the run passes the time limit', () => assert.equal(run(null, '', true), 'timeout'))
+  test('each failing test passed its own time limit', () => {
+    assert.equal(run(1, fail('Error: timed out after 5000 ms') + summary(2, 1)), 'timeout')
+  })
+  test('one test fails and one passes its time limit', () => {
+    assert.equal(run(1, fail('AssertionError: no') + fail('Error: timed out after 5000 ms') + summary(1, 2)), 'caught')
+  })
+  test('the runner ends with no count', () => assert.equal(run(1, 'no hooks module'), 'broken'))
+  test('no test ran', () => assert.equal(run(0, summary(0, 0)), 'broken'))
+  test('a failing run that counts no failure', () => assert.equal(run(1, summary(3, 0)), 'broken'))
+})
+
+const TESTS = [
+  'core-a.test.ts', 'core-slow.test.ts', 'engine-a.test.ts', 'optimize-core-a.test.ts',
+  'optimize-engine-a.test.ts', 'reminder-core-a.test.ts', 'reminder-engine-a.test.ts',
+]
+
+describe('which tests first', () => {
+  const times = { 'core-slow.test.ts': 9000, 'core-a.test.ts': 100 }
+  const first = file => stagesFor(file, TESTS, times)[0]
+
+  test('the quick tests of the file, then all the others', () => {
+    assert.deepEqual(stagesFor('hooks/core/index.ts', TESTS, times), [
+      ['core-a.test.ts'],
+      TESTS.filter(t => t !== 'core-a.test.ts'),
+    ])
+  })
+  test('each file of the plugin', () => {
+    assert.deepEqual(first('hooks/core/optimize.ts'), ['optimize-core-a.test.ts'])
+    assert.deepEqual(first('hooks/core/reminder.ts'), ['reminder-core-a.test.ts'])
+    assert.deepEqual(first('hooks/register.ts'), ['engine-a.test.ts'])
+    assert.deepEqual(first('hooks/optimize.ts'), ['optimize-engine-a.test.ts'])
+    assert.deepEqual(first('hooks/reminder.ts'), ['reminder-engine-a.test.ts'])
+  })
+  test('a new file runs all the tests at once', () => {
+    assert.deepEqual(stagesFor('hooks/core/new.ts', TESTS, times), [TESTS])
+  })
+  test('the time of each test file in a run', () => {
+    const output = 'tests/a.test.ts:\n(pass) one [1.50ms]\n(pass) two [2.00s]\n\ntests/b.test.ts:\n(pass) three [0.50ms]\n'
+    assert.deepEqual(fileTimes(output), { 'a.test.ts': 2001.5, 'b.test.ts': 0.5 })
+  })
+})
+
+describe('parts and jobs', () => {
+  const list = Array.from({ length: 10 }, (_, i) => i)
+
+  test('one job for a small run, never more than 20', () => {
+    assert.equal(shardsFor(0, 10, 300), 0)
+    assert.equal(shardsFor(1, 10, 300), 1)
+    assert.equal(shardsFor(61, 10, 300), 3)
+    assert.equal(shardsFor(100000, 10, 300), 20)
+  })
+  test('a whole run that does not fit is cut into parts', () => {
+    assert.equal(partsFor(100, 10, 3000), 1)
+    assert.equal(partsFor(6001, 10, 3000), 2)
+  })
+  test('the parts and the jobs hold each mutant once', () => {
+    assert.deepEqual([1, 2, 3].flatMap(p => partOf(list, p, 3)), list)
+    assert.deepEqual([1, 2, 3].flatMap(s => shardOf(list, s, 3)).sort((a, b) => a - b), list)
+    assert.throws(() => partOf(list, 4, 3), /part 4/)
+    assert.throws(() => partOf(list, 0, 3), /part 0/)
+  })
+})
+
+describe('the summary', () => {
+  const mutants = [
+    { id: 1, file: 'hooks/a.ts', line: 1, change: '`a|b` to `c`' },
+    { id: 2, file: 'hooks/a.ts', line: 2, change: '`d` removed' },
+    { id: 3, file: 'hooks/a.ts', line: 3, change: 'x' },
+    { id: 4, file: 'hooks/a.ts', line: 4, change: 'y' },
+  ]
+  const results = [{ id: 1, result: 'caught' }, { id: 2, result: 'survived' }, { id: 3, result: 'timeout' }, { id: 4, result: 'not run' }]
+  const of = extra => summaryOf({ title: 'T', mutants, results, finished: 2, shards: 2, errors: [], ...extra })
+
+  test('counts for each file, and each change with its line', () => {
+    const { markdown, failures } = of()
+    assert.deepEqual(failures, [])
+    assert.match(markdown, /\| File \| Caught \| Survived \| Timed out \| Not run \|/)
+    assert.match(markdown, /\| hooks\/a\.ts \| 1 \| 1 \| 1 \| 1 \|/)
+    assert.match(markdown, /\| File \| Line \| Change \| Result \|/)
+    assert.match(markdown, /\| hooks\/a\.ts \| 1 \| <code>a&#124;b<\/code> to <code>c<\/code> \| caught \|/)
+    assert.match(markdown, /\| hooks\/a\.ts \| 2 \| <code>d<\/code> removed \| survived \|/)
+    assert.ok(markdown.indexOf('survived |') < markdown.indexOf('caught |'))
+  })
+  test('survivors do not fail the run', () => {
+    assert.deepEqual(of({ results: mutants.map(m => ({ id: m.id, result: 'survived' })) }).failures, [])
+  })
+  test('a job with no end, a tool error, or nothing tested fails the run', () => {
+    assert.match(of({ finished: 1 }).failures[0], /1 of 2 jobs/)
+    assert.match(of({ errors: ['the runner broke'] }).failures[0], /the runner broke/)
+    assert.match(of({ results: [] }).failures[0], /no change was tested/)
+  })
+  test('a change with no result counts as not run', () => {
+    assert.match(of({ results: results.slice(0, 2) }).markdown, /\| hooks\/a\.ts \| 1 \| 1 \| 0 \| 2 \|/)
+  })
+  test('no change to test is no failure', () => {
+    const { markdown, failures } = summaryOf({ title: 'T', mutants: [], results: [], finished: 0, shards: 0, errors: [] })
+    assert.deepEqual(failures, [])
+    assert.match(markdown, /No change to test/)
+  })
+  test('a long list is cut, and the summary says so', () => {
+    const many = Array.from({ length: 20000 }, (_, i) => ({ id: i, file: 'hooks/a.ts', line: i, change: 'x'.repeat(60) }))
+    const { markdown } = summaryOf({ title: 'T', mutants: many, results: many.map(m => ({ id: m.id, result: 'caught' })), finished: 1, shards: 1, errors: [] })
+    assert.ok(Buffer.byteLength(markdown) < 1024 * 1024)
+    assert.match(markdown, /rows? left out/)
+  })
+})
+
+// the whole tool on a small plugin, with a stand-in for Claude Code's test runner
+describe('a run from end to end', () => {
+  const CLI = join(ROOT, 'bin', 'mutation', 'cli.mjs')
+  const SOURCE = 'export const held = () => 1 < 2\nexport const gap = () => 3 < 4\nexport const loop = () => 5 < 6\n'
+  // fails when the first line changed, never ends when the third did
+  const RUNNER = `#!/usr/bin/env node
+const fs = require('fs')
+const dir = process.argv[4]
+const source = fs.readFileSync(dir + '/hooks/core/a.ts', 'utf8')
+if (process.env.RUNNER_BROKEN) { console.log('no hooks module'); process.exit(1) }
+if (source.includes('5 <= 6')) setInterval(() => {}, 1000)
+else {
+  const bad = !source.includes('1 < 2')
+  for (const file of fs.readdirSync(dir + '/tests')) console.log('tests/' + file + ':\\n(' + (bad ? 'fail' : 'pass') + ') t [1.00ms]')
+  console.log('\\n ' + (bad ? 0 : 1) + ' pass\\n ' + (bad ? 1 : 0) + ' fail')
+  process.exit(bad ? 1 : 0)
+}
+`
+
+  function fixture(t) {
+    const dir = mkdtempSync(join(tmpdir(), 'mutation-test-'))
+    t.after(() => rmSync(dir, { recursive: true, force: true }))
+    mkdirSync(join(dir, 'agent-keepalive', 'hooks', 'core'), { recursive: true })
+    mkdirSync(join(dir, 'agent-keepalive', 'tests'))
+    writeFileSync(join(dir, 'agent-keepalive', 'hooks', 'core', 'a.ts'), SOURCE)
+    writeFileSync(join(dir, 'agent-keepalive', 'tests', 'a-core-a.test.ts'), '')
+    writeFileSync(join(dir, 'runner'), RUNNER)
+    chmodSync(join(dir, 'runner'), 0o755)
+    const cli = (args, env = {}) => spawnSync(process.execPath, [CLI, ...args, '--root', dir, '--claude', join(dir, 'runner')], {
+      encoding: 'utf8',
+      env: { ...process.env, GITHUB_STEP_SUMMARY: join(dir, 'summary.md'), GITHUB_OUTPUT: join(dir, 'output'), ...env },
+    })
+    return { dir, cli }
+  }
+
+  test('plan, run and report: caught, survived and timed out', t => {
+    const { dir, cli } = fixture(t)
+    const planned = cli(['plan', '--out', join(dir, 'plan.json'), '--only', 'hooks/core/a.ts'])
+    assert.equal(planned.status, 0, planned.stdout + planned.stderr)
+    assert.match(readFileSync(join(dir, 'output'), 'utf8'), /^shards=\[1\]\ncount=\d+$/m)
+    mkdirSync(join(dir, 'results'))
+    const ran = cli(['run', '--plan', join(dir, 'plan.json'), '--shard', '1', '--out', join(dir, 'results', '1.jsonl'), '--min-limit', '2'])
+    assert.equal(ran.status, 0, ran.stdout + ran.stderr)
+    const reported = cli(['report', '--plan', join(dir, 'plan.json'), '--results', join(dir, 'results')])
+    assert.equal(reported.status, 0, reported.stdout + reported.stderr)
+    const summary = readFileSync(join(dir, 'summary.md'), 'utf8')
+    assert.match(summary, /\| 1 \| <code>1 &lt; 2<\/code> to <code>1 &lt;= 2<\/code> \| caught \|/)
+    assert.match(summary, /\| 2 \| <code>3 &lt; 4<\/code> to <code>3 &lt;= 4<\/code> \| survived \|/)
+    assert.match(summary, /\| 3 \| <code>5 &lt; 6<\/code> to <code>5 &lt;= 6<\/code> \| timed out \|/)
+    // the work copies never touch the plugin
+    assert.equal(readFileSync(join(dir, 'agent-keepalive', 'hooks', 'core', 'a.ts'), 'utf8'), SOURCE)
+  })
+
+  test('a broken base fails the plan', t => {
+    const { dir, cli } = fixture(t)
+    const planned = cli(['plan', '--out', join(dir, 'plan.json'), '--only', 'hooks/core/a.ts'], { RUNNER_BROKEN: '1' })
+    assert.equal(planned.status, 1)
+    assert.match(planned.stderr, /without a change/)
+  })
+
+  test('a job with no time left says not run, and the run fails', t => {
+    const { dir, cli } = fixture(t)
+    cli(['plan', '--out', join(dir, 'plan.json'), '--only', 'hooks/core/a.ts'])
+    mkdirSync(join(dir, 'results'))
+    cli(['run', '--plan', join(dir, 'plan.json'), '--shard', '1', '--out', join(dir, 'results', '1.jsonl'), '--budget', '0'])
+    const reported = cli(['report', '--plan', join(dir, 'plan.json'), '--results', join(dir, 'results')])
+    assert.equal(reported.status, 1)
+    assert.match(readFileSync(join(dir, 'summary.md'), 'utf8'), /no change was tested/)
+  })
+
+  test('a job that left no result fails the report', t => {
+    const { dir, cli } = fixture(t)
+    cli(['plan', '--out', join(dir, 'plan.json'), '--only', 'hooks/core/a.ts'])
+    mkdirSync(join(dir, 'results'))
+    const reported = cli(['report', '--plan', join(dir, 'plan.json'), '--results', join(dir, 'results')])
+    assert.equal(reported.status, 1)
+    assert.match(readFileSync(join(dir, 'summary.md'), 'utf8'), /0 of 1 jobs/)
+  })
+
+  test('the changed lines of a commit', t => {
+    const { dir, cli } = fixture(t)
+    const git = (...args) => execFileSync('git', ['-C', dir, '-c', 'user.name=t', '-c', 'user.email=t@t', '-c', 'commit.gpgsign=false', '-c', 'core.hooksPath=/dev/null', ...args])
+    git('init', '-q')
+    git('add', 'agent-keepalive')
+    git('commit', '-qm', 'a')
+    writeFileSync(join(dir, 'agent-keepalive', 'hooks', 'core', 'a.ts'), SOURCE.replace('3 < 4', '3 < 40'))
+    git('commit', '-qam', 'b')
+    const planned = cli(['plan', '--out', join(dir, 'plan.json'), '--base', 'HEAD^'])
+    assert.equal(planned.status, 0, planned.stdout + planned.stderr)
+    const { mutants } = JSON.parse(readFileSync(join(dir, 'plan.json'), 'utf8'))
+    assert.ok(mutants.length > 0)
+    assert.ok(mutants.every(m => m.line === 2))
+  })
+})

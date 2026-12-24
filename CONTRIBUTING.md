@@ -45,6 +45,39 @@ Set `CLAUDE_CODE_TYPES` to the path of `claude-code.d.ts` to use another copy.
 CI runs the pre-commit hooks, the plugin and marketplace validators and the
 tests on every pull request, and TruffleHog on every push and pull request.
 
+## Mutation testing
+
+A mutation run changes the code under `agent-keepalive/hooks/` in small ways
+and runs the tests on each change. A change that no test notices has
+survived: it shows a gap in the tests.
+
+The `Mutation` workflow runs it:
+
+- on a pull request that changes `agent-keepalive/hooks/`, over the changed
+  lines only;
+- by hand, over the whole code. If the whole does not fit in one start, the
+  input `part` picks the piece, and the summary says which part it is. The
+  input `only` takes files and lines, as `hooks/core/reminder.ts:20-30`.
+
+The job summary has the counts for each file and a row for each change:
+caught, survived, timed out or not run. A change timed out when the tests did
+not end in time. A change was not run when its job had no time left.
+Survivors do not fail the run. The run fails when it could not test: the
+tests fail without a change, no test ran, or the tool broke.
+
+For each change the run first uses the quick tests named for the file (for
+`hooks/core/optimize.ts` these are `optimize-core-*`), and all the other
+tests only if the change survives them.
+
+The tool is in `bin/mutation/`. It needs Node.js and the packages of `npm ci`,
+and nothing else.
+
+```sh
+npm run test:mutation         # the tool's own tests
+node bin/mutation/cli.mjs plan --out tmp/plan.json --only hooks/core/reminder.ts
+node bin/mutation/cli.mjs run --plan tmp/plan.json --shard 1 --out tmp/1.jsonl
+```
+
 ## Branches
 
 Development is trunk-based.
