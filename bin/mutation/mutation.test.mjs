@@ -69,6 +69,20 @@ describe('mutants', () => {
     assert.deepEqual(changesOf("let a: 'x' | 2\n"), [])
     assert.deepEqual(changesOf("x = { 'a b': c as 'd' }\n").filter(c => !c.endsWith('removed')), [])
   })
+  test('a template under a tag is left alone, what is in it is not', () => {
+    assert.deepEqual(changesOf('x = String.raw`a`\n'), ['`x = String.raw`a`` removed'])
+    const out = mutated('x = tag`a${1}b`\n')
+    assert.deepEqual(out.filter(s => s !== ';\n'), ['x = tag`a${2}b`\n'])
+  })
+  test('a number that a dot follows gets parentheses', () => {
+    for (const source of ['5..toString()\n', '1.0.toFixed()\n']) {
+      for (const out of mutated(source)) assert.doesNotThrow(() => stripTypeScriptTypes(out), out)
+    }
+    assert.ok(mutated('5..toString()\n').includes('(6).toString()\n'))
+    assert.ok(mutated('1.0.toFixed()\n').includes('(2).toFixed()\n'))
+    // no parentheses where none are needed: `a(1)` is not `a((2))`
+    assert.ok(mutated('a(1)\n').includes('a(2)\n'))
+  })
   test('the line and the last line of a change', () => {
     const [m] = mutantsOf({ 'hooks/a.ts': "// é😀\nconst é = 'ü😀'\n" })
     assert.deepEqual([m.file, m.line, m.endLine, m.change], ['hooks/a.ts', 2, 2, "`'ü😀'` to `''`"])

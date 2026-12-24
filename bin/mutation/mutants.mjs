@@ -99,6 +99,8 @@ function mutantsIn(file, source, tree) {
     if (node.modifiers?.some(m => m.kind === Kind.DeclareKeyword)) return
     // a string or number that names a property is not a value
     const isName = parent?.name !== undefined && parent.name.pos === node.pos && parent.name.end === node.end
+    // a tag reads the parts of its template: a plain string does not parse there
+    const isTagged = parent?.kind === Kind.TaggedTemplateExpression
     if (REMOVABLE.has(node.kind)) remove(node)
     switch (node.kind) {
       case Kind.BinaryExpression: {
@@ -117,15 +119,19 @@ function mutantsIn(file, source, tree) {
       case Kind.FalseKeyword:
         replace(node, 'true')
         break
-      case Kind.NumericLiteral:
-        if (!isName) replace(node, String(Number(textOf(node).replaceAll('_', '')) + 1))
+      case Kind.NumericLiteral: {
+        if (isName) break
+        const more = String(Number(textOf(node).replaceAll('_', '')) + 1)
+        // as in `5..toString()`: without its own dot, `6.toString` does not parse
+        replace(node, source[node.end] === '.' ? `(${more})` : more)
         break
+      }
       case Kind.StringLiteral:
       case Kind.NoSubstitutionTemplateLiteral:
-        if (!isName) replace(node, node.text === '' ? "'mutated'" : "''")
+        if (!isName && !isTagged) replace(node, node.text === '' ? "'mutated'" : "''")
         break
       case Kind.TemplateExpression:
-        replace(node, "''")
+        if (!isTagged) replace(node, "''")
         break
       case Kind.IfStatement:
         conditions(node.expression, ['true', 'false'])
