@@ -27,6 +27,15 @@ const ROOT = join(dirname(fileURLToPath(import.meta.url)), '..', '..')
 const mutated = source => mutantsOf({ 'hooks/a.ts': source }).map(m => applyMutant(source, m))
 const changesOf = source => mutantsOf({ 'hooks/a.ts': source }).map(m => m.change)
 
+function pluginSources() {
+  const hooks = join(ROOT, 'agent-keepalive', 'hooks')
+  const sources = {}
+  for (const file of readdirSync(hooks, { recursive: true })) {
+    if (file.endsWith('.ts')) sources[`hooks/${file}`] = readFileSync(join(hooks, file), 'utf8')
+  }
+  return sources
+}
+
 describe('mutants', () => {
   test('a comparison, a sum and a logical operator', () => {
     assert.deepEqual(mutated('x = a < b\n').filter(s => s !== ';\n'), ['x = a <= b\n'])
@@ -89,12 +98,42 @@ describe('mutants', () => {
     const removed = mutantsOf({ 'hooks/a.ts': 'f(a,\n  b)\n' }).find(x => x.change.endsWith('removed'))
     assert.deepEqual([removed.line, removed.endLine], [1, 2])
   })
-  test('every mutant of the plugin still parses', () => {
-    const hooks = join(ROOT, 'agent-keepalive', 'hooks')
-    const sources = {}
-    for (const file of readdirSync(hooks, { recursive: true })) {
-      if (file.endsWith('.ts')) sources[`hooks/${file}`] = readFileSync(join(hooks, file), 'utf8')
+  test('a long text is cut around the change, so both sides differ', () => {
+    const path = 'aaaa.bbbb.cccc.dddd.eeee.ffff.gggg.hhhh.iiii.jjjj.kkkk.llll.mmmm.nnnn'
+    const changed = source => changesOf(source).filter(c => !c.endsWith('removed'))
+    const [less] = changed(`x = ${path} < limit\n`)
+    // 25 characters of what both have in common: here the end of the path and ` <`
+    const end = path.slice(-23)
+    assert.equal(less, `\`...${end} < limit\` to \`...${end} <= limit\``)
+    const [first] = changed(`x = a < ${path}\n`)
+    assert.equal(first, '`a < aaaa.bbbb.cccc.dddd.eeee...` to `a <= aaaa.bbbb.cccc.dddd.eeee...`')
+    // a very long changed part is cut at its end
+    const condition = changed(`if (${path}.${path}) b()\n`).find(c => c.endsWith('to `true`'))
+    assert.equal(condition, `\`${`${path}.${path}`.slice(0, 70)}...\` to \`true\``)
+  })
+  test('the column of a change, from 1', () => {
+    const zeros = mutantsOf({ 'hooks/a.ts': '// a\n  f(0, 0)\n' }).filter(m => m.text === '1')
+    assert.deepEqual(zeros.map(m => [m.line, m.column]), [[2, 5], [2, 8]])
+  })
+  test('in the table of the plugin, each row says what changed, and no two are the same', () => {
+    const mutants = mutantsOf(pluginSources())
+    const rows = []
+    // one table for each file: the table of the whole code may be cut short
+    for (const file of new Set(mutants.map(m => m.file))) {
+      const mine = mutants.filter(m => m.file === file)
+      const { markdown } = summaryOf({ title: 'T', mutants: mine, results: [], finished: 0, shards: 0, errors: [] })
+      rows.push(...markdown.split('\n').filter(row => /^\| hooks\/\S+ \| \d+:\d+ \|/.test(row)))
     }
+    assert.equal(rows.length, mutants.length)
+    const alike = rows.filter(row => {
+      const [, before, after] = /<code>(.*)<\/code> to <code>(.*)<\/code>/.exec(row) ?? []
+      return before !== undefined && before === after
+    })
+    assert.deepEqual(alike, [])
+    assert.deepEqual(rows.filter((row, i) => rows.indexOf(row) !== i), [])
+  })
+  test('every mutant of the plugin still parses', () => {
+    const sources = pluginSources()
     const mutants = mutantsOf(sources)
     assert.ok(mutants.length > 500)
     for (const m of mutants) {
@@ -217,22 +256,22 @@ describe('parts and jobs', () => {
 
 describe('the summary', () => {
   const mutants = [
-    { id: 1, file: 'hooks/a.ts', line: 1, change: '`a|b` to `c`' },
-    { id: 2, file: 'hooks/a.ts', line: 2, change: '`d` removed' },
-    { id: 3, file: 'hooks/a.ts', line: 3, change: 'x' },
-    { id: 4, file: 'hooks/a.ts', line: 4, change: 'y' },
+    { id: 1, file: 'hooks/a.ts', line: 1, column: 5, change: '`a|b` to `c`' },
+    { id: 2, file: 'hooks/a.ts', line: 2, column: 3, change: '`d` removed' },
+    { id: 3, file: 'hooks/a.ts', line: 3, column: 1, change: 'x' },
+    { id: 4, file: 'hooks/a.ts', line: 4, column: 1, change: 'y' },
   ]
   const results = [{ id: 1, result: 'caught' }, { id: 2, result: 'survived' }, { id: 3, result: 'timeout' }, { id: 4, result: 'not run' }]
   const of = extra => summaryOf({ title: 'T', mutants, results, finished: 2, shards: 2, errors: [], ...extra })
 
-  test('counts for each file, and each change with its line', () => {
+  test('counts for each file, and each change with its line and column', () => {
     const { markdown, failures } = of()
     assert.deepEqual(failures, [])
     assert.match(markdown, /\| File \| Caught \| Survived \| Timed out \| Not run \|/)
     assert.match(markdown, /\| hooks\/a\.ts \| 1 \| 1 \| 1 \| 1 \|/)
     assert.match(markdown, /\| File \| Line \| Change \| Result \|/)
-    assert.match(markdown, /\| hooks\/a\.ts \| 1 \| <code>a&#124;b<\/code> to <code>c<\/code> \| caught \|/)
-    assert.match(markdown, /\| hooks\/a\.ts \| 2 \| <code>d<\/code> removed \| survived \|/)
+    assert.match(markdown, /\| hooks\/a\.ts \| 1:5 \| <code>a&#124;b<\/code> to <code>c<\/code> \| caught \|/)
+    assert.match(markdown, /\| hooks\/a\.ts \| 2:3 \| <code>d<\/code> removed \| survived \|/)
     assert.ok(markdown.indexOf('survived |') < markdown.indexOf('caught |'))
   })
   test('survivors do not fail the run', () => {
@@ -252,7 +291,7 @@ describe('the summary', () => {
     assert.match(markdown, /No change to test/)
   })
   test('a long list is cut, and the summary says so', () => {
-    const many = Array.from({ length: 20000 }, (_, i) => ({ id: i, file: 'hooks/a.ts', line: i, change: 'x'.repeat(60) }))
+    const many = Array.from({ length: 20000 }, (_, i) => ({ id: i, file: 'hooks/a.ts', line: i, column: 1, change: 'x'.repeat(60) }))
     const { markdown } = summaryOf({ title: 'T', mutants: many, results: many.map(m => ({ id: m.id, result: 'caught' })), finished: 1, shards: 1, errors: [] })
     assert.ok(Buffer.byteLength(markdown) < 1024 * 1024)
     assert.match(markdown, /rows? left out/)
@@ -305,9 +344,11 @@ else {
     const reported = cli(['report', '--plan', join(dir, 'plan.json'), '--results', join(dir, 'results')])
     assert.equal(reported.status, 0, reported.stdout + reported.stderr)
     const summary = readFileSync(join(dir, 'summary.md'), 'utf8')
-    assert.match(summary, /\| 1 \| <code>1 &lt; 2<\/code> to <code>1 &lt;= 2<\/code> \| caught \|/)
-    assert.match(summary, /\| 2 \| <code>3 &lt; 4<\/code> to <code>3 &lt;= 4<\/code> \| survived \|/)
-    assert.match(summary, /\| 3 \| <code>5 &lt; 6<\/code> to <code>5 &lt;= 6<\/code> \| timed out \|/)
+    assert.match(summary, /\| 1:29 \| <code>1 &lt; 2<\/code> to <code>1 &lt;= 2<\/code> \| caught \|/)
+    assert.match(summary, /\| 2:28 \| <code>3 &lt; 4<\/code> to <code>3 &lt;= 4<\/code> \| survived \|/)
+    assert.match(summary, /\| 3:29 \| <code>5 &lt; 6<\/code> to <code>5 &lt;= 6<\/code> \| timed out \|/)
+    // the log of the job names the place in the same way
+    assert.match(ran.stdout, /^survived\t\d+ ms\thooks\/core\/a\.ts:2:28\t`3 < 4` to `3 <= 4`$/m)
     // the log holds the same table: the summary cannot be read from the command line
     assert.ok(reported.stdout.includes(summary))
     // the work copies never touch the plugin

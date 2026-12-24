@@ -228,7 +228,8 @@ async function run(work) {
   // one change at a time: the runner already runs the test files side by side
   let errors = 0
   for (const item of queue) {
-    const { id, file, line, change } = item.m
+    const { id, file, line, column, change } = item.m
+    const place = `${file}:${line}:${column}`
     const at = Date.now()
     let entry
     if (at >= deadline || errors >= 3) entry = { id, result: 'not run' }
@@ -237,12 +238,12 @@ async function run(work) {
         entry = { id, result: await test(item) }
       } catch (error) {
         errors++
-        entry = { id, result: 'error', error: `${file} line ${line}: ${error.message}` }
+        entry = { id, result: 'error', error: `${place}: ${error.message}` }
       }
     }
     entry.ms = Date.now() - at
     record(entry)
-    console.log(`${entry.result}\t${entry.ms} ms\t${file}:${line}\t${change}${entry.error ? `\n${entry.error}` : ''}`)
+    console.log(`${entry.result}\t${entry.ms} ms\t${place}\t${change}${entry.error ? `\n${entry.error}` : ''}`)
   }
   const seconds = Math.round((Date.now() - from) / 1000)
   record({ done: true, seconds })

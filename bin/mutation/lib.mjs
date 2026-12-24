@@ -144,7 +144,7 @@ export function summaryOf({ title, mutants, results, finished, shards, errors })
     let bytes = Buffer.byteLength(out.join('\n'))
     let listed = 0
     for (const r of rows) {
-      const row = `| ${r.file} | ${r.line} | ${shown(r.change)} | ${r.result} |`
+      const row = `| ${r.file} | ${r.line}:${r.column} | ${shown(r.change)} | ${r.result} |`
       bytes += Buffer.byteLength(row) + 1
       if (bytes > SUMMARY_BYTES) break
       out.push(row)

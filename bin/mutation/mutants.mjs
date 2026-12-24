@@ -40,9 +40,36 @@ const SKIPPED = new Set([
   Kind.TypeAliasDeclaration,
 ])
 
+const flat = text => text.replace(/\s+/g, ' ').trim()
+
 const short = text => {
-  const flat = text.replace(/\s+/g, ' ').trim()
-  return flat.length > 70 ? `${flat.slice(0, 67)}...` : flat
+  const line = flat(text)
+  return line.length > 70 ? `${line.slice(0, 67)}...` : line
+}
+
+// what both texts have in common that a row shows on each side of the change,
+// and how much it shows of what differs
+const KEEP = 25
+const LONGEST = 70
+
+// the two texts of a change, cut around it: cut only at their ends, a long pair
+// reads the same on both sides
+function around(before, after) {
+  // by character, so that no cut splits one
+  const a = [...flat(before)]
+  const b = [...flat(after)]
+  const shorter = Math.min(a.length, b.length)
+  let head = 0
+  while (head < shorter && a[head] === b[head]) head++
+  let tail = 0
+  while (tail < shorter - head && a.at(-1 - tail) === b.at(-1 - tail)) tail++
+  return [a, b].map(text => {
+    const left = text.slice(Math.max(0, head - KEEP), head).join('')
+    const changed = text.slice(head, text.length - tail)
+    const middle = changed.length > LONGEST ? `${changed.slice(0, LONGEST).join('')}...` : changed.join('')
+    const right = text.slice(text.length - tail, text.length - tail + KEEP).join('')
+    return `${head > KEEP ? '...' : ''}${left}${middle}${right}${tail > KEEP ? '...' : ''}`
+  })
 }
 
 function mutantsIn(file, source, tree) {
@@ -61,26 +88,32 @@ function mutantsIn(file, source, tree) {
   }
   const startOf = node => node.getStart(tree)
   const textOf = node => source.slice(startOf(node), node.end)
+  // line and column, both from 1
+  const placeOf = at => {
+    const line = lineOf(at)
+    return { line, column: at - lineStarts[line - 1] + 1 }
+  }
 
   // replaces [start, end) with `text`; `shown` is the node the change is shown in
   const change = (start, end, text, shown) => {
     const before = source.slice(startOf(shown), shown.end)
     const after = source.slice(startOf(shown), start) + text + source.slice(end, shown.end)
+    const [was, is] = around(before, after)
     found.push({
       file,
-      line: lineOf(start),
+      ...placeOf(start),
       endLine: lineOf(end - 1),
       start,
       end,
       text,
-      change: `\`${short(before)}\` to \`${short(after)}\``,
+      change: `\`${was}\` to \`${is}\``,
     })
   }
   const replace = (node, text, shown = node) => change(startOf(node), node.end, text, shown)
   const remove = node => {
     found.push({
       file,
-      line: lineOf(startOf(node)),
+      ...placeOf(startOf(node)),
       endLine: lineOf(node.end - 1),
       start: startOf(node),
       end: node.end,
