@@ -103,6 +103,35 @@ or a new version gives its numbers in a form that the script does not know. The
 line says why, and the files of the runs are in the folder that the script
 names.
 
+## Run the evals
+
+The cases in `agent-keepalive/evals/` check what Claude does with
+`/agent-keepalive`, up to its first answer. The later steps of an audit need
+your yes in the same session, which an eval cannot give: check those by hand.
+
+The evals call a model. They need a login and they cost tokens: a full run is
+24 runs, about $1 at list price. They are not part of CI.
+
+```sh
+claude plugin eval ./agent-keepalive --scaffold \
+  --allow-tools mcp__agent-keepalive__optimize \
+  --model claude-sonnet-5-6 --ablation none --no-publish --max-cost-usd 3
+```
+
+- Keep the `./`: without it, an installed plugin of that name is tested.
+- `--scaffold` lets `evals/made-up-logs.sh` put made-up session logs into the
+  eval run's own configuration folder. No case reads your logs. The script
+  relies on where Claude Code 2.1.358 keeps that folder: if the three cases
+  that call it fail after an update, look there first.
+- `--allow-tools` lets Claude call the plugin's own tool.
+- The first run asks whether you trust the plugin. Where there is no terminal
+  to ask in, add `--trust-plugin`.
+- A case passes when all its checks pass in all three of its runs.
+- A model does not do the same each time: now and then it calls a tool where
+  the skill says to call none (seen in 1 of 34 runs). Run a red case again with
+  `--case <name> --runs 10` before you look for a fault in your change.
+- Results go to `agent-keepalive/evals/results/`, which git ignores.
+
 ## Branches
 
 Development is trunk-based.
