@@ -56,8 +56,8 @@ describe('the answers', () => {
 
   test('other words are passed on', async ($, on) => {
     const { passed } = await start($, on)
-    for (const words of ['OFF', 'saved', '']) expect(await type($, words)).toEqual({ text: BENEATH })
-    expect(passed).toEqual(['OFF', 'saved', ''])
+    for (const words of ['OFF', 'status', '']) expect(await type($, words)).toEqual({ text: BENEATH })
+    expect(passed).toEqual(['OFF', 'status', ''])
   })
 
   test('on a Claude Code that is too old the command is passed on, and nothing is read or written', async ($, on) => {
