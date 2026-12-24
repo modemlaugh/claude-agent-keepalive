@@ -119,9 +119,11 @@ The `Mutation` workflow runs it:
 
 - on a pull request that changes `agent-keepalive/hooks/`, over the changed
   lines only;
-- by hand, over the whole code. If the whole does not fit in one start, the
-  input `part` picks the piece, and the summary says which part it is. The
-  input `only` takes files and lines, as `hooks/core/reminder.ts:20-30`.
+- by hand, over the whole code: on GitHub under Actions, "Mutation", "Run
+  workflow", or with `gh workflow run mutation.yml`. If the whole does not fit
+  in one start, the input `part` picks the piece (`-f part=2`), and the summary
+  says which part it is. The input `only` takes files and lines
+  (`-f only=hooks/core/reminder.ts:20-30`).
 
 The job summary has the counts for each file and a row for each change:
 caught, survived, timed out or not run. A change timed out when the tests did
