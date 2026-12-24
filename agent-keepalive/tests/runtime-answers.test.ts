@@ -6,7 +6,7 @@ import type { Engine, Plugin } from 'claude-code/testing'
 import type { AgentInfo, On } from 'claude-code'
 import type { Calibration, CoreState } from '../types'
 import { register } from '../hooks/register'
-import { forgetSums } from '../hooks/core'
+import { forgetEnds } from '../hooks/core'
 import { TEXTS } from '../hooks/core/optimize'
 import { REMINDER_TEXTS } from '../hooks/core/reminder'
 import { SAVED_TEXTS } from '../hooks/core/saved'
@@ -528,11 +528,11 @@ describe('the end of a helper', () => {
   }
 
   for (const [name, agentId] of [['a number', 7], ['null', null], ['an object', { id: 'helper-a' }]] as const) {
-    test(`an agent id that is ${name}: the event passes on, and only the sums read so far are dropped`, async ($, on) => {
+    test(`an agent id that is ${name}: the event passes on, as an end that the plugin did not hear`, async ($, on) => {
       const w = await waiting($, on)
       const before = coreState(w) as CoreState
       expect(await runEnds($, w, { agentId })).toEqual(expect.objectContaining({ text: 'beneath' }))
-      expect(coreState(w)).toEqual({ ...forgetSums(before) })
+      expect(coreState(w)).toEqual({ ...forgetEnds(before) })
       expect((coreState(w) as CoreState).ended ?? {}).toEqual({})
     })
   }

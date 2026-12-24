@@ -26,6 +26,7 @@ import {
   PING_PROMPT,
   discardUnsent,
   endWaits,
+  forgetEnds,
   forgetSums,
   helperEnded,
   initialState,
@@ -575,12 +576,12 @@ async function helperDone($: EngineInterface, helperId: string, run: TurnUsage |
   }
 }
 
-// a run ended, and the core cannot be told of it. with the sums read so far, what
-// comes later could pass for a return that read the cache.
+// a run ended, and the core cannot be told of it. taken for one that goes on, it
+// could make a lost cache pass for one that was kept.
 async function endMissed($: EngineInterface) {
   await starting
   if (core === null || isReplaced) return
-  core = forgetSums(core)
+  core = forgetEnds(core)
   await save($)
 }
 
