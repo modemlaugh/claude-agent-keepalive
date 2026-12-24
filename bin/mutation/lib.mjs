@@ -67,6 +67,19 @@ export function classify({ code, output, killed }) {
   return late >= fail ? 'timeout' : 'caught'
 }
 
+/** the tests that failed, as `tests/<file>: <name>`, from the runner's output */
+export function failingTests(output) {
+  const failing = new Set()
+  let file
+  for (const row of output.split('\n')) {
+    const header = /^(tests\/\S+):$/.exec(row)
+    if (header) file = header[1]
+    const name = /^\(fail\) (.*?)(?: \[[\d.]+m?s\])?$/.exec(row)?.[1]
+    if (name !== undefined) failing.add(file === undefined ? name : `${file}: ${name}`)
+  }
+  return [...failing]
+}
+
 /** the sum of the test times of each test file, from the runner's output */
 export function fileTimes(output) {
   const times = {}
@@ -150,8 +163,10 @@ export function summaryOf({ title, mutants, results, finished, shards, errors })
 
   const out = [`## ${title}`, '']
   if (failures.length > 0) out.push('**This run failed.**', '', ...failures.map(f => `- ${code(f)}`), '')
-  if (rows.length === 0) out.push('No change to test.', '')
-  else {
+  if (rows.length === 0) {
+    // a plan that failed may have picked none: that is not "no change"
+    if (failures.length === 0) out.push('No change to test.', '')
+  } else {
     const count = (list, result) => list.filter(r => r.result === result).length
     const counts = (name, list) =>
       `| ${name} | ${['caught', 'survived', 'timed out', 'not run'].map(result => count(list, result)).join(' | ')} |`

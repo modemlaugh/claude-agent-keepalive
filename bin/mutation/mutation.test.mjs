@@ -10,6 +10,7 @@ import { fileURLToPath, pathToFileURL } from 'node:url'
 import {
   changedLines,
   classify,
+  failingTests,
   fileTimes,
   parseOnly,
   partOf,
@@ -184,6 +185,10 @@ describe('which mutants', () => {
 })
 
 describe('the verdict of a test run', () => {
+  test('the failing tests by file and name', () => {
+    const output = 'tests/a.test.ts:\n(pass) one [1.00ms]\n(fail) two > three [2.00s]\n  Error: no\n\ntests/b.test.ts:\n(fail) the file did not load\n'
+    assert.deepEqual(failingTests(output), ['tests/a.test.ts: two > three', 'tests/b.test.ts: the file did not load'])
+  })
   const run = (code, output, killed = false) => classify({ code, output, killed })
   const summary = (pass, fail) => `\n ${pass} pass\n ${fail} fail\nRan ${pass + fail} tests across 2 files. [0.14s]\n`
   const fail = why => `(fail) a test [1.00ms]\n  ${why}\n`
@@ -352,6 +357,11 @@ if (process.env.STOP_AT && source.includes(process.env.STOP_AT)) {
   }
 }
 if (process.env.RUNNER_BROKEN) { console.log('no hooks module'); process.exit(1) }
+// a test fails on the code as it is, and much is printed after its name
+if (process.env.RUNNER_FAILS) {
+  console.log('tests/a-core-a.test.ts:\\n(fail) wiring > holds [1.00ms]\\n' + '  at x\\n'.repeat(30) + '\\n 0 pass\\n 1 fail')
+  process.exit(1)
+}
 if (source.includes('5 <= 6')) setInterval(() => {}, 1000)
 else {
   const bad = !source.includes('1 < 2')
@@ -467,6 +477,53 @@ Date.now = () => (existsSync(file) ? readFileSync(file, 'utf8').split('\\n').red
     const planned = cli(['plan', '--out', join(dir, 'plan.json'), '--only', 'hooks/core/a.ts'], { RUNNER_BROKEN: '1' })
     assert.equal(planned.status, 1)
     assert.match(planned.stderr, /without a change/)
+  })
+
+  const summaryIn = dir => readFileSync(join(dir, 'summary.md'), 'utf8')
+
+  test('a run whose tests fail without a change ends with its table and the failing tests', t => {
+    const { dir, cli } = fixture(t)
+    const planned = cli(['plan', '--out', join(dir, 'plan.json'), '--only', 'hooks/core/a.ts:1'], { RUNNER_FAILS: '1' })
+    assert.equal(planned.status, 1)
+    assert.match(planned.stderr, /without a change.*\ntests\/a-core-a\.test\.ts: wiring > holds$/m)
+    assert.doesNotMatch(planned.stderr, /at x/)
+    const summary = summaryIn(dir)
+    assert.match(summary, /^## Mutation run over hooks\/core\/a\.ts:1$/m)
+    assert.match(summary, /\*\*This run failed\.\*\*/)
+    assert.match(summary, /without a change/)
+    assert.match(summary, /tests\/a-core-a\.test\.ts: wiring &gt; holds/)
+    assert.match(summary, /^\| all \| 0 \| 0 \| 0 \| 3 \|$/m)
+  })
+
+  test('when no test is named, the log keeps the last lines of the output', t => {
+    const { dir, cli } = fixture(t)
+    const planned = cli(['plan', '--out', join(dir, 'plan.json'), '--only', 'hooks/core/a.ts'], { RUNNER_BROKEN: '1' })
+    assert.match(planned.stderr, /without a change.*\nno hooks module/)
+    assert.match(summaryIn(dir), /without a change/)
+  })
+
+  test('each other reason why the plan fails is one line in the summary', t => {
+    const { dir, cli } = fixture(t)
+    for (const [args, reason] of [[['--only', 'hooks/none.ts'], /no change in/], [['--part', '9'], /there is no part 9/]]) {
+      rmSync(join(dir, 'summary.md'), { force: true })
+      assert.equal(cli(['plan', '--out', join(dir, 'plan.json'), ...args]).status, 1)
+      const summary = summaryIn(dir)
+      assert.match(summary, reason)
+      assert.equal(summary.split('\n').filter(row => row.startsWith('- ')).length, 1)
+      assert.doesNotMatch(summary, /No change to test|\| File/)
+    }
+  })
+
+  test('a job whose tests fail without a change tells the report why', t => {
+    const { dir, cli } = fixture(t)
+    cli(['plan', '--out', join(dir, 'plan.json'), '--only', 'hooks/core/a.ts'])
+    const ran = cli(['run', '--plan', join(dir, 'plan.json'), '--shard', '1', '--out', join(dir, 'results', '1.jsonl')], { RUNNER_FAILS: '1' })
+    assert.equal(ran.status, 1)
+    assert.match(ran.stderr, /tests\/a-core-a\.test\.ts: wiring > holds/)
+    const reported = cli(['report', '--plan', join(dir, 'plan.json'), '--results', join(dir, 'results')])
+    assert.equal(reported.status, 1)
+    assert.match(summaryIn(dir), /without a change/)
+    assert.match(summaryIn(dir), /tests\/a-core-a\.test\.ts: wiring &gt; holds/)
   })
 
   test('a job with no time left says not run, and the run fails', t => {

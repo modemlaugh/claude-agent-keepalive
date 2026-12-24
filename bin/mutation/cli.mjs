@@ -12,6 +12,7 @@ import { parseArgs } from 'node:util'
 import {
   changedLines,
   classify,
+  failingTests,
   fileTimes,
   parseOnly,
   partOf,
@@ -51,6 +52,16 @@ const { positionals, values } = parseArgs({
 const root = resolve(values.root)
 const plugin = join(root, PLUGIN)
 const claude = resolve(values.claude ?? join(root, 'node_modules', '.bin', 'claude'))
+
+// what the summary of a plan that fails lists: the changes it had picked
+let picked = { title: 'Mutation run', mutants: [] }
+
+// the most failing tests that a summary names
+const NAMED = 50
+
+const toSummary = markdown => {
+  if (process.env.GITHUB_STEP_SUMMARY) appendFileSync(process.env.GITHUB_STEP_SUMMARY, markdown)
+}
 
 const testFiles = () => readdirSync(join(plugin, 'tests')).filter(f => /\.test\.tsx?$/.test(f)).sort()
 
@@ -117,6 +128,19 @@ function copyOf(work, name, tests) {
 
 const tail = output => output.trim().split('\n').slice(-15).join('\n')
 
+// the tests fail on the code as it is. the log names the failing tests, or shows
+// the last lines when the output names none
+function badBase(verdict, output) {
+  const failing = failingTests(output)
+  const why = { caught: 'a test fails', timeout: 'they do not end in time', broken: 'the runner gave no count' }[verdict]
+  const error = new Error(`the tests do not pass without a change: ${why}\n${failing.length > 0 ? failing.join('\n') : tail(output)}`)
+  error.tests = failing.length > NAMED ? [...failing.slice(0, NAMED), `and ${failing.length - NAMED} more failing tests`] : failing
+  return error
+}
+
+/** what a summary says of an error: its first line, and the failing tests */
+const reasonsOf = error => [error.message.split('\n')[0], ...(error.tests ?? [])]
+
 // ---------------------------------------------------------------------------
 
 async function plan(work) {
@@ -146,14 +170,13 @@ async function plan(work) {
     title += `: part ${part} of ${parts}, ${from.file} line ${from.line} to ${to.file} line ${to.line}`
   }
 
+  picked = { title, mutants }
   let times = {}
   let fullMs = 0
   if (mutants.length > 0) {
     const run = await runTests(copyOf(work, 'base', testFiles()), 600_000)
     const verdict = classify(run)
-    if (verdict !== 'passed') {
-      throw new Error(`the tests do not pass without a change (${verdict}):\n${tail(run.output)}`)
-    }
+    if (verdict !== 'passed') throw badBase(verdict, run.output)
     times = fileTimes(run.output)
     fullMs = run.ms
   }
@@ -194,7 +217,10 @@ async function run(work) {
     const base = await runTests(stage.dir, 600_000)
     const verdict = classify(base)
     if (verdict !== 'passed') {
-      throw new Error(`the tests do not pass without a change (${verdict}):\n${tail(base.output)}`)
+      const error = badBase(verdict, base.output)
+      // the report reads this: it does not see the log of this job
+      record({ result: 'error', error: error.message, tests: error.tests })
+      throw error
     }
     stage.limit = Math.max(Number(values['min-limit']) * 1000, 3 * base.ms)
     console.log(`${stage.tests.length} test files pass without a change in ${base.ms} ms`)
@@ -274,15 +300,16 @@ function report() {
         continue // the last line of a job that was stopped
       }
       if (line.done) seconds.push(line.seconds)
-      else if (line.result === 'error') errors.push(line.error.split('\n')[0])
+      else if (line.result === 'error') errors.push(line.error.split('\n')[0], ...(line.tests ?? []))
       else results.push(line)
     }
   }
-  const { markdown, failures } = summaryOf({ title, mutants, results, finished: seconds.length, shards, errors })
+  // jobs that fail alike say it once
+  const { markdown, failures } = summaryOf({ title, mutants, results, finished: seconds.length, shards, errors: [...new Set(errors)] })
   const took = seconds.length > 0 ? `\n${mutants.length} changes in ${shards} jobs. The longest job took ${Math.max(...seconds)} s.\n` : ''
   // in the log too: the summary cannot be read from the command line
   console.log(markdown + took)
-  if (process.env.GITHUB_STEP_SUMMARY) appendFileSync(process.env.GITHUB_STEP_SUMMARY, markdown + took)
+  toSummary(markdown + took)
   for (const failure of failures) console.error(failure)
   if (failures.length > 0) process.exitCode = 1
 }
@@ -298,6 +325,10 @@ try {
   else if (command === 'report') report()
   else throw new Error('give a command: plan, run or report')
 } catch (error) {
+  // a plan that fails still ends with its table, or with the reason
+  if (positionals[0] === 'plan') {
+    toSummary(summaryOf({ ...picked, results: [], finished: 0, shards: 0, errors: reasonsOf(error) }).markdown)
+  }
   console.error(error.message)
   process.exitCode = 1
 } finally {
