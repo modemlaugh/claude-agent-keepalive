@@ -10,6 +10,8 @@
 // top of this module.
 import type {
   AgentInfo,
+  CommandRunInput,
+  CommandRunResult,
   EngineInterface,
   Hook,
   MatchedHook,
@@ -21,6 +23,7 @@ import {
   DEFAULT_CONFIG,
   MIN_VERSION,
   PING_PROMPT,
+  discardUnsent,
   initialState,
   isSupported,
   mergeUnshared,
@@ -31,6 +34,7 @@ import {
   warmCount,
 } from './core'
 import type { AgentView, Calibration, CoreState, HelperState, PingState, Launch, LogRecord, PendingTool, PingResult } from './core'
+import { SWITCH_TEXTS, switchFormOf, switchText } from './core/session-switch'
 import { commandTyped, promptSubmitted, sessionOver, toolFailed, toolRun } from './optimize'
 import { attempt, dataFolder, remind, reminderAnswer, timeNow } from './reminder'
 
@@ -101,6 +105,8 @@ let isSessionChanging = false
 // true until this copy's first tick that reaches the core.
 let firstTick = true
 let isWriteToastShown = false
+// each `off` counts one: an `on` whose write it came during does not turn the pings on.
+let offsTyped = 0
 
 // -- the session's start --
 
@@ -246,7 +252,7 @@ const coreFields: Fields<CoreState> = {
   v: value => value === 2, session: isString,
   helpers: entriesOf(helperFields), pings: entriesOf(pingFields),
   calibration: isCalibration, backoffUntil: isNumber, backoffMs: isNumber,
-  lastTickAt: optional(isNumber), project: optional(isString),
+  lastTickAt: optional(isNumber), project: optional(isString), pingsOff: optional(isBoolean),
   firstSeen: () => true, unsharedMarked: () => true,
 }
 
@@ -310,7 +316,7 @@ async function followSession($: EngineInterface) {
 function adoptSession(id: string) {
   if (core === null) return
   isSessionChanging = false
-  core = { ...core, session: id, unsharedMarked: [] }
+  core = { ...core, session: id, unsharedMarked: [], pingsOff: undefined }
   logPath = logFolder === null ? null : `${logFolder}/${id}.jsonl`
 }
 
@@ -389,11 +395,14 @@ function forgetLaunch(launch: Launch) {
 
 // a ping, from its launch until the core has what became of it. its start is the
 // clock just before the call. when the clock does not answer, the core learns
-// nothing, and the ping fails at its deadline.
+// nothing, and the ping fails at its deadline. a launch that finds the switch
+// off at that point makes no call.
 async function sendPing($: EngineInterface, launch: Launch) {
   try {
     const requestAt = await timeNow($)
     if (isReplaced) return
+    // the last look at the switch: no wait may come between it and the call.
+    if (core?.pingsOff === true) return await withdraw($, launch)
     const result = await callModel($, launch.helperId)
     const at = await timeNow($)
     // a /clear since the last tick: the line goes to the new id's log.
@@ -413,6 +422,14 @@ async function sendPing($: EngineInterface, launch: Launch) {
   } finally {
     forgetLaunch(launch)
   }
+}
+
+// a ping that `off` kept from its call: nothing was sent, so its slot is free.
+async function withdraw($: EngineInterface, launch: Launch) {
+  await starting
+  if (core === null || isReplaced || latestLaunch.get(launch.id) !== launch) return
+  core = discardUnsent(core, launch.id)
+  await commit($, [])
 }
 
 // one request that reads the helper's cached prefix: the same for every agent
@@ -498,19 +515,24 @@ async function commit($: EngineInterface, logs: readonly LogRecord[]): Promise<b
   return hasLanded
 }
 
-function save($: EngineInterface): Promise<boolean> {
-  const saved = stateQueue.then(() => saveNow($)).catch(() => false)
+function save($: EngineInterface, turnOn?: number): Promise<boolean> {
+  const saved = stateQueue.then(() => saveNow($, turnOn)).catch(() => false)
   stateQueue = saved.then(() => undefined)
   return saved
 }
 
 // writes the state as it is when its turn comes, so a write queued behind
-// another takes the latest.
-async function saveNow($: EngineInterface): Promise<boolean> {
+// another takes the latest. for an `on` (`turnOn`: the count of `off` when it was
+// typed) it writes it with the switch on, and only a write that landed turns it
+// on here: until then no ping launches.
+async function saveNow($: EngineInterface, turnOn: number | undefined): Promise<boolean> {
   let hasLanded = false
   for (let tries = 0; tries < 2 && core !== null && !isReplaced; tries++) {
-    hasLanded = await writeState($, core)
-    if (hasLanded) break
+    hasLanded = await writeState($, turnOn === undefined ? core : { ...core, pingsOff: undefined })
+    if (hasLanded) {
+      if (turnOn === offsTyped && core !== null) core = { ...core, pingsOff: undefined }
+      break
+    }
     // refused: what stands now tells who moved the version. a core state that
     // stands is another copy's, which holds the session's state from now on.
     const standing = await $.state.get(CORE)
@@ -627,11 +649,58 @@ async function appendLines($: EngineInterface, path: string, lines: readonly str
   }
 }
 
+// -- the switch: ./core/session-switch has the words and the texts --
+
+// `/agent-keepalive off` and `on`, answered with no model call. null when it is
+// another command, or when a write showed that another copy holds the state.
+async function switchAnswer($: EngineInterface, e: CommandRunInput): Promise<CommandRunResult | null> {
+  const form = switchFormOf(e.command, e.args)
+  if (form === null) return null
+  const shown = (text: string): CommandRunResult => ({ text, isTextDisplayOnly: true })
+  if (form === 'forms') return shown(SWITCH_TEXTS.FORMS)
+  // the session id first: right after a /clear the state still has the former
+  // one, and the next tick would drop the choice with it.
+  await catchUp($)
+  if (isReplaced) return null
+  if (core === null) return shown(SWITCH_TEXTS.NOT_READY)
+  const wasOff = core.pingsOff === true
+  let isSaved = true
+  if (form === 'off') {
+    // off before the write: no call begins from here, also when the write fails.
+    offsTyped++
+    core = { ...core, pingsOff: true }
+    // queued before any wait: a session start that comes from here on lets this write land, and reads the choice.
+    const saved = save($)
+    await redraw($)
+    isSaved = await saved
+  } else if (wasOff) {
+    isSaved = await save($, offsTyped)
+    await redraw($)
+  }
+  // the waits above can change the choice: a new session, a repeated session start, a later `off`.
+  await catchUp($)
+  return isReplaced ? null : shown(switchText(form, wasOff, isSaved, core?.pingsOff === true))
+}
+
+// takes a new session id, and waits for a session start that runs: one can begin while the id is read.
+async function catchUp($: EngineInterface) {
+  await followSession($).catch(() => undefined)
+  await starting
+}
+
+// the mark goes or comes with the choice, not only at the next tick.
+async function redraw($: EngineInterface) {
+  const now = await $.clock.now().catch(() => undefined)
+  if (now !== undefined) askForDrawing($, now)
+}
+
 // -- the optimize command: ./optimize serves it --
 
 // a copy that does nothing, or that another copy replaced, only passes the command on.
 const commandRun: Hook<'command.run'> = async ($, e, next) => {
   const isWorking = isVersionRead && !isReplaced
+  const switched = isWorking ? await switchAnswer($, e) : null
+  if (switched !== null) return switched
   const answer = isWorking ? await reminderAnswer($, e) : null
   if (answer !== null) return answer
   await commandTyped($, e, isWorking)

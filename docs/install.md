@@ -54,7 +54,10 @@ claude plugin enable agent-keepalive@claude-agent-keepalive --scope user
 ```
 
 Restart running sessions after changing whether the plugin is enabled.
-You can also disable it in `/plugin`. There is no switch for one session yet.
+You can also disable it in `/plugin`.
+
+To stop the pings in one session only, type `/agent-keepalive off` there. See
+[Off for one session](../README.md#off-for-one-session).
 
 ## Remove it
 
