@@ -6,7 +6,6 @@ import type { Engine, Plugin } from 'claude-code/testing'
 import type { AgentInfo, On } from 'claude-code'
 import type { Calibration, CoreState } from '../types'
 import { register } from '../hooks/register'
-import { forgetEnds } from '../hooks/core'
 import { TEXTS } from '../hooks/core/optimize'
 import { REMINDER_TEXTS } from '../hooks/core/reminder'
 import { SAVED_TEXTS } from '../hooks/core/saved'
@@ -386,13 +385,15 @@ const counts = (read: unknown, write: number, input: number) =>
   ({ model: OPUS, input_tokens: input, output_tokens: 5, cache_read_input_tokens: read, cache_creation_input_tokens: write })
 const BEFORE = counts(100_000, 40_000, 10)
 const RETURNED = counts(199_500, 40_400, 12)
-// a helper in its first run, with the numbers that the list gives of it, and
-// `more` in place of some of them.
+// a helper with the numbers that the list gives of it, and `more` in place of
+// some of them. then the same after its return.
 const counted = (more: Record<string, unknown> = {}) =>
-  ({ ...row('helper-a'), startTime: T0, tokenCount: 99_900, usage: [BEFORE], ...more }) as unknown as AgentInfo
+  ({ ...row('helper-a'), tokenCount: 99_900, usage: [BEFORE], ...more }) as unknown as AgentInfo
+const returned = (more: Record<string, unknown> = {}) =>
+  counted({ usage: [RETURNED], ...more, lastRequest: { ...row('helper-a').lastRequest, ...(more.lastRequest as object | undefined), at: T0 + 276 * SECOND } })
 const runEnds = async ($: Engine, w: World, more: Record<string, unknown> = {}) => {
   const result = await $.turn.complete({
-    answer: '', durationMs: 1, isAborted: false, turnId: 't', reason: 'answer', agentId: 'helper-a', usage: RETURNED, ...more,
+    answer: '', durationMs: 1, isAborted: false, turnId: 't', reason: 'answer', agentId: 'helper-a', ...more,
   } as unknown as Parameters<Engine['turn']['complete']>[0])
   await w.clock.settle()
   return result
@@ -441,18 +442,17 @@ describe('`saved`', () => {
 
 describe('the end of a helper', () => {
   for (const [name, instead] of [['cannot be read', DENY], ['is no list', { value: 7 }], ['has a row that is no agent', { value: [null] }]] as const) {
-    test(`a list that ${name} at the end of a helper: its wait is measured by the counts of its run`, async ($, on) => {
+    test(`a list that ${name} at the end of a helper: its wait is not measured`, async ($, on) => {
       const w = await waiting($, on)
+      w.agents = [returned()]
       w.instead.set('agent.list', instead)
       expect(await runEnds($, w)).toEqual(expect.objectContaining({ text: 'beneath' }))
-      expect(kept(w)).toEqual(['whole'])
+      expect(kept(w)).toEqual(['unknown'])
     })
   }
 
-  // a helper whose first run ended unseen: the counts of a later run alone
-  // could pass for a return.
   for (const [name, instead] of [['fails', DENY], ['answers text', { value: 'soon' }]] as const) {
-    test(`a clock that ${name} at the end of a helper: its wait is never \`whole\`, and no helper loses its give-up mark`, { timeoutMs: 20_000 }, async ($, on) => {
+    test(`a clock that ${name} at the end of a helper: the next ticks measure its wait, and no helper loses its give-up mark`, { timeoutMs: 20_000 }, async ($, on) => {
       const w = await faulty($, on, {}, { agents: [counted(), { ...row('helper-b') }] })
       answer(w, 'helper-b', emptyReply(ZERO_READ))
       await at(w, 275 * SECOND)
@@ -461,15 +461,15 @@ describe('the end of a helper', () => {
       w.instead.delete('clock.now')
       expect(kept(w)).toEqual([])
       await startAgain($)
+      w.agents = [returned(), row('helper-b')]
       await at(w, 285 * SECOND)
       expect(callsOf(w, 'helper-b')).toHaveLength(1)
-      await runEnds($, w)
-      expect(kept(w)).toEqual(['unknown'])
+      expect(kept(w)).toEqual(['whole'])
     })
   }
 
-  // the end of a first run that the core is not told of. in the next run the
-  // return finds the cache lost, and a quick request reads what it wrote.
+  // the end of a run that the core is not told of. in the next run the return
+  // finds the cache lost, and a quick request reads what it wrote.
   const sum = (...all: number[][]) => {
     const [read, write, input] = [0, 1, 2].map(i => all.reduce((n, one) => n + one[i]!, 0)) as [number, number, number]
     return counts(read, write, input)
@@ -485,7 +485,7 @@ describe('the end of a helper', () => {
     const firstEnds = async ($: Engine, w: Awaited<ReturnType<typeof faulty>>, seconds = 12) => {
       await at(w, seconds * SECOND)
       if (instead !== undefined) w.instead.set('clock.now', instead)
-      expect(await runEnds($, w, { usage: sum(FIRST), ...more })).toEqual(expect.objectContaining({ text: 'beneath' }))
+      expect(await runEnds($, w, more)).toEqual(expect.objectContaining({ text: 'beneath' }))
       w.instead.delete('clock.now')
     }
     const helper = (seconds: number, ...requests: number[][]) =>
@@ -512,53 +512,52 @@ describe('the end of a helper', () => {
       w.agents = [helper(23, FIRST, AGAIN)]
       await at(w, 300 * SECOND)
       expect(callsOf(w, 'helper-a')).toHaveLength(1)
-      w.agents = []
-      await runEnds($, w, { usage: sum(AGAIN, LOST, QUICK) })
-      await at(w, 320 * SECOND)
-      expect(kept(w)).toEqual(['unknown'])
+      w.agents = [helper(307, FIRST, AGAIN, LOST, QUICK)]
+      await runEnds($, w)
+      expect(kept(w)).toEqual(['lost'])
     })
   }
 
-  // its last request is not known then, but that a run ended is.
+  // which request was the last one of that run is not known then.
   for (const [name, instead] of [['cannot be read', DENY], ['is no list', { value: 7 }], ['has the helper no more', { value: [] }]] as const) {
-    test(`a list that ${name} at the end of a first run that no tick saw: a wait of the next run is not \`whole\` when its cache was lost`, { timeoutMs: 20_000 }, async ($, on) => {
+    test(`a list that ${name} at the end of a run that no tick saw: a wait of the next run is not \`whole\` when its cache was lost`, { timeoutMs: 20_000 }, async ($, on) => {
       const w = await faulty($, on, {}, { agents: [] })
       await at(w, 12 * SECOND)
       w.instead.set('agent.list', instead)
-      expect(await runEnds($, w, { usage: sum(FIRST) })).toEqual(expect.objectContaining({ text: 'beneath' }))
+      expect(await runEnds($, w)).toEqual(expect.objectContaining({ text: 'beneath' }))
       w.instead.delete('agent.list')
       await at(w, 22 * SECOND)
-      w.agents = [counted({ lastRequest: { ...row('helper-a').lastRequest, at: T0 + 23 * SECOND }, tokenCount: 105_000, usage: [sum(FIRST, AGAIN)] })]
+      const helper = (seconds: number, ...requests: number[][]) =>
+        counted({ lastRequest: { ...row('helper-a').lastRequest, at: T0 + seconds * SECOND }, tokenCount: 105_000, usage: [sum(...requests)] })
+      w.agents = [helper(23, FIRST, AGAIN)]
       await at(w, 300 * SECOND)
       expect(callsOf(w, 'helper-a')).toHaveLength(1)
-      w.agents = []
-      await runEnds($, w, { usage: sum(AGAIN, LOST, QUICK) })
-      await at(w, 320 * SECOND)
-      expect(kept(w)).toEqual(['unknown'])
+      w.agents = [helper(307, FIRST, AGAIN, LOST, QUICK)]
+      await runEnds($, w)
+      expect(kept(w)).toEqual(['lost'])
     })
   }
 
   for (const [name, usage] of [['nothing', undefined], ['a number', 7], ['null', null], ['text', counts('many', 1, 1)]] as const) {
-    test(`a run whose counts are ${name}: its wait is not measured`, async ($, on) => {
+    test(`a run whose counts are ${name}: its wait is measured by the list`, async ($, on) => {
       const w = await waiting($, on)
+      w.agents = [returned()]
       expect(await runEnds($, w, { usage })).toEqual(expect.objectContaining({ text: 'beneath' }))
-      expect(kept(w)).toEqual(['unknown'])
+      expect(kept(w)).toEqual(['whole'])
     })
   }
 
   for (const [name, agentId] of [['a number', 7], ['null', null], ['an object', { id: 'helper-a' }]] as const) {
-    test(`an agent id that is ${name}: the event passes on, as an end that the plugin did not hear`, async ($, on) => {
+    test(`an agent id that is ${name}: the event passes on, and the state stays as it is`, async ($, on) => {
       const w = await waiting($, on)
-      const before = coreState(w) as CoreState
+      const before = coreState(w)
       expect(await runEnds($, w, { agentId })).toEqual(expect.objectContaining({ text: 'beneath' }))
-      expect(coreState(w)).toEqual({ ...forgetEnds(before), since: null })
-      expect((coreState(w) as CoreState).ended ?? {}).toEqual({})
+      expect(coreState(w)).toEqual(before)
+      expect(kept(w)).toEqual([])
     })
   }
 
   for (const [name, more] of [
-    ['a start time that is text', { startTime: 'early' }],
-    ['a start time with no end', { startTime: Infinity }],
     ['a size that is text', { tokenCount: '99900' }],
     ['a size with no end', { tokenCount: Infinity }],
     ['sums that are no list', { usage: 7 }],
@@ -568,9 +567,10 @@ describe('the end of a helper', () => {
   ] as const) {
     test(`a row with ${name}: its wait is \`unknown\`, and a new start resumes the state`, { timeoutMs: 20_000 }, async ($, on) => {
       const w = await waiting($, on, more)
-      const { since } = coreState(w) as CoreState
+      const { waits } = coreState(w) as CoreState
       await startAgain($)
-      expect((coreState(w) as CoreState).since).toBe(since)
+      expect((coreState(w) as CoreState).waits).toEqual(waits)
+      w.agents = [returned(more)]
       await runEnds($, w)
       expect(kept(w)).toEqual(['unknown'])
     })
@@ -588,6 +588,7 @@ describe("the session's end", () => {
       expect(kept(w)).toEqual([])
       expect(outcomes(w)).toEqual(['reused'])
       // the session goes on all the same: the wait still gets its line.
+      w.agents = [returned()]
       await runEnds($, w)
       expect(kept(w)).toEqual(['whole'])
     })

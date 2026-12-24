@@ -18,7 +18,6 @@ import type {
   Register,
   StateSetResult,
   Timer,
-  TurnUsage,
 } from 'claude-code'
 import {
   DEFAULT_CONFIG,
@@ -26,7 +25,6 @@ import {
   PING_PROMPT,
   discardUnsent,
   endWaits,
-  forgetEnds,
   forgetSums,
   helperEnded,
   initialState,
@@ -147,11 +145,9 @@ async function startSession($: EngineInterface) {
   const calibration = isCalibration(stored) ? { ...stored } : undefined
   if (calibration?.unshared !== undefined) calibration.unshared = mergeUnshared(undefined, calibration.unshared, { now: await timeToMerge($), config: CONFIG })
   savedCalibration = calibration === undefined ? null : JSON.stringify(calibration)
-  // this copy did not write the state that it takes over: a run can have ended unheard since then.
-  const isNewHere = core === null || isReplaced
   isReplaced = false
   isSessionChanging = false
-  await claimState($, session, calibration, isNewHere)
+  await claimState($, session, calibration)
   // another copy holds the session's state: this one sits the session out.
   if (core === null || isReplaced) return
   if (didReadCalibration && (core.calibration.unshared !== undefined || calibration?.unshared !== undefined)) {
@@ -190,7 +186,7 @@ const readVersion = async ($: EngineInterface): Promise<unknown> => $.session.ve
 // reads the session's state, resumes it when it is this session's, and writes
 // it at once on the version read: from then on, a write of an older copy of
 // the plugin, on the version it last saw, is refused.
-async function claimState($: EngineInterface, session: string, calibration: Calibration | undefined, isNewHere: boolean) {
+async function claimState($: EngineInterface, session: string, calibration: Calibration | undefined) {
   for (let tries = 0; tries < CLAIM_TRIES; tries++) {
     const read = await $.state.get(CORE)
     // with no version the state cannot be held: the same as a failed read.
@@ -198,8 +194,7 @@ async function claimState($: EngineInterface, session: string, calibration: Cali
     // a state of another session or of 0.1.x is not resumed: the session starts
     // afresh, with the stored calibration.
     const value = read.value
-    const resumed = isResumable(value, session) ? value : null
-    const state = resumed === null ? initialState(session, calibration, CONFIG) : isNewHere ? forgetEnds(resumed) : resumed
+    const state = isResumable(value, session) ? value : initialState(session, calibration, CONFIG)
     core = state
     let result: StateSetResult
     try {
@@ -258,7 +253,6 @@ const helperFields: Fields<HelperState> = {
   mark: optional(value => value === 'cold' || value === 'exhausted' || value === 'suspended'),
   warm: isBoolean,
   logged: value => Array.isArray(value) && value.every(isString),
-  first: optional(value => value === true),
 }
 const pingFields: Fields<PingState> = {
   id: isString, project: optional(isString), type: optional(isString),
@@ -268,13 +262,13 @@ const pingFields: Fields<PingState> = {
   model: optional(isString), ttl: optional(isTtl),
 }
 const isFlag: Check = optional(value => value === true)
-const sumFields: Fields<Sums> = { read: isNumber, write: isNumber, input: isNumber, hasOthers: isFlag }
+const sumFields: Fields<Sums> = { read: isNumber, write: isNumber, input: isNumber }
 const baselineFields: Fields<Baseline> = { ...sumFields, tokens: isNumber }
 const waitFields: Fields<WaitState> = {
   id: isString, helper: isString, gen: isNumber, model: optional(isString), ttl: optional(isTtl),
-  first: isFlag, ran: isNumber, spent: isNumber,
+  ran: isNumber, spent: isNumber,
   prefix: optional(isNumber), pingRead: optional(isNumber), isPart: isFlag,
-  base: optional(value => hasFields(value, baselineFields)), seenAt: isNumber,
+  base: optional(value => hasFields(value, baselineFields)),
   after: optional(value => hasFields(value, sumFields)), nextAt: optional(isNumber),
   isUnsure: isFlag, over: isFlag, done: isFlag, isLast: isFlag, gone: isFlag,
 }
@@ -286,7 +280,7 @@ const coreFields: Fields<CoreState> = {
   calibration: isCalibration, backoffUntil: isNumber, backoffMs: isNumber,
   lastTickAt: optional(isNumber), project: optional(isString), pingsOff: optional(isBoolean),
   firstSeen: () => true, unsharedMarked: () => true,
-  waits: optional(entriesOf(waitFields)), since: optional(value => value === null || isNumber(value)),
+  waits: optional(entriesOf(waitFields)),
   ended: optional(value => isObject(value) && Object.values(value).every(isNumber)),
 }
 
@@ -446,7 +440,6 @@ function viewOf(info: AgentInfo): AgentView {
   }
   const tool = toolsInProgress.get(info.id)?.at(-1)
   if (tool !== undefined) view.pendingTool = { ...tool }
-  if (Number.isFinite(info.startTime)) view.startTime = info.startTime
   const sums = sumsOf(info.usage, info.lastRequest?.model)
   if (sums !== undefined) view.sums = sums
   // 0 before its first reading.
@@ -545,53 +538,42 @@ function pendingOf(input: Record<string, unknown>): PendingTool {
 
 // -- the end of a helper --
 
-// the list never takes in a helper's last request, so the counts of the run are
-// read here. of the event: the agent's id and the counts, nothing else. the
-// plugin's work is not waited for.
+// of the event: the agent's id, nothing else. the plugin's work is not waited for.
 const turnCompleted: Hook<'turn.complete'> = async ($, e, next) => {
   const agentId: unknown = e.agentId
   if (agentId === undefined) return next(e)
-  if (typeof agentId === 'string') void helperDone($, agentId, e.usage)
-  else void endMissed($)
+  if (typeof agentId === 'string') void helperDone($, agentId)
   return next(e)
 }
 
-async function helperDone($: EngineInterface, helperId: string, run: TurnUsage | undefined) {
+async function helperDone($: EngineInterface, helperId: string) {
   try {
     if (!isVersionRead || isReplaced) return
-    // before anything else, since the helper's next run can begin: which request was this run's last
-    const listAt = await lastRequestAt($, helperId)
+    // before anything else, since the helper's next run can begin.
+    const row = await rowOf($, helperId)
     const at = await timeNow($)
     // a /clear since the last tick: the line goes to the new id's log.
     if (isSessionChanging) await followSession($).catch(() => undefined)
     // a session start can have begun during these waits: it puts the state it reads in place of `core`.
     await starting
     if (core === null || isReplaced) return
-    const out = helperEnded(core, { helperId, sums: sumsOf([run], run?.model), model: run?.model, at, listAt, config: CONFIG })
+    const out = helperEnded(core, { helperId, row, at })
     core = out.state
     await commit($, out.logs)
   } catch {
-    // this copy can no longer reach the engine, or the clock did not answer.
-    await endMissed($)
+    // this copy can no longer reach the engine, or the clock did not answer: the
+    // next ticks say what became of the wait.
   }
 }
 
-// a run ended, and the core cannot be told of it. taken for one that goes on, it
-// could make a lost cache pass for one that was kept.
-async function endMissed($: EngineInterface) {
-  await starting
-  if (core === null || isReplaced) return
-  // before the first tick too: this copy is no older than the end that it missed.
-  core = { ...forgetEnds(core), since: null }
-  await save($)
-}
-
-// the list can still name the helper at its end. one that cannot be read gives no time.
-async function lastRequestAt($: EngineInterface, helperId: string): Promise<number | undefined> {
-  const list: unknown = await attempt(() => $.agent.list()).catch(() => undefined)
-  const rows: (Partial<AgentInfo> | null | undefined)[] = Array.isArray(list) ? list : []
-  const at = rows.find(one => one?.id === helperId)?.lastRequest?.at
-  return Number.isFinite(at) ? at : undefined
+// the helper's row at the end of its run. none when it is gone, or when the list cannot be read.
+async function rowOf($: EngineInterface, helperId: string): Promise<AgentView | undefined> {
+  try {
+    const info = (await $.agent.list()).find(one => one.id === helperId)
+    return info === undefined ? undefined : viewOf(info)
+  } catch {
+    return undefined
+  }
 }
 
 // -- the status line --
