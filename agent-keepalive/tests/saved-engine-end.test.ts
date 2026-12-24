@@ -1,7 +1,7 @@
 // the end of a helper and the `return` line, as the engine raises the events.
 // docs/design.md, "What the pings saved". made-up ids and numbers only.
 import { describe, expect, test } from 'claude-code/testing'
-import type { Engine } from 'claude-code/testing'
+import type { Engine, Plugin } from 'claude-code/testing'
 import type { AgentInfo, On, SessionEndInput } from 'claude-code'
 import type { CoreState } from '../types'
 import {
@@ -188,6 +188,14 @@ describe('the `return` line', () => {
     await complete($, 'helper-a', [99_500, 400, 2])
     await w.clock.settle()
     expect(returns(w).map(one => [one.kept, one.read, one.write])).toEqual([['whole', 99_500, 400]])
+  })
+
+  test('of a helper whose size the list does not give yet: its waiting request is not taken for the return', { timeoutMs: LONG }, async ($, on) => {
+    // the size is 0 before its first reading
+    const { w } = await pinged($, on, { agents: [{ ...helper(BASE), tokenCount: 0 }] })
+    w.agents = [helper(ITSELF, { at: T0 + 331 * SECOND })]
+    await at(w, 335 * SECOND)
+    expect(returns(w).map(one => [one.kept, one.read])).toEqual([['unknown', undefined]])
   })
 
   test('is not written for a helper that had no ping', { timeoutMs: LONG }, async ($, on) => {
@@ -392,6 +400,79 @@ describe('the session ends', () => {
     await quit($, 'other')
     await w.clock.settle()
     expect(w.engineCalls.slice(before)).toEqual([])
+  })
+
+  test('with only a ping in flight: no line, and no call of the engine’s', { timeoutMs: LONG }, async ($, on) => {
+    const { w } = await start($, on)
+    answer(w, 'helper-a', 'held')
+    await at(w, 275 * SECOND)
+    expect(callsOf(w, 'helper-a')).toHaveLength(1)
+    const before = w.engineCalls.length
+    await quit($, 'other')
+    await w.clock.settle()
+    expect([w.engineCalls.slice(before), returns(w)]).toEqual([[], []])
+  })
+
+  // a hook that throws is skipped by the engine, so only the trace tells of it
+  const watcher: Plugin = {
+    name: 'watcher',
+    tier: 'prepend',
+    register(on) {
+      on('session.end', async ($, e, next) => {
+        const result = await next(e)
+        $.ui.log(next.trace.map(link => `${link.plugin}: ${link.outcome}`).join(', '))
+        return result
+      })
+    },
+  }
+
+  test('on a Claude Code that is too old: no hook fails', { plugins: [watcher] }, async ($, on) => {
+    const endings: string[] = []
+    on('*', (_$, e, next) => {
+      if (next.event !== 'ui.log' || next.origin.plugin !== 'watcher') return next(e)
+      endings.push((e as unknown as { text: string }).text)
+      return { value: undefined } as never
+    })
+    await start($, on, { version: { version: '2.1.338' } })
+    await quit($, 'other')
+    expect(endings).toEqual([expect.stringContaining(`${PLUGIN}: returned`)])
+  })
+
+  test('while the session starts again in this copy: the line comes once, and the pings go on', { timeoutMs: LONG }, async ($, on) => {
+    const { w } = await pinged($, on)
+    // the start's write of the state takes 2 s
+    w.stateSetMs = 2 * SECOND
+    const started = startAgain($)
+    await w.clock.settle()
+    const ended = quit($, 'other')
+    await w.clock.settle()
+    await at(w, 285 * SECOND)
+    w.stateSetMs = undefined
+    await Promise.all([started, ended])
+    expect(returns(w)).toHaveLength(1)
+    await at(w, 560 * SECOND)
+    expect([w.stateRefusals, callsOf(w, 'helper-a').length]).toEqual([[], 2])
+  })
+
+  test('a copy that learns during the end that another one replaced it writes nothing', { timeoutMs: LONG }, async ($, on) => {
+    const { w } = await pinged($, on)
+    claimByNewCopy(w)
+    // the end's read of the clock takes so long that a tick comes, and its write of the state is refused
+    let open = () => {}
+    const opened = new Promise<void>(resolve => (open = resolve))
+    let isFirst = true
+    w.onClockNow = () => {
+      if (!isFirst) return
+      isFirst = false
+      return opened
+    }
+    const ended = quit($, 'other')
+    await w.clock.settle()
+    await at(w, 280 * SECOND)
+    expect(w.stateRefusals).toHaveLength(1)
+    open()
+    await ended
+    expect(returns(w)).toEqual([])
   })
 
   test('waits for the line and for nothing else: not for the state', { timeoutMs: LONG }, async ($, on) => {
