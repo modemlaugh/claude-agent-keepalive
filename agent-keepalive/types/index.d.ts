@@ -75,6 +75,8 @@ export type WaitState = {
   seenAt: number
   /** the sums with the return in them */
   after?: Sums
+  /** `after` took in a request that can be the waiting one, or a return that is smaller */
+  isUnsure?: true
   /** the next request's time, once one is known of */
   nextAt?: number
   /** the wait is over: a next request, or the helper's end */
@@ -215,10 +217,9 @@ export type CoreState = {
   pingsOff?: boolean
   /** the waits with a ping that have no `return` line yet, by wait id */
   waits?: Record<string, WaitState>
-  /** when each helper's last run ended, by helper id */
+  /** the time of the last request of each helper's last run that ended, by helper id */
   ended?: Record<string, number>
-  /** the plugin hears the end of each run after this time: an earlier one can have been missed. `null`: from the next
-   * tick on */
+  /** the plugin hears of each run of a helper that started after this time. `null`: the next tick sets it */
   since?: number | null
 }
 

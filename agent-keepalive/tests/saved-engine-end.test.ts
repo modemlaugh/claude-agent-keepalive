@@ -4,7 +4,6 @@ import { describe, expect, test } from 'claude-code/testing'
 import type { Engine } from 'claude-code/testing'
 import type { AgentInfo, On, SessionEndInput } from 'claude-code'
 import type { CoreState } from '../types'
-import { forgetSums } from '../hooks/core'
 import {
   LONG, OPUS, PLUGIN, SECOND, SESSION, T0,
   acrossReload, answer, at, callsOf, claimByNewCopy, coreState, endSession, logLines, logOf, row, session, startAgain,
@@ -197,7 +196,7 @@ describe('the `return` line', () => {
     await complete($, 'helper-a', WHOLE)
     await at(w, 110 * SECOND)
     expect(logLines(w)).toEqual([])
-    expect((coreState(w) as CoreState).ended).toEqual({ 'helper-a': T0 + 100 * SECOND })
+    expect((coreState(w) as CoreState).ended).toEqual({ 'helper-a': T0 })
   })
 
   test('is not written by a copy that another copy replaced', { timeoutMs: LONG }, async ($, on) => {
@@ -226,34 +225,77 @@ describe('the `return` line', () => {
     expect(returns(w).map(one => [one.kept, one.pings])).toEqual([['whole', 1]])
   })
 
-  acrossReload('a run that ends between two copies of the plugin: a lost cache is not `whole`', { timeoutMs: LONG }, async ($, on, kept) => {
-    const { w } = await start($, on, { kept })
-    await at(w, 12 * SECOND)
+  // the plugin does not hear an end between its two copies. the counts of the run after it are not all that came after
+  // the wait: the return lost its cache, and the woken run has two quick requests. the helper is a fork, whose first
+  // request reads the cache of its parent, so its own sums are small
+  const FORKED: Counts = [99_000, 1_000, 10]
+  for (const [name, seconds] of [['before', 9], ['after', 11]] as const) {
+    acrossReload(`a run ends between two copies, and the woken one ends ${name} the new copy’s first tick: not \`whole\``, { timeoutMs: LONG }, async ($, on, kept) => {
+      const { w } = await start($, on, { kept, agents: [helper(FORKED)] })
+      await at(w, 330 * SECOND)
+      expect(callsOf(w, 'helper-a')).toHaveLength(1)
+      return w
+    }, async ($, on, kept) => {
+      kept.agents = [helper(FORKED, { at: T0 + 329 * SECOND })]
+      const { w } = await start($, on, { kept })
+      await at(w, 333 * SECOND)
+      w.agents = []
+      await at(w, (325 + seconds) * SECOND)
+      await complete($, 'helper-a', [202_600, 1_100, 20])
+      await at(w, 350 * SECOND)
+      expect(returns(w).map(one => one.kept)).toEqual(['unknown'])
+    })
+  }
+
+  acrossReload('a parked helper’s next run ends after a reload: another run can lie between, so `unknown`', { timeoutMs: LONG }, async ($, on, kept) => {
+    const { w } = await start($, on, { kept, agents: [{ ...helper(BASE), status: 'waiting' }] })
+    await at(w, 8 * SECOND)
+    await complete($, 'helper-a', BASE)
+    await at(w, 280 * SECOND)
+    expect(callsOf(w, 'helper-a')).toHaveLength(1)
     return w
   }, async ($, on, kept) => {
-    // the next run's first request is smaller than the waiting request and its answer, and read 8,000 tokens
-    const lost: Counts = [108_000, 131_000, 12]
-    const quick: Counts = [207_000, 131_500, 14]
     const { w } = await start($, on, { kept })
-    await at(w, 300 * SECOND)
-    expect(callsOf(w, 'helper-a')).toHaveLength(1)
-    w.agents = [helper(lost, { at: T0 + 301 * SECOND })]
-    await at(w, 306 * SECOND)
-    w.agents = [helper(quick, { at: T0 + 307 * SECOND })]
-    await at(w, 330 * SECOND)
+    await at(w, 290 * SECOND)
+    w.agents = []
+    await complete($, 'helper-a', [99_500, 400, 2])
+    await w.clock.settle()
     expect(returns(w).map(one => one.kept)).toEqual(['unknown'])
   })
 
-  acrossReload('a wait whose sums were just forgotten goes on after a reload', { timeoutMs: LONG }, async ($, on, kept) => {
-    const { w } = await pinged($, on, { kept })
-    claimByNewCopy(w, forgetSums)
-    return w
-  }, async ($, on, kept) => {
-    const { w } = await start($, on, { kept })
+  test('a start that comes again in this copy forgets nothing: it heard each end', { timeoutMs: LONG }, async ($, on) => {
+    const { w } = await pinged($, on)
+    await startAgain($)
+    await at(w, 330 * SECOND)
+    await complete($, 'helper-a', WHOLE)
+    await w.clock.settle()
+    expect(returns(w).map(one => one.kept)).toEqual(['whole'])
+  })
+
+  test('a copy that was replaced and starts again takes over a state that it did not write', { timeoutMs: LONG }, async ($, on) => {
+    const { w } = await pinged($, on)
+    claimByNewCopy(w)
     await at(w, 285 * SECOND)
-    w.agents = [helper(WHOLE, { at: T0 + 331 * SECOND })]
-    await at(w, 340 * SECOND)
-    expect(returns(w).map(one => [one.kept, one.pings])).toEqual([['whole', 1]])
+    await startAgain($)
+    await at(w, 330 * SECOND)
+    await complete($, 'helper-a', WHOLE)
+    await w.clock.settle()
+    expect(returns(w).map(one => one.kept)).toEqual(['unknown'])
+  })
+
+  test('takes the run’s last request from the list, also when no tick saw it', { timeoutMs: LONG }, async ($, on) => {
+    const { w } = await start($, on)
+    await at(w, 6 * SECOND)
+    w.agents = [{ ...helper(BASE, { at: T0 + 7 * SECOND }), status: 'waiting' }]
+    await complete($, 'helper-a', BASE)
+    await w.clock.settle()
+    expect((coreState(w) as CoreState).ended).toEqual({ 'helper-a': T0 + 7 * SECOND })
+    await at(w, 330 * SECOND)
+    expect(callsOf(w, 'helper-a')).toHaveLength(1)
+    w.agents = []
+    await complete($, 'helper-a', [99_500, 400, 2])
+    await w.clock.settle()
+    expect(returns(w).map(one => one.kept)).toEqual(['whole'])
   })
 
   test('a ping in flight at the end: the line comes when it is settled', { timeoutMs: LONG }, async ($, on) => {

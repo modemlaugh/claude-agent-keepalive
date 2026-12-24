@@ -26,6 +26,7 @@ import {
   PING_PROMPT,
   discardUnsent,
   endWaits,
+  forgetEnds,
   forgetSums,
   helperEnded,
   initialState,
@@ -145,9 +146,11 @@ async function startSession($: EngineInterface) {
   const calibration = isCalibration(stored) ? { ...stored } : undefined
   if (calibration?.unshared !== undefined) calibration.unshared = mergeUnshared(undefined, calibration.unshared, { now: await $.clock.now(), config: CONFIG })
   savedCalibration = calibration === undefined ? null : JSON.stringify(calibration)
+  // this copy did not write the state that it takes over: a run can have ended unheard since then.
+  const isNewHere = core === null || isReplaced
   isReplaced = false
   isSessionChanging = false
-  await claimState($, session, calibration)
+  await claimState($, session, calibration, isNewHere)
   // another copy holds the session's state: this one sits the session out.
   if (core === null || isReplaced) return
   if (didReadCalibration && (core.calibration.unshared !== undefined || calibration?.unshared !== undefined)) {
@@ -176,14 +179,14 @@ const readVersion = async ($: EngineInterface): Promise<unknown> => $.session.ve
 // reads the session's state, resumes it when it is this session's, and writes
 // it at once on the version read: from then on, a write of an older copy of
 // the plugin, on the version it last saw, is refused.
-async function claimState($: EngineInterface, session: string, calibration: Calibration | undefined) {
+async function claimState($: EngineInterface, session: string, calibration: Calibration | undefined, isNewHere: boolean) {
   for (let tries = 0; tries < CLAIM_TRIES; tries++) {
     const read = await $.state.get(CORE)
     // a state of another session or of 0.1.x is not resumed: the session starts
     // afresh, with the stored calibration.
     const value = read.value
     const resumed = isResumable(value, session) ? value : null
-    const state = resumed ?? initialState(session, calibration, CONFIG)
+    const state = resumed === null ? initialState(session, calibration, CONFIG) : isNewHere ? forgetEnds(resumed) : resumed
     core = state
     let result: StateSetResult
     try {
@@ -260,7 +263,7 @@ const waitFields: Fields<WaitState> = {
   prefix: optional(isNumber), pingRead: optional(isNumber), isPart: isFlag,
   base: optional(value => hasFields(value, baselineFields)), seenAt: isNumber,
   after: optional(value => hasFields(value, sumFields)), nextAt: optional(isNumber),
-  over: isFlag, done: isFlag, isLast: isFlag, gone: isFlag,
+  isUnsure: isFlag, over: isFlag, done: isFlag, isLast: isFlag, gone: isFlag,
 }
 // the core reads a malformed `firstSeen`, `unsharedMarked` or
 // `calibration.unshared` safely: none of them costs the session its state.
@@ -537,11 +540,9 @@ const turnCompleted: Hook<'turn.complete'> = async ($, e, next) => {
 
 async function helperDone($: EngineInterface, helperId: string, run: TurnUsage | undefined) {
   try {
-    await starting
-    if (core === null || isReplaced) return
-    // only a wait that is still on lacks the time of the next request
-    const isWaiting = Object.values(core.waits ?? {}).some(one => one.helper === helperId && !one.over)
-    const listAt = isWaiting ? await lastRequestAt($, helperId) : undefined
+    if (!isVersionRead || isReplaced) return
+    // before anything else, since the helper's next run can begin: which request was this run's last
+    const listAt = await lastRequestAt($, helperId)
     const at = await $.clock.now()
     // a /clear since the last tick: the line goes to the new id's log.
     if (isSessionChanging) await followSession($).catch(() => undefined)
