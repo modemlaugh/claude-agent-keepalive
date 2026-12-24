@@ -153,6 +153,8 @@ export type CoreState = {
   /** the current back-off step, 0 when there is none */
   backoffMs: number
   lastTickAt?: number
+  /** the session's switch: only `true` means off, and a state without it has the pings on */
+  pingsOff?: boolean
 }
 
 /** A ping the wiring is to send. */
@@ -202,8 +204,8 @@ declare module 'claude-code' {
   interface PluginState {
     'agent-keepalive': {
       // the core's whole state, written after each change, so that a reload
-      // resumes the same generations, spend and back-off, and closes the pings
-      // that were in flight.
+      // resumes the same generations, spend, back-off and switch, and closes
+      // the pings that were in flight.
       core: CoreState | null
     }
   }

@@ -7,18 +7,19 @@ reminder does; this file says exactly how. When the code and this file
 disagree, one of them is wrong: fix it, in the same pull request.
 
 The plugin has three parts. The pings are in every section up to "The frozen
-interface". The audit of the cache lifetime is in "The optimize command", and
-the reminder to run it in "The reminder". Those two sections have their own
-terms, edge cases and interface. The parts share no state, but for one date:
-an audit that gave its report writes when, and the reminder reads it.
+interface", and in "The switch for a session", which turns them off and on.
+The audit of the cache lifetime is in "The optimize command", and the reminder
+to run it in "The reminder". Those two sections have their own terms, edge
+cases and interface. The parts share no state, but for one date: an audit that
+gave its report writes when, and the reminder reads it.
 
 ## Layout
 
 - `agent-keepalive/`: the plugin.
   - `.claude-plugin/plugin.json`: the manifest (`agent-keepalive`).
   - `hooks/hooks.json`: names the hooks module, `./register.ts`.
-  - `hooks/register.ts`: the wiring of the pings, and the registration of
-    every hook. Every call to the engine (`$`) is here, in
+  - `hooks/register.ts`: the wiring of the pings and of their switch, and the
+    registration of every hook. Every call to the engine (`$`) is here, in
     `hooks/optimize.ts` or in `hooks/reminder.ts`.
   - `hooks/optimize.ts`: the wiring of the optimize command.
   - `hooks/reminder.ts`: the wiring of the reminder and its command.
@@ -29,7 +30,8 @@ an audit that gave its report writes when, and the reminder reads it.
     optimize command, "The interface"); it imports `readPrice` and
     `DEFAULT_CONFIG` from `index.ts`, and `index.ts` imports nothing from it.
     `hooks/core/reminder.ts` is the core of the reminder (The reminder, "The
-    interface of the reminder").
+    interface of the reminder"). `hooks/core/session-switch.ts` has the words
+    and the texts of the switch (The switch for a session).
   - `skills/agent-keepalive/SKILL.md`: the skill, `/agent-keepalive`.
   - `types/index.d.ts`: the plugin's `$.state` contract.
   - `tests/`: the tests, run by `claude plugin test agent-keepalive`.
@@ -38,7 +40,8 @@ an audit that gave its report writes when, and the reminder reads it.
     engine events. Those of the optimize command are
     `tests/optimize-core-*.test.ts` and `tests/optimize-engine-*.test.ts`, and
     those of the reminder `tests/reminder-core-*.test.ts` and
-    `tests/reminder-engine-*.test.ts`.
+    `tests/reminder-engine-*.test.ts`. Those of the switch are
+    `tests/switch-core-*.test.ts` and `tests/switch-engine-*.test.ts`.
 - `.claude-plugin/marketplace.json`: the marketplace listing.
 
 ## Terms
@@ -119,6 +122,9 @@ On each tick, a helper is eligible when all of these hold:
    session's project in the calibration (Calibration, "Unshared agent
    types"). A helper with no known type, or a session with no known project,
    is not held by this rule.
+
+While the session's switch is off, no helper gets a ping and none is judged by
+rule 3 (The switch for a session).
 
 A helper that is not eligible gets no ping. Rules 1 and 2 are silent: such a
 helper is not waiting in a way the plugin covers. Rule 3 logs one `stop` line
@@ -327,7 +333,9 @@ deletes that key.
 1. **Launch.** The core's tick returns a `Launch`: the ping's id and its
    helper's id. From then on the ping is in flight. The wiring saves the state
    first, and makes the call only when that write landed.
-2. **The call.** The wiring reads its clock (the ping's start) and calls
+2. **The call.** The wiring reads its clock (the ping's start), looks at the
+   session's switch, and with the switch on calls, with no wait between the
+   look and the call (with it off: The switch for a session)
 
        $.model.complete({
          from: { agentId: <the helper's id> },
@@ -424,9 +432,10 @@ logged, and added to nothing.
 
 N is the number of eligible helpers whose current generation had a `reused`
 ping, with no later ping that moved the base for a part of the prefix only, and
-whose `base + ttlMs` is still ahead. With N above 0, the wiring appends ` ♨️N`
-to the end of the status line, through a `ui.render` hook on the `StatusLine`
-component. With N at 0 it appends nothing.
+whose `base + ttlMs` is still ahead. While the session's switch is off, N is 0.
+With N above 0, the wiring appends ` ♨️N` to the end of the status line,
+through a `ui.render` hook on the `StatusLine` component. With N at 0 it
+appends nothing.
 
 The engine keeps a drawing until its props change or a plugin asks for a new
 one. So at each tick, and when a ping's call settles, the wiring compares N with
@@ -489,13 +498,14 @@ too.
 
 The core's whole state (`CoreState`, with `v` 2) is plain JSON. The wiring keeps
 it in `$.state` after each change, under the key `core`, so a reload of the
-plugin resumes the same generations, spend and back-off. The calibration
-(`Calibration`) is also kept in `$.store`, across sessions. A state from
-another session id, or with another `v`, is not resumed. The plugin does not
-read or write the key `held` in `$.state`, which 0.1.x used. The reminder has
-its own value in `$.store` (The reminder). Nothing else survives a reload. At
-the first tick that a copy runs, resumed or fresh, the wiring passes `firstTick`
-to the core's tick (Calibration, "Unshared agent types").
+plugin resumes the same generations, spend, back-off and switch (The switch for
+a session). The calibration (`Calibration`) is also kept in `$.store`, across
+sessions. A state from another session id, or with another `v`, is not resumed.
+The plugin does not read or write the key `held` in `$.state`, which 0.1.x
+used. The reminder has its own value in `$.store` (The reminder). Nothing else
+survives a reload. At the first tick that a copy runs, resumed or fresh, the
+wiring passes `firstTick` to the core's tick (Calibration, "Unshared agent
+types").
 
 **A reload while a ping runs.** The result of a call goes to the copy that made
 it, so the new copy cannot learn what became of a ping that the state has in
@@ -609,11 +619,11 @@ Only the first that applies is logged on that tick.
   still learn from it.
 - A helper with a ping in flight is not checked for `due` or `cold` until
   the ping settles or reaches its deadline.
-- `warmCount` counts a helper whose row is `running` or `waiting`, whose
-  agent type is not marked for the project (rule 3), whose current generation
-  is warm (The status line), whose `base + ttlMs` is ahead, and whose row's
-  `lastRequest.at` is its current generation. A row that shows a generation no
-  tick has seen yet is not counted.
+- With the switch on, `warmCount` counts a helper whose row is `running` or
+  `waiting`, whose agent type is not marked for the project (rule 3), whose
+  current generation is warm (The status line), whose `base + ttlMs` is ahead,
+  and whose row's `lastRequest.at` is its current generation. A row that shows
+  a generation no tick has seen yet is not counted.
 - A `ping` line's pending tool is the helper's tool call in progress when
   the ping launched, kept in `PingState.pendingTool`.
 - Ids are any strings. The core keeps only own properties of its records, so
@@ -664,7 +674,8 @@ Only the first that applies is logged on that tick.
   `tool.call`, `command.run`, `prompt.submit` and the status line pass
   everything on unchanged, and the plugin makes no engine call but the
   version's read and the toast. It registers no tool, shows no reminder and
-  does not answer the reminder's command. A toast that fails is ignored.
+  answers neither the reminder's command nor the switch's. A toast that fails
+  is ignored.
 
 **The wiring**
 
@@ -686,13 +697,14 @@ Only the first that applies is logged on that tick.
   in-process resume, `session.end` fires with the old id and no
   `session.start` follows. The wiring then keeps its core state and its pings in
   flight; it sets the state's `session` to the new id
-  (`$.session.id()`), clears the state's `unsharedMarked` (so the next tick
-  logs, in the new id's file, a line for each type marked for the project:
-  Calibration, "Unshared agent types"), writes later log lines to the new
-  id's file, reads the version of `$.state` again, and saves the state on that version (the host
-  may have reset the session's state at the change). The wiring also compares
-  `$.session.id()` with the state's `session` at each tick and does the same
-  on a difference.
+  (`$.session.id()`), turns the switch on (The switch for a session), clears
+  the state's `unsharedMarked` (so the next tick logs, in the new id's file, a
+  line for each type marked for the project: Calibration, "Unshared agent
+  types"), writes later log lines to the new id's file, reads the version of
+  `$.state` again, and saves the state on that version (the host may have reset
+  the session's state at the change). The wiring also compares
+  `$.session.id()` with the state's `session` at each tick and does the same on
+  a difference.
 - The wiring passes a result or a refusal to the core only when its launch is
   the latest one with its id; the core takes it when it still holds that id.
   So a ping that runs while the session id changes counts, and its line
@@ -782,11 +794,13 @@ returns a new state and leaves its input unchanged.
 - `initialState(session, calibration?, config?) -> CoreState`.
 - `tick(state, { now, agents, config, project, firstTick }) -> { state, launches, logs }`:
   the closing of pings after a reload, generations, eligibility, marks,
-  deadlines, the ping time, launches, the unshared lines. `project` is the
-  session's project root, or undefined when the wiring could not read it (the
-  core then keeps the one it has). `firstTick` is true at the first tick that a
-  copy of the wiring runs (resumed or fresh), and absent otherwise. `agents`
-  carries, per agent, what the wiring knows of its tool call in progress.
+  deadlines, the ping time, launches, the unshared lines. With `pingsOff`, no
+  eligibility rule, mark, ping time or launch (The switch for a session).
+  `project` is the session's project root, or undefined when the wiring could
+  not read it (the core then keeps the one it has). `firstTick` is true at the
+  first tick that a copy of the wiring runs (resumed or fresh), and absent
+  otherwise. `agents` carries, per agent, what the wiring knows of its tool
+  call in progress.
 - `readResult(result: unknown) -> PingResult`: what a call that resolved says
   of its ping (Edge cases, "Results"). It never throws.
 - `pingSettled(state, { id, result, requestAt, at, config }) -> { state, logs }`:
@@ -794,6 +808,11 @@ returns a new state and leaves its input unchanged.
   start, `at` the time now.
 - `pingRefused(state, { id, at, config }) -> { state, logs }`: a call that
   threw.
+- `discardUnsent(state, id) -> CoreState`: takes out a ping whose call the
+  wiring will not make. It frees the slot, and takes the ping out of its
+  generation's ping count when that is still its helper's generation, never
+  below 0. It changes nothing else, and nothing at all for an id that is not in
+  flight.
 - `warmCount(state, { now, agents, config }) -> number`: N of the status line.
 - `classify(usage) -> Outcome`, `readPrice(model) -> number`,
   `weightedCost(usage, model) -> number`: helpers the rules above use. A
@@ -826,8 +845,10 @@ The types of a ping:
 - `AgentView = { id; type?; status; kind; model?; lastRequest?; pendingTool? }`,
   with `lastRequest = { at; model; cacheTtl? }`.
 - `HelperState = { id; type?; project?; gen; base; model?; ttl?; spent; prefix?; pings; mark?; warm; logged }`.
-- `CoreState = { v: 2; session; project?; firstSeen?; unsharedMarked?; helpers; pings; calibration; backoffUntil; backoffMs; lastTickAt? }`.
-  `helpers` is keyed by helper id, `pings` by ping id.
+- `CoreState = { v: 2; session; project?; firstSeen?; unsharedMarked?; helpers;
+  pings; calibration; backoffUntil; backoffMs; lastTickAt?; pingsOff? }`.
+  `helpers` is keyed by helper id, `pings` by ping id. `pingsOff` is the
+  session's switch: only `true` means off.
 
 The types for unshared agent types:
 `AgentView.type?: string`; `HelperState.type?: string` (the type from the
@@ -851,6 +872,139 @@ the wiring runs);
 `LogRecord.agentType?: string`. An entry kept by a build before the
 per-project key has no `project`, so `mergeUnshared` drops it (no such
 build was released).
+
+## The switch for a session
+
+`/agent-keepalive off` stops the pings of this session: from then on the
+session starts no new ping. `/agent-keepalive on` allows them again. Both
+answer at once, with no model call.
+
+"This session" is the engine's session id (`$.session.id()`), not the life of a
+terminal.
+
+### What the user sees
+
+Both names of the command work (`agent-keepalive` and
+`agent-keepalive:agent-keepalive`). The words are trimmed and cut at white
+space, and the first one must be exactly `off` or `on`, in lower case. The hook
+on `command.run` then answers by itself, without `next`:
+`{ text, isTextDisplayOnly: true }`. So the skill does not run, no request is
+made, and the text is in no later request. It needs no person at the prompt. It
+does not wait for a ping in flight.
+
+| Typed | Before | Answer | Name |
+|---|---|---|---|
+| `off` | on | `Pings are off for this session. A ping already sent may finish. To turn them on: /agent-keepalive on` | `OFF` |
+| `off` | off | `Pings are already off for this session. A ping already sent may finish. To turn them on: /agent-keepalive on` | `ALREADY_OFF` |
+| `on` | off | `Pings are on for this session, for helpers whose cache can still be kept warm.` | `ON` |
+| `on` | on | `Pings are already on for this session, for helpers whose cache can still be kept warm.` | `ALREADY_ON` |
+
+The other fixed texts (`SWITCH_TEXTS` in the core):
+
+| Name | When | Text |
+|---|---|---|
+| `OFF_NOT_SAVED` | the write of an `off` fails | `Pings are off now, but the choice could not be saved: a reload may turn them on. Try /agent-keepalive off again.` |
+| `ON_NOT_SAVED` | the write of an `on` fails | `Pings are still off: the change was not saved. Try /agent-keepalive on again.` |
+| `NOT_READY` | the session's start left no state | `The plugin is not ready. Nothing was changed. Try /reload-plugins.` |
+
+`FORMS`, the answer to `off` or `on` with any word after it. It reads and
+writes nothing:
+
+    Nothing was changed. The forms of this command:
+    /agent-keepalive off: stops new pings for this session
+    /agent-keepalive on: allows pings again for this session
+
+**A copy that does nothing**, because Claude Code is too old or because another
+copy replaced it, passes the command on, as for the reminder's command. When no
+copy answers, the skill gets the word, and says that the plugin is not at work
+and that nothing was changed.
+
+### Where the value is held
+
+`CoreState.pingsOff` in `$.state`, under the key `core`. Only `true` means off.
+A state without the field has the pings on, so a new state does, and so does
+one that an older version wrote: `v` stays 2. A state whose `pingsOff` is there
+and is not a boolean is not a core state (Edge cases, "The wiring"). There is
+no key in `$.store` and no setting.
+
+### What each event does
+
+| Event | Pings after it |
+|---|---|
+| a new state | on |
+| `/reload-plugins`, the same id | as before, by the saved state |
+| `session.start` again, the same id | as before, by the saved state |
+| `/compact`, which keeps the id | as before |
+| `/clear`, or an in-process resume to another id | on |
+| a new process that resumes the same id | off only when the engine gives back the session's state (not checked) |
+| a state that is not resumed at the start | on |
+
+The wiring sees a new id at `session.end`, at a tick, or at the command itself
+(Edge cases, "The wiring"). The command reads the id first, so a choice typed
+right after a `/clear` is the new session's.
+
+### While the switch is off
+
+- The timer runs, and each tick keeps the books as before: it closes the pings
+  left by a reload, records its lateness, logs the lines about marked agent
+  types, closes the pings past their deadline, drops ended helpers and follows
+  generations.
+- The tick judges no helper: no launch, no `cold` or `exhausted` mark, and no
+  `stop` or `skip` line. Off is not a mark: it leaves each generation as it
+  was.
+- N of the status line is 0, so the mark ♨️ is hidden. The wiring asks for a
+  new drawing at the change, when the count differs.
+- **A ping whose call has begun** runs to its result or its deadline. It is
+  logged with its cost, and changes the state by the same rules as before:
+  spend, base, warm flag, calibration, back-off, a `suspended` stop, or a
+  `refused` skip. There is no way to abort a call.
+- **A ping whose call has not begun** does not begin. The wiring looks at the
+  switch directly before the call. When it is off, `discardUnsent` takes the
+  ping out, and the state is saved. No line is logged, and no back-off starts:
+  Claude Code did not refuse anything.
+- The look is at the value of that moment. So a ping that was launched before
+  an `off`, and still waits when an `on` follows it, is sent.
+
+`on` resets no spend and renews no cache. The next tick decides as usual: a
+generation that is past its latest time gets its `cold` stop, and a mark stays
+until the helper's next request.
+
+### The command
+
+In a copy that works, and for `off` or `on` alone:
+
+1. Wait for the session's start, and take a new session id, as a tick does.
+   When the id cannot be read, the state's id stands. With no state:
+   `NOT_READY`.
+2. `off`: turn the switch off in this copy at once, before any write, so that no
+   call begins from here. Ask for a new drawing. Save the state, also when it
+   was off already. When the write fails, the answer is `OFF_NOT_SAVED`: this
+   copy stays off, and each later save writes the choice again, as does another
+   `off`.
+3. `on` when on: `ALREADY_ON`, with no write.
+4. `on` when off: write the state with the switch on, in turn with the other
+   writes of the state. Only when that write landed are the pings on in this
+   copy. When it did not, they stay off: `ON_NOT_SAVED`. An `off` typed while
+   the write runs wins over it.
+5. A write that shows that another copy holds the state replaces this copy
+   (Edge cases, "The wiring"): it passes the command on, and claims nothing.
+
+### The interface of the switch
+
+`agent-keepalive/hooks/core/session-switch.ts`, pure, as the other cores. It
+imports `COMMANDS` from `optimize.ts`.
+
+- `SWITCH_TEXTS`: the texts above, by name.
+- `SwitchForm = 'off' | 'on' | 'forms'`, and
+  `switchFormOf(command: string, args: string) -> SwitchForm | null`: null when
+  it is not the switch's command.
+- `switchText(to: 'off' | 'on', wasOff: boolean, isSaved: boolean) -> string`:
+  the answer.
+
+The core of the pings reads `CoreState.pingsOff` in `tick` and `warmCount`, and
+has `discardUnsent` (The frozen interface). `hooks/register.ts` has the wiring:
+the hook on `command.run` answers the switch before the reminder's and the
+optimize command.
 
 ## The optimize command
 
@@ -927,20 +1081,24 @@ reminder").
 `agent-keepalive/skills/agent-keepalive/SKILL.md`, with
 `disable-model-invocation: true` (only a person starts it, and no session
 carries its description) and
-`argument-hint: "optimize [days] | reminder [days|on|off]"`. It names no
-`allowed-tools`: the user's permission rules decide about the tool. It is short
-plain English for Claude to follow. It holds no price, no default of Claude Code
-and not the order in which settings decide, because they go stale. It must hold:
+`argument-hint: "optimize [days] | reminder [days|on|off] | off | on"`. It
+names no `allowed-tools`: the user's permission rules decide about the tool. It
+is short plain English for Claude to follow. It holds no price, no default of
+Claude Code and not the order in which settings decide, because they go stale.
+It must hold:
 
 **The command and the tool**
 
 - the words after the command (`$ARGUMENTS`), and what each first word does.
-  With no word, or with another word, name the two commands
-  (`/agent-keepalive optimize [days]` and `/agent-keepalive reminder`) and what
-  they do, call no tool, stop;
+  With no word, or with another word, name the commands
+  (`/agent-keepalive optimize [days]`, `/agent-keepalive reminder`,
+  `/agent-keepalive off` and `/agent-keepalive on`) and what they do, call no
+  tool, stop;
 - the first word `reminder`: the plugin answers it itself, so when the skill
   gets it, the plugin is not at work in this session. Say so, with the version
   that it needs, 2.1.339 or later, and `/reload-plugins`, and stop;
+- the first word `off` or `on`: the same, and say that the pings were not
+  changed;
 - the number of days: the second word, passed to `look` as a number; none, no
   `days`. When it is not a whole number from 1 to 365, say the range and stop;
 - the tool's full name. When it is not listed, look for it with ToolSearch.
@@ -2003,8 +2161,9 @@ answers the state when the clock or the store fails:
     /agent-keepalive reminder off: turns it off
     /agent-keepalive reminder on: turns it on again
 
-`/agent-keepalive` alone, and any other first word, are the skill's: it names
-`optimize` and `reminder`.
+`off` and `on` are the switch's (The switch for a session). `/agent-keepalive`
+alone, and any other first word, are the skill's: it names `optimize`,
+`reminder`, `off` and `on`.
 
 **A copy that does nothing**, because Claude Code is too old or because another
 copy replaced it, shows no pop-up and gives no answer of its own: it passes the
