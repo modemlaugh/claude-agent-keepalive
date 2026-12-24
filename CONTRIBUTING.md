@@ -118,31 +118,51 @@ survived: it shows a gap in the tests.
 The `Mutation` workflow runs it:
 
 - on a pull request that changes `agent-keepalive/hooks/`, over the changed
-  lines only;
+  lines only. It also starts on a change of `bin/mutation/`, of its workflow
+  file or of `package-lock.json`. With no changed line under `hooks/`, it says
+  that there is no change to test, and passes;
 - by hand, over the whole code: on GitHub under Actions, "Mutation", "Run
   workflow", or with `gh workflow run mutation.yml`. If the whole does not fit
   in one start, the input `part` picks the piece (`-f part=2`), and the summary
   says which part it is. The input `only` takes files and lines
   (`-f only=hooks/core/reminder.ts:20-30`).
 
-The job summary has the counts for each file and a row for each change:
-caught, survived, timed out or not run. A change timed out when the tests did
-not end in time. A change was not run when its job had no time left.
-Survivors do not fail the run. The run fails when it could not test: the
-tests fail without a change, no test ran, or the tool broke.
+The job summary has the counts for each file and a row for each change: the
+file, the place as `line:column`, what was changed, and the result: caught,
+survived, timed out or not run. A change timed out when the tests did not end
+in time. A change was not run when its job had no time left. Survivors do not
+fail the run. The run fails when it could not test: the tests fail without a
+change, no test ran, or the tool broke. The summary then says why. When tests
+fail without a change, it names them.
 
-For each change the run first uses the quick tests named for the file (for
-`hooks/core/optimize.ts` these are `optimize-core-*`), and all the other
-tests only if the change survives them.
+A change is tested in up to three stages, and stops at the first that fails:
+
+1. the quick tests named for the file (for `hooks/core/optimize.ts` these are
+   `optimize-core-*`);
+2. all quick tests;
+3. the slow tests.
+
+A test file is quick when its tests take under 2 s. A change survives only
+after all the stages.
 
 The tool is in `bin/mutation/`. It needs Node.js and the packages of `npm ci`,
-and nothing else.
+and nothing else. To run it on your computer, over a few lines, from the plan
+to the table:
 
 ```sh
 npm run test:mutation         # the tool's own tests
-node bin/mutation/cli.mjs plan --out tmp/plan.json --only hooks/core/reminder.ts
-node bin/mutation/cli.mjs run --plan tmp/plan.json --shard 1 --out tmp/1.jsonl
+node bin/mutation/cli.mjs plan --out tmp/plan.json \
+  --only hooks/core/reminder.ts:40-45 --jobs 1
+node bin/mutation/cli.mjs run --plan tmp/plan.json --shard 1 \
+  --budget 3600 --out tmp/results/1.jsonl
+node bin/mutation/cli.mjs report --plan tmp/plan.json --results tmp/results
 ```
+
+- `run` starts no change after `--budget` seconds (720 when none is given).
+- Without `--jobs 1`, `plan` may share the changes among several jobs. Each
+  job then needs its own `run`, with `--shard` from 1 up, before `report`.
+- `report` reads every result file in its folder: empty `tmp/results/` before
+  you test another plan.
 
 ## Branches
 
