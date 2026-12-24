@@ -152,11 +152,17 @@ known_commits >"$work/known" || die "cannot list the remote's commits; the push 
 
 pushing=0
 : >"$work/listed"
+: >"$work/tags"
 while read -r local_ref local_oid remote_ref remote_oid; do
   if is_zero "$local_oid"; then
     continue # a deletion
   fi
   pushing=1
+  kind=$(git cat-file -t "$local_oid" </dev/null) ||
+    die "cannot read $local_ref; the push is refused."
+  if [ "$kind" = tag ]; then
+    echo "$local_oid^{tag}" >>"$work/tags" # its message and its tagger
+  fi
   if ! is_zero "$remote_oid" && git cat-file -e "$remote_oid^{commit}" 2>/dev/null; then
     printf '%s\n^%s\n' "$local_oid" "$remote_oid" >"$work/revs"
   else
@@ -169,7 +175,8 @@ while read -r local_ref local_oid remote_ref remote_oid; do
 done <"$work/refs"
 awk '!seen[$1]++' "$work/listed" >"$work/unique"
 
-awk '{ print $1 }' "$work/unique" >"$work/private-commits"
+{ awk '{ print $1 }' "$work/unique" && cat "$work/tags"; } >"$work/private-commits" ||
+  die "cannot list what to check; the push is refused."
 "$root/bin/check-private.sh" <"$work/private-commits" ||
   die "private pattern check failed; the push is refused."
 

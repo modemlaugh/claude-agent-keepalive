@@ -6,8 +6,10 @@ tmp=$(mktemp -d)
 trap 'rm -rf "$tmp"' EXIT
 export TEST_PRIVATE_TMP="$tmp"
 python3 - <<'PY'
+import gzip
 import os
 import pathlib
+import random
 import subprocess
 
 root = pathlib.Path(os.environ['TEST_PRIVATE_TMP'])
@@ -93,5 +95,170 @@ for name, variable, value, hit in [
     repo(); before = os.environ[variable]; os.environ[variable] = value.replace('{at}', at)
     commit(); os.environ[variable] = before; expect(name, hit, 'HEAD')
 repo(); commit(message='bump\n\nSigned-off-by: dependabot[bot] <support{at}github.com>'); expect('a sign-off of dependabot', False, 'HEAD')
-print(f'test-check-private: {passed} passed')
+
+# the cases below record a failure and go on, so that one run shows them all.
+failed = []
+slash = chr(92)
+users, home = '/' + 'Users/', '/' + 'home/'
+mail = 'madeup' + at + 'real.invalid'
+known = 'noreply' + at + 'anthropic.com'
+
+def save(data, name='data', message='change'):
+    path = pathlib.Path(name)
+    path.parent.mkdir(parents=True, exist_ok=True)
+    path.write_bytes(data.encode() if isinstance(data, str) else data)
+    git('add', '.')
+    git('commit', '-qm', message)
+
+# unlike expect, this asks for the exit status itself: a crash is no finding.
+def want(name, status, *args, has=(), lacks=(), cwd=None, seconds=60, env=None):
+    global passed
+    try:
+        r = subprocess.run([check, *args], capture_output=True, text=True,
+                           cwd=cwd, timeout=seconds, env=env)
+    except subprocess.TimeoutExpired:
+        failed.append(name)
+        print('FAIL', name, f'(over {seconds} s)')
+        return
+    out = r.stdout + r.stderr
+    if (r.returncode != status or any(s not in out for s in has)
+            or any(s in out for s in lacks)):
+        failed.append(name)
+        print('FAIL', name, 'exit', r.returncode, out[:400])
+        return
+    passed += 1
+    print('ok', name)
+
+def one(name, status, data, **options):
+    repo(); save(data); want(name, status, 'HEAD', **options)
+
+# files that are not plain utf-8 text
+one('text with a nul byte', 1, 'a\0b\n' + mail + '\n')
+one('a nul byte inside an address', 1, 'made\0up' + at + 'real.invalid\n')
+one('utf-16 little endian', 1, (users + 'madeup/x\n').encode('utf-16-le'))
+one('utf-16 big endian', 1, (users + 'madeup/x\n').encode('utf-16-be'))
+one('utf-16 with a byte order mark', 1, (mail + '\n').encode('utf-16'))
+for coding in ('utf-16-le', 'utf-16'):
+    repo(); pathlib.Path('.git/info/private-names').write_text('mad\u00e9up\n', encoding='utf-8')
+    save('for mad\u00e9up\n'.encode(coding)); want('a listed name in ' + coding, 1, 'HEAD')
+repo(); save((mail + '\n').encode('utf-16')); save((mail + '\nmore\n').encode('utf-16'))
+want('utf-16, a line that was there before', 0, 'HEAD')
+rng = random.Random(1)
+noise = bytes(rng.getrandbits(8) for _ in range(30000))
+one('a binary file is named, not refused', 0, noise, has=['1 file(s)', 'by name only'])
+one('an archive is named, not refused', 0, gzip.compress(noise), has=['1 file(s)', 'by name only'])
+one('no line on binary files without one', 0, 'safe\n', lacks=['by name only'])
+repo(); save('a\0b\n' + mail + '\n'); want('tree: text with a nul byte', 1, '--tree')
+repo(); save(noise); want('tree: a binary file', 0, '--tree', has=['by name only'])
+
+# the time grows with the input, not with its square. the limit of 60 s leaves
+# room for a loaded machine: a quadratic step takes minutes on these inputs.
+long = 'aB3+-' * 200000
+one('a line of 1 MB', 0, long + '\n', seconds=60)
+one('an address after 1 MB on one line', 1, long + ' ' + mail + '\n', seconds=60)
+one('an address after 1 MB of its own letters', 1, 'a' * 1000000 + at + 'real.invalid\n', seconds=60)
+equal = ['{"ok": true}'] * 50000
+repo(); save('\n'.join(equal) + '\n'); equal[1] = 'changed'; save('\n'.join(equal) + '\n')
+want('50000 equal lines, one changed', 0, 'HEAD', seconds=60)
+equal[40000] = mail; save('\n'.join(equal) + '\n')
+want('50000 equal lines, one address added', 1, 'HEAD', seconds=60, has=['"data":40001 email'])
+
+# the added lines do not depend on the settings of git
+repo(); save('a\nb\n', 'src/keep')
+for key, value in [('color.ui', 'always'), ('diff.interHunkContext', '9'), ('diff.relative', 'true')]:
+    git('config', key, value)
+save('base\n' + mail + '\n')
+want('an added line, whatever the diff settings', 1, 'HEAD', cwd='src', has=['"data":2 email'])
+save('base\n' + mail + '\nmore\n')
+want('an old line, whatever the diff settings', 0, 'HEAD', cwd='src',
+     env=dict(os.environ, GIT_DIFF_OPTS='--unified=5'))
+repo(); save('a\nb\nc\nd\ne\n'); git('checkout', '-qb', 'side'); save(mail + '\nb\nc\nd\ne\n')
+git('checkout', '-q', 'main'); save('a\nb\nc\nd\nE\n'); git('merge', '-q', '--no-ff', '-m', 'merge', 'side')
+want('a merge takes a line of one side', 0, 'HEAD')
+
+# punctuation round an address
+for name, value in [('backticks', '`' + known + '`'), ('after =', 'email=' + known),
+                    ('emphasis', '*' + known + '*'), ('underscores', '_' + known + '_'),
+                    ('braces', '{' + known + '}'),
+                    ('a file mention', '`' + at + 'README.md`'),
+                    ('a file mention in bold', '**' + at + 'CLAUDE.md**')]:
+    one('no address: ' + name, 0, value + '\n')
+one('an address in backticks', 1, '`' + mail + '`\n')
+one('an address after =', 1, 'email=' + mail + '\n')
+
+# text that only looks like a home folder or an address
+for name, value in [('--home-dir', 'tool --home-dir DIR'), ('--users-file', 'tool --users-file x'),
+                    ('--home-bg', ':root { --home-bg: #fff; }'),
+                    ('./home', 'import x from ".' + home + 'index"'),
+                    ('../home', 'import x from "..' + home + 'index"'),
+                    ('a lower-case route', 'fetch("/' + 'users/profile")'),
+                    ('an ssh clone url', 'git clone git' + at + 'github.com:owner/repo.git'),
+                    ('a retina image', '<img src="logo' + at + '2x.png">')]:
+    one('harmless: ' + name, 0, value + '\n')
+
+# home folders, however the path to them begins
+for name, value in [('wsl', '/mnt/c' + users), ('git bash', '/c' + users),
+                    ('the macos data volume', '/System/Volumes/Data' + users),
+                    ('an editor link', 'vscode://file' + users),
+                    ('a unc path', slash * 2 + 'server' + slash + 'Users' + slash),
+                    ('a unc path, escaped', slash * 4 + 'server' + slash * 2 + 'Users' + slash * 2),
+                    ('windows in lower case', 'c:' + slash + 'users' + slash),
+                    ('the windows folder form', 'C-' + '-Users-'),
+                    ('the folder form of wsl', '-mnt-c-' + 'Users-'),
+                    ('after an ellipsis', '...' + home)]:
+    one('home path: ' + name, 1, 'p=' + value + 'madeup\n')
+
+# letters outside ascii
+one('a home name that begins outside ascii', 1, users + '\u00c9lodie/x\n')
+one('a home name in decomposed letters', 1, users + 'u\u0308lrich/x\n')
+one('a local part that ends outside ascii', 1, 'jos\u00e9' + at + 'real.invalid\n')
+one('a domain outside ascii', 1, 'madeup' + at + 'b\u00fccher.invalid\n')
+
+# the place never shows the rest of a name
+for name, file, part in [
+        ('the folder form', 'logs/-' + 'Users-madeup-surname-proj/a', 'surname'),
+        ('a space', 'x=' + users + 'madeup surname/a', 'surname'),
+        ('letters outside ascii', 'x=' + home + 'jos\u00e9surname/a', 'surname'),
+        ('an apostrophe', "o'brien" + at + 'real.invalid/a', "o'bri")]:
+    repo(); save('x ' + mail + '\n', file)
+    want('the place, ' + name, 1, 'HEAD', lacks=[part], has=['/a":1 email'])
+repo(); pathlib.Path('.git/info/private-names').write_text('madeupsurname\nzelda madeupsurname\n')
+save('x\n', 'notes of zelda madeupsurname')
+want('the place, a listed name inside another', 1, 'HEAD', lacks=['zelda', 'madeupsurname'],
+     has=['<private-name>'])
+repo(); pathlib.Path('.git/info/private-names').write_text('madeupclient\n')
+save('x\n', 'x=' + home + 'madeupclient/a')
+want('the place, a listed home name', 1, 'HEAD', lacks=['madeupclient', '/ho...'],
+     has=['<private-name>/a'])
+
+# the list and the folder
+repo(); pathlib.Path('.git/info/private-names').write_bytes(b'\xef\xbb\xbfmadeupclient\n')
+save('for madeupclient\n'); want('a list with a byte order mark', 1, 'HEAD')
+repo(); save('x\n', 'src/keep'); save(mail + '\n', 'top')
+want('a commit, from a subfolder', 1, 'HEAD', cwd='src')
+want('the tree, from a subfolder', 1, '--tree', cwd='src')
+repo(); save('x\n', 'src/keep'); pathlib.Path('.git/info/private-names').write_text('madeupclient\n')
+save('for madeupclient\n', 'top')
+want('the name list, from a subfolder', 1, 'HEAD', cwd='src')
+
+# annotated tags
+def tag(name, message, target='HEAD', tagger=None):
+    before = os.environ['GIT_COMMITTER_EMAIL']
+    os.environ['GIT_COMMITTER_EMAIL'] = tagger or before
+    git('tag', '-a', '-m', message, name, target)
+    os.environ['GIT_COMMITTER_EMAIL'] = before
+
+repo(); tag('v1', 'release by ' + mail)
+want('the message of a tag', 1, 'v1^{tag}', has=['"<message>":1 email'])
+want('the message of a tag, by its name', 1, 'v1')
+repo(); tag('v1', 'release', tagger=mail)
+want('the address of the tagger', 1, 'v1^{tag}', has=['"<tagger>":0 email'])
+repo(); tag('v1', 'release by ' + mail); tag('v2', 'again', target='v1')
+want('a tag of a tag', 1, 'v2^{tag}')
+repo(); save(mail + '\n'); tag('v1', 'release')
+want('a tag alone does not read its commit', 0, 'v1^{tag}')
+want('a tag by its name reads its commit', 1, 'v1')
+
+print(f'test-check-private: {passed} passed, {len(failed)} failed')
+assert not failed
 PY

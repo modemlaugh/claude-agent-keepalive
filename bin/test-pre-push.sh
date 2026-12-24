@@ -393,5 +393,23 @@ expect private 'private pattern on update' origin pattern
 git push -q --no-verify origin pattern
 expect passes 'delete branch with private pattern' origin --delete pattern
 
+# An annotated tag over a commit that the remote has: its message and its
+# tagger are published too.
+new_case
+git tag -a -m "release by $(printf '%s@%s' madeup real.invalid)" v1
+expect private 'private pattern in the message of a tag' origin v1
+git tag -a -m 'release' v2 v1
+expect private 'private pattern in a tag under a tag' origin v2
+GIT_COMMITTER_EMAIL=$(printf '%s@%s' madeup real.invalid) git tag -a -m 'release' v3
+expect private "private pattern in a tagger's address" origin v3
+
+# The tag does not read its commit again: the remote has it already.
+new_case
+printf '%s@%s\n' madeup real.invalid >data
+commit_file data 'add pattern'
+git push -q --no-verify origin main
+git tag -a -m 'release' v1
+expect passes 'clean tag over a published commit' origin v1
+
 echo "test-pre-push: $passed passed, $failed failed"
 [ "$failed" -eq 0 ]

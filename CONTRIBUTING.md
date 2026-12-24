@@ -27,13 +27,24 @@ refused.
 
 Before that scan, the push hook looks for private matter in what the push would
 publish: the messages, the authors' and committers' addresses, the added lines
-and the file names of the new commits. It refuses personal paths, email
-addresses, and the names in your own list, one name on each line of
+and the file names of the new commits, and the message and the tagger's address
+of an annotated tag. It refuses personal paths, email addresses, and the names
+in your own list, one name on each line of
 `$(git rev-parse --git-common-dir)/info/private-names`. The list stays on your
 machine: without one the hook says so and checks no names, and an empty or
-unreadable one refuses the push. CI checks paths and addresses too. The check
-needs Python 3, and it finds patterns only: still read what you push. Its
-exceptions, each with its reason, are in `bin/check-private.py`.
+unreadable one refuses the push. CI checks paths and addresses in commits, not
+in tags. The check needs Python 3, and it finds patterns only: still read what
+you push.
+
+The check reads UTF-16 and text that holds zero bytes. A file that is not text,
+such as an image or an archive with zero bytes in it, is checked by its name
+only, and the output says how many such files there were.
+
+The check's exceptions, each with its reason, are in `bin/check-private.py`. It
+cannot tell a web route of the form `/home/<word>` from a home folder. To let
+such a text pass, add a line with its reason there: the folder's name to
+`PLACEHOLDERS`, or an address to `ADDRESSES`. A folder's name then passes in
+every path. A name on your list has no exception.
 
 ## Run the checks
 
