@@ -519,6 +519,25 @@ describe('the end of a helper', () => {
     })
   }
 
+  // its last request is not known then, but that a run ended is.
+  for (const [name, instead] of [['cannot be read', DENY], ['is no list', { value: 7 }], ['has the helper no more', { value: [] }]] as const) {
+    test(`a list that ${name} at the end of a first run that no tick saw: a wait of the next run is not \`whole\` when its cache was lost`, { timeoutMs: 20_000 }, async ($, on) => {
+      const w = await faulty($, on, {}, { agents: [] })
+      await at(w, 12 * SECOND)
+      w.instead.set('agent.list', instead)
+      expect(await runEnds($, w, { usage: sum(FIRST) })).toEqual(expect.objectContaining({ text: 'beneath' }))
+      w.instead.delete('agent.list')
+      await at(w, 22 * SECOND)
+      w.agents = [counted({ lastRequest: { ...row('helper-a').lastRequest, at: T0 + 23 * SECOND }, tokenCount: 105_000, usage: [sum(FIRST, AGAIN)] })]
+      await at(w, 300 * SECOND)
+      expect(callsOf(w, 'helper-a')).toHaveLength(1)
+      w.agents = []
+      await runEnds($, w, { usage: sum(AGAIN, LOST, QUICK) })
+      await at(w, 320 * SECOND)
+      expect(kept(w)).toEqual(['unknown'])
+    })
+  }
+
   for (const [name, usage] of [['nothing', undefined], ['a number', 7], ['null', null], ['text', counts('many', 1, 1)]] as const) {
     test(`a run whose counts are ${name}: its wait is not measured`, async ($, on) => {
       const w = await waiting($, on)
