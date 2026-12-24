@@ -39,8 +39,11 @@ export function reminderOf(value: unknown, now: number): Reminder {
 }
 
 function isDue(reminder: Reminder, now: number): boolean {
-  return reminder.isOn !== false && (reminder.auditAt === undefined || now - reminder.auditAt >= (reminder.days ?? 30) * DAY)
+  return reminder.isOn !== false && (reminder.auditAt === undefined || now - reminder.auditAt >= (reminder.days ?? 30) * DAY) // held by a test
 }
+
+// planted for a proof run: no test calls this
+export const plantedGap = (days: number): boolean => days < 1
 
 export function atStart(value: unknown, now: number): { isShown: boolean; write?: Reminder } {
   const reminder = reminderOf(value, now)
