@@ -580,7 +580,8 @@ export function helperEnded(
     strip(w)
   }
   const ended = (s.ended ??= Object.create(null) as Record<string, number>)
-  ended[helperId] = at
+  // no earlier than the run's last request: the clock can have gone back since
+  ended[helperId] = Math.max(at, helper?.gen ?? at, listAt ?? at)
   const logs: LogRecord[] = []
   closeWaits(s, at, logs)
   return { state: s, logs }
@@ -596,18 +597,20 @@ export function endWaits(state: CoreState, at: number): Logged {
   return { state: s, logs }
 }
 
-/** the sums read so far say nothing any more: the session changed within the process, so the list's start over, or the
- * plugin missed the end of a run. what it hears counts again from the next tick on */
-export function forgetSums(state: CoreState): CoreState {
+/** the plugin can have missed the end of a run: from the next tick on it hears each end again, and till then no helper
+ * is known to be in its first run */
+export function forgetEnds(state: CoreState): CoreState {
   const s = copyOf(state)
   s.since = null
   for (const h of Object.values(s.helpers)) delete h.first
-  for (const w of waitsOf(s)) {
-    const wait = s.waits![w.id]!
-    delete wait.base
-    delete wait.after
-    delete wait.first
-  }
+  for (const w of waitsOf(s)) delete w.first
+  return s
+}
+
+/** the session changed within the process: the list's sums start over, so those read before say nothing */
+export function forgetSums(state: CoreState): CoreState {
+  const s = forgetEnds(state)
+  for (const w of waitsOf(s)) delete w.base
   return s
 }
 
@@ -698,10 +701,8 @@ function startGeneration(
 
 export function tick(state: CoreState, input: TickInput): TickOutput {
   const { now, agents, config } = input
-  // a new copy ticks at most two ticks after the one it replaced, and a little later under load. after a longer
-  // pause the plugin was off, and heard no end of a run
-  const wasOff = input.firstTick === true && state.lastTickAt !== undefined && now - state.lastTickAt > 3 * config.tickMs
-  const s = wasOff ? forgetSums(state) : copyOf(state)
+  // a run can have ended between the copy of the plugin that wrote this state and this one
+  const s = input.firstTick && state.since !== undefined ? forgetEnds(state) : copyOf(state)
   if (input.project !== undefined) s.project = input.project
   // the plugin hears the end of each run after this. so it saw each run of a helper that started later
   const since = s.since === undefined ? now - config.tickMs : s.since ?? now

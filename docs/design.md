@@ -1270,18 +1270,22 @@ unheard:
   growth no larger than the `tokenCount` is not taken for the waiting request.
   It can be a return that is smaller. The wait is `unknown`.
 
-`since` starts over, at the next tick, when the sums read so far say nothing any
-more (`forgetSums`). They are dropped then: a return that was not measured yet
-is `unknown`, and so is the end of a helper's first run. That is so:
+`since` starts over, with the time of the next tick, when the plugin can have
+missed an end (`forgetEnds`). No helper known by then is taken to be in its first
+run any more. That is so:
 
-- When the session id changes (`/clear`, a resume): the list's sums start over.
+- When a new copy of the plugin goes on with a state (a reload, or the plugin
+  turned off and on again): a run can have ended between the two copies.
 - When a run ends and the core cannot be told of it: the clock does not answer,
   or the end names no helper (An unknown runtime).
-- At a new copy's first tick, more than three ticks after the last one of the
-  copy before it. A reload takes about two. After a longer pause the plugin was
-  turned off and on again, and heard nothing in between.
-- When a session ends for good with a pinged wait still on, for the case that
-  it goes on all the same.
+- When the session id changes (`/clear`, a resume). The list's sums start over
+  then too, so the plugin also drops those that it read before (`forgetSums`): a
+  return that it had not measured is `unknown`.
+- When a session ends for good with a pinged wait still on, in the same way, for
+  the case that it goes on all the same.
+
+The end of a run is kept with the time at which it was heard, or that of the
+run's last request when that is later: the clock can go back in between.
 
 ### The end of the session
 

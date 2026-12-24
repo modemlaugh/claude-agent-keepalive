@@ -226,6 +226,24 @@ describe('the `return` line', () => {
     expect(returns(w).map(one => [one.kept, one.pings])).toEqual([['whole', 1]])
   })
 
+  acrossReload('a run that ends between two copies of the plugin: a lost cache is not `whole`', { timeoutMs: LONG }, async ($, on, kept) => {
+    const { w } = await start($, on, { kept })
+    await at(w, 12 * SECOND)
+    return w
+  }, async ($, on, kept) => {
+    // the next run's first request is smaller than the waiting request and its answer, and read 8,000 tokens
+    const lost: Counts = [108_000, 131_000, 12]
+    const quick: Counts = [207_000, 131_500, 14]
+    const { w } = await start($, on, { kept })
+    await at(w, 300 * SECOND)
+    expect(callsOf(w, 'helper-a')).toHaveLength(1)
+    w.agents = [helper(lost, { at: T0 + 301 * SECOND })]
+    await at(w, 306 * SECOND)
+    w.agents = [helper(quick, { at: T0 + 307 * SECOND })]
+    await at(w, 330 * SECOND)
+    expect(returns(w).map(one => one.kept)).toEqual(['unknown'])
+  })
+
   acrossReload('a wait whose sums were just forgotten goes on after a reload', { timeoutMs: LONG }, async ($, on, kept) => {
     const { w } = await pinged($, on, { kept })
     claimByNewCopy(w, forgetSums)
