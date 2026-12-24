@@ -18,25 +18,33 @@ import type {
   Register,
   StateSetResult,
   Timer,
+  TurnUsage,
 } from 'claude-code'
 import {
   DEFAULT_CONFIG,
   MIN_VERSION,
   PING_PROMPT,
   discardUnsent,
+  endWaits,
+  forgetEnds,
+  forgetSums,
+  helperEnded,
   initialState,
   isSupported,
   mergeUnshared,
   pingRefused,
   pingSettled,
   readResult,
+  sumsOf,
   tick,
   warmCount,
 } from './core'
-import type { AgentView, Calibration, CoreState, HelperState, PingState, Launch, LogRecord, PendingTool, PingResult } from './core'
+import type { AgentView, Calibration, CoreState, HelperState, PingState, Launch, LogRecord, PendingTool, PingResult, Sums, Baseline, WaitState } from './core'
+import { LOG_LINES, SAVED_TEXTS, savedFormOf } from './core/saved'
 import { SWITCH_TEXTS, switchFormOf, switchText } from './core/session-switch'
 import { commandTyped, promptSubmitted, sessionOver, toolFailed, toolRun } from './optimize'
-import { remind, reminderAnswer } from './reminder'
+import { attempt, dataFolder, remind, reminderAnswer, timeNow } from './reminder'
+import { savedReport } from './saved'
 
 // -- names and limits --
 
@@ -46,8 +54,6 @@ const CORE = { plugin: 'agent-keepalive', key: 'core' } as const
 // the calibration, in the plugin's store, across sessions. 0.1.x kept its own
 // under `calibration`: what its forks showed does not count here.
 const CALIBRATION_KEY = 'calibration-from'
-// a log file keeps its last lines, this many.
-const LOG_LINES = 5000
 // log files older than this are removed at a session's start, where the
 // engine offers $.fs.remove.
 const LOG_MAX_AGE_MS = 30 * 24 * 60 * 60 * 1000
@@ -88,6 +94,8 @@ let logFolder: string | null = null
 let logPath: string | null = null
 // the writes of the log, and of the state, one at a time.
 let logQueue: Promise<void> = Promise.resolve()
+// the records of each commit whose state is still being saved.
+const unwritten = new Set<readonly LogRecord[]>()
 let stateQueue: Promise<void> = Promise.resolve()
 // what $.state and $.store last took, as JSON: the store is repaired when its value differs.
 let savedState: string | null = null
@@ -121,35 +129,48 @@ const sessionStarted: Hook<'session.start'> = async ($, e, next) => {
 
 async function startSession($: EngineInterface) {
   if (!(await isVersionSupported($))) return
-  tickTimer?.cancel()
+  notWaitedFor(tickTimer?.cancel())
   tickTimer = null
   epoch++
   // a start that comes again in this copy: its own writes land before the state
   // is read, so that they are resumed, and none of them is taken for another
   // copy's.
   await stateQueue
-  const session = await $.session.id()
-  const env = await $.process.hookEnv()
-  const data = env.CLAUDE_PLUGIN_DATA
-  logFolder = data === undefined || data === '' ? null : `${data}/logs`
+  const session: unknown = await $.session.id()
+  // no state under such an id can be resumed: a reload would forget each give-up.
+  if (typeof session !== 'string' || session === '') return
+  const data = await dataFolder($)
+  logFolder = data === undefined ? null : `${data}/logs`
   logPath = logFolder === null ? null : `${logFolder}/${session}.jsonl`
   let didReadCalibration = true
-  const stored = await $.store.get(CALIBRATION_KEY).catch(() => { didReadCalibration = false; return undefined })
+  const stored = await attempt(() => $.store.get(CALIBRATION_KEY)).catch(() => { didReadCalibration = false; return undefined })
   const calibration = isCalibration(stored) ? { ...stored } : undefined
-  if (calibration?.unshared !== undefined) calibration.unshared = mergeUnshared(undefined, calibration.unshared, { now: await $.clock.now(), config: CONFIG })
+  if (calibration?.unshared !== undefined) calibration.unshared = mergeUnshared(undefined, calibration.unshared, { now: await timeToMerge($), config: CONFIG })
   savedCalibration = calibration === undefined ? null : JSON.stringify(calibration)
+  // this copy did not write the state that it takes over: a run can have ended unheard since then.
+  const isNewHere = core === null || isReplaced
   isReplaced = false
   isSessionChanging = false
-  await claimState($, session, calibration)
+  await claimState($, session, calibration, isNewHere)
   // another copy holds the session's state: this one sits the session out.
   if (core === null || isReplaced) return
   if (didReadCalibration && (core.calibration.unshared !== undefined || calibration?.unshared !== undefined)) {
-    core.calibration.unshared = mergeUnshared(core.calibration.unshared, calibration?.unshared, { now: await $.clock.now(), config: CONFIG })
+    core.calibration.unshared = mergeUnshared(core.calibration.unshared, calibration?.unshared, { now: await timeToMerge($), config: CONFIG })
   }
   tickTimer = $.clock.every(CONFIG.tickMs, () => void onTick($))
+  notWaitedFor(tickTimer)
   await commit($, [])
   if (logFolder !== null) void removeOldLogs($, logFolder)
 }
+
+// the time for a merge at the start. with none the start goes on: a merge before
+// all time takes no observation for old, and still leaves out a damaged one. the
+// first tick takes out the old ones.
+const timeToMerge = ($: EngineInterface): Promise<number> => timeNow($).catch(() => -Infinity)
+
+// what a call that nothing waits for answered. it answers nothing today; a
+// promise in its place could reject, with nobody there to handle it.
+const notWaitedFor = (answer: unknown): void => void Promise.resolve(answer).catch(() => undefined)
 
 // the first engine call of a session. on a version that is too old, or that
 // cannot be read, the plugin does nothing more than say so, once.
@@ -160,7 +181,7 @@ async function isVersionSupported($: EngineInterface): Promise<boolean> {
   isVersionRead = isSupported((answer as { version?: unknown } | null | undefined)?.version)
   if (isVersionRead || isVersionToastShown) return isVersionRead
   isVersionToastShown = true
-  $.ui.toast(TOO_OLD)
+  notWaitedFor($.ui.toast(TOO_OLD))
   return false
 }
 
@@ -169,14 +190,16 @@ const readVersion = async ($: EngineInterface): Promise<unknown> => $.session.ve
 // reads the session's state, resumes it when it is this session's, and writes
 // it at once on the version read: from then on, a write of an older copy of
 // the plugin, on the version it last saw, is refused.
-async function claimState($: EngineInterface, session: string, calibration: Calibration | undefined) {
+async function claimState($: EngineInterface, session: string, calibration: Calibration | undefined, isNewHere: boolean) {
   for (let tries = 0; tries < CLAIM_TRIES; tries++) {
     const read = await $.state.get(CORE)
+    // with no version the state cannot be held: the same as a failed read.
+    if (typeof read.version !== 'number') throw new Error('the state has no version')
     // a state of another session or of 0.1.x is not resumed: the session starts
     // afresh, with the stored calibration.
     const value = read.value
     const resumed = isResumable(value, session) ? value : null
-    const state = resumed ?? initialState(session, calibration, CONFIG)
+    const state = resumed === null ? initialState(session, calibration, CONFIG) : isNewHere ? forgetEnds(resumed) : resumed
     core = state
     let result: StateSetResult
     try {
@@ -235,6 +258,7 @@ const helperFields: Fields<HelperState> = {
   mark: optional(value => value === 'cold' || value === 'exhausted' || value === 'suspended'),
   warm: isBoolean,
   logged: value => Array.isArray(value) && value.every(isString),
+  first: optional(value => value === true),
 }
 const pingFields: Fields<PingState> = {
   id: isString, project: optional(isString), type: optional(isString),
@@ -242,6 +266,17 @@ const pingFields: Fields<PingState> = {
   base: isNumber, launchAt: isNumber, latenessMs: isNumber,
   pendingTool: optional(value => hasFields(value, toolFields)),
   model: optional(isString), ttl: optional(isTtl),
+}
+const isFlag: Check = optional(value => value === true)
+const sumFields: Fields<Sums> = { read: isNumber, write: isNumber, input: isNumber, hasOthers: isFlag }
+const baselineFields: Fields<Baseline> = { ...sumFields, tokens: isNumber }
+const waitFields: Fields<WaitState> = {
+  id: isString, helper: isString, gen: isNumber, model: optional(isString), ttl: optional(isTtl),
+  first: isFlag, ran: isNumber, spent: isNumber,
+  prefix: optional(isNumber), pingRead: optional(isNumber), isPart: isFlag,
+  base: optional(value => hasFields(value, baselineFields)), seenAt: isNumber,
+  after: optional(value => hasFields(value, sumFields)), nextAt: optional(isNumber),
+  isUnsure: isFlag, over: isFlag, done: isFlag, isLast: isFlag, gone: isFlag,
 }
 // the core reads a malformed `firstSeen`, `unsharedMarked` or
 // `calibration.unshared` safely: none of them costs the session its state.
@@ -251,6 +286,8 @@ const coreFields: Fields<CoreState> = {
   calibration: isCalibration, backoffUntil: isNumber, backoffMs: isNumber,
   lastTickAt: optional(isNumber), project: optional(isString), pingsOff: optional(isBoolean),
   firstSeen: () => true, unsharedMarked: () => true,
+  waits: optional(entriesOf(waitFields)), since: optional(value => value === null || isNumber(value)),
+  ended: optional(value => isObject(value) && Object.values(value).every(isNumber)),
 }
 
 function isResumable(value: unknown, session: string): value is CoreState {
@@ -263,7 +300,7 @@ type RemovingFs = { remove: (path: string) => Promise<void> }
 
 async function removeOldLogs($: EngineInterface, folder: string) {
   try {
-    const now = await $.clock.now()
+    const now = await timeNow($)
     const entries = await $.fs.list(folder)
     for (const entry of entries) {
       if (entry.kind !== 'file' || !entry.name.endsWith('.jsonl') || !(entry.mtimeMs < now - LOG_MAX_AGE_MS)) continue
@@ -281,8 +318,12 @@ async function removeOldLogs($: EngineInterface, folder: string) {
 const sessionEnded: Hook<'session.end'> = async ($, e, next) => {
   // each end takes back the OK to read the session logs.
   sessionOver()
+  const isGoingOn = e.reason === 'clear' || e.reason === 'resume'
+  // beside the rest of the end, which shares one short bound with it.
+  const lines = isGoingOn ? undefined : lastLines($)
   const result = await next(e)
-  if (e.reason === 'clear' || e.reason === 'resume') {
+  await lines
+  if (isGoingOn) {
     isSessionChanging = true
     try {
       await followSession($)
@@ -291,6 +332,30 @@ const sessionEnded: Hook<'session.end'> = async ($, e, next) => {
     }
   }
   return result
+}
+
+// the session ends for good: the waits that are still on get their lines now, and
+// so do those that closed just before, whose state is still being saved. an exit
+// stays fast: nothing is waited for but the lines, and with none there is no call
+// at all. the state is saved for a session that goes on all the same.
+async function lastLines($: EngineInterface) {
+  if (core === null || isReplaced) return
+  if (Object.values(core.waits ?? {}).some(one => one.ran > 0)) {
+    try {
+      const at = await timeNow($)
+      await starting
+      if (core === null || isReplaced) return
+      const out = endWaits(core, at)
+      core = out.state
+      void commit($, out.logs)
+    } catch {
+      // the clock did not answer: these waits stay without a line, as after a crash.
+    }
+  }
+  const lines = [...unwritten].flat()
+  unwritten.clear()
+  void writeLog($, lines)
+  await logQueue
 }
 
 // compares $.session.id() with the state's session. on a difference: the
@@ -313,7 +378,8 @@ async function followSession($: EngineInterface) {
 function adoptSession(id: string) {
   if (core === null) return
   isSessionChanging = false
-  core = { ...core, session: id, unsharedMarked: [], pingsOff: undefined }
+  // the list's sums start over with the session, so those read before say nothing
+  core = { ...forgetSums(core), session: id, unsharedMarked: [], pingsOff: undefined }
   logPath = logFolder === null ? null : `${logFolder}/${id}.jsonl`
 }
 
@@ -339,9 +405,11 @@ async function runTick($: EngineInterface) {
   } catch {
     // the id is read again at the next tick.
   }
-  const now = await $.clock.now()
+  const now = await timeNow($)
   const list = await $.agent.list()
-  const project = await $.session.root().catch(() => undefined)
+  // a read that fails, and a root that is no text, give no project.
+  const root: unknown = await attempt(() => $.session.root()).catch(() => undefined)
+  const project = typeof root === 'string' ? root : undefined
   await importUnshared($, now)
   if (core === null || isReplaced || mine !== epoch) return
   const agents = list.map(viewOf)
@@ -361,21 +429,28 @@ async function runTick($: EngineInterface) {
   for (const launch of out.launches) void sendPing($, launch)
 }
 
+// a field of a kind that the state cannot hold counts as absent: with it in the
+// state, a new start could not resume the state, and would forget each give-up.
 function viewOf(info: AgentInfo): AgentView {
   const view: AgentView = {
     id: info.id,
-    type: info.type,
+    type: isString(info.type) ? info.type : undefined,
     status: info.status,
     kind: info.kind,
   }
-  if (info.model !== undefined) view.model = info.model
+  if (isString(info.model)) view.model = info.model
   const request = info.lastRequest
-  if (request !== undefined) {
-    view.lastRequest = { at: request.at, model: request.model }
-    if (request.cacheTtl !== undefined) view.lastRequest.cacheTtl = request.cacheTtl
+  if (isObject(request)) {
+    view.lastRequest = { at: request.at, model: isString(request.model) ? request.model : '' }
+    if (isTtl(request.cacheTtl)) view.lastRequest.cacheTtl = request.cacheTtl
   }
   const tool = toolsInProgress.get(info.id)?.at(-1)
   if (tool !== undefined) view.pendingTool = { ...tool }
+  if (Number.isFinite(info.startTime)) view.startTime = info.startTime
+  const sums = sumsOf(info.usage, info.lastRequest?.model)
+  if (sums !== undefined) view.sums = sums
+  // 0 before its first reading.
+  if (isNumber(info.tokenCount) && info.tokenCount > 0) view.tokenCount = info.tokenCount
   return view
 }
 
@@ -392,12 +467,12 @@ function forgetLaunch(launch: Launch) {
 // off at that point makes no call.
 async function sendPing($: EngineInterface, launch: Launch) {
   try {
-    const requestAt = await $.clock.now()
+    const requestAt = await timeNow($)
     if (isReplaced) return
     // the last look at the switch: no wait may come between it and the call.
     if (core?.pingsOff === true) return await withdraw($, launch)
     const result = await callModel($, launch.helperId)
-    const at = await $.clock.now()
+    const at = await timeNow($)
     // a /clear since the last tick: the line goes to the new id's log.
     if (isSessionChanging) await followSession($).catch(() => undefined)
     await starting
@@ -468,11 +543,64 @@ function pendingOf(input: Record<string, unknown>): PendingTool {
   return tool
 }
 
+// -- the end of a helper --
+
+// the list never takes in a helper's last request, so the counts of the run are
+// read here. of the event: the agent's id and the counts, nothing else. the
+// plugin's work is not waited for.
+const turnCompleted: Hook<'turn.complete'> = async ($, e, next) => {
+  const agentId: unknown = e.agentId
+  if (agentId === undefined) return next(e)
+  if (typeof agentId === 'string') void helperDone($, agentId, e.usage)
+  else void endMissed($)
+  return next(e)
+}
+
+async function helperDone($: EngineInterface, helperId: string, run: TurnUsage | undefined) {
+  try {
+    if (!isVersionRead || isReplaced) return
+    // before anything else, since the helper's next run can begin: which request was this run's last
+    const listAt = await lastRequestAt($, helperId)
+    const at = await timeNow($)
+    // a /clear since the last tick: the line goes to the new id's log.
+    if (isSessionChanging) await followSession($).catch(() => undefined)
+    // a session start can have begun during these waits: it puts the state it reads in place of `core`.
+    await starting
+    if (core === null || isReplaced) return
+    const out = helperEnded(core, { helperId, sums: sumsOf([run], run?.model), model: run?.model, at, listAt, config: CONFIG })
+    core = out.state
+    await commit($, out.logs)
+  } catch {
+    // this copy can no longer reach the engine, or the clock did not answer.
+    await endMissed($)
+  }
+}
+
+// a run ended, and the core cannot be told of it. taken for one that goes on, it
+// could make a lost cache pass for one that was kept.
+async function endMissed($: EngineInterface) {
+  await starting
+  if (core === null || isReplaced) return
+  // before the first tick too: this copy is no older than the end that it missed.
+  core = { ...forgetEnds(core), since: null }
+  await save($)
+}
+
+// the list can still name the helper at its end. one that cannot be read gives no time.
+async function lastRequestAt($: EngineInterface, helperId: string): Promise<number | undefined> {
+  const list: unknown = await attempt(() => $.agent.list()).catch(() => undefined)
+  const rows: (Partial<AgentInfo> | null | undefined)[] = Array.isArray(list) ? list : []
+  const at = rows.find(one => one?.id === helperId)?.lastRequest?.at
+  return Number.isFinite(at) ? at : undefined
+}
+
 // -- the status line --
 
 const statusDrawn: MatchedHook<'ui.render', { component: 'StatusLine' }> = async ($, e, next) => {
   if (core === null) return next(e)
-  const now = await $.clock.now()
+  // with no time no helper is known to be warm.
+  const now = await timeNow($).catch(() => undefined)
+  if (now === undefined) return next(e)
   const n = warmCount(core, { now, agents: lastAgents, config: CONFIG })
   drawnCount = n
   if (n <= 0) return next(e)
@@ -488,7 +616,7 @@ function askForDrawing($: EngineInterface, now: number) {
   if (n === drawnCount) return
   drawnCount = n
   try {
-    $.ui.invalidate('ui.render')
+    notWaitedFor($.ui.invalidate('ui.render'))
   } catch {
     // the mark waits for the next drawing.
   }
@@ -500,9 +628,12 @@ function askForDrawing($: EngineInterface, now: number) {
 // this copy holds the state, the core's records to the log. true when the state
 // landed.
 async function commit($: EngineInterface, logs: readonly LogRecord[]): Promise<boolean> {
+  unwritten.add(logs)
   const hasLanded = await save($)
+  // the session's end takes them out when it writes them first.
+  const isUnwritten = unwritten.delete(logs)
   if (isReplaced) return false
-  await writeLog($, logs)
+  if (isUnwritten) await writeLog($, logs)
   return hasLanded
 }
 
@@ -533,7 +664,9 @@ async function saveNow($: EngineInterface, turnOn: number | undefined): Promise<
     }
     // no core state stands: the host cleared the session's state (a /clear, a
     // resume). saved again on the version that stands, under the new id once
-    // $.session.id() gives it.
+    // $.session.id() gives it. with no version there is nothing to write on: the
+    // same as a failed read.
+    if (typeof standing.version !== 'number') throw new Error('the state has no version')
     coreVersion = standing.version
     savedState = null
     try {
@@ -554,7 +687,7 @@ const isStanding = (value: unknown): boolean => value !== undefined && value !==
 // ticks no more (a reload stops its timer in any case).
 function replaced() {
   isReplaced = true
-  tickTimer?.cancel()
+  notWaitedFor(tickTimer?.cancel())
   tickTimer = null
 }
 
@@ -581,7 +714,7 @@ const versionAfter = (result: unknown, before: number): number => {
 
 // takes in what other sessions learned, at the tick. a failed read changes nothing.
 async function importUnshared($: EngineInterface, now: number) {
-  const stored = await $.store.get(CALIBRATION_KEY).catch(() => undefined)
+  const stored = await attempt(() => $.store.get(CALIBRATION_KEY)).catch(() => undefined)
   if (core !== null && !isReplaced && isCalibration(stored) && (core.calibration.unshared !== undefined || stored.unshared !== undefined)) {
     core.calibration.unshared = mergeUnshared(core.calibration.unshared, stored.unshared, { now, config: CONFIG })
   }
@@ -605,7 +738,7 @@ async function writeCalibration($: EngineInterface) {
   const value = { ...own }
   if (isCalibration(stored)) {
     value.pingAfterMs = Math.min(own.pingAfterMs, stored.pingAfterMs)
-    if (own.unshared !== undefined || stored.unshared !== undefined) value.unshared = mergeUnshared(own.unshared, stored.unshared, { now: await $.clock.now(), config: CONFIG })
+    if (own.unshared !== undefined || stored.unshared !== undefined) value.unshared = mergeUnshared(own.unshared, stored.unshared, { now: await timeNow($), config: CONFIG })
   }
   if (isReplaced) return
   if (text === savedCalibration && isCalibration(stored) && stored.pingAfterMs === value.pingAfterMs && JSON.stringify(stored.unshared) === JSON.stringify(value.unshared)) return
@@ -636,7 +769,7 @@ async function appendLines($: EngineInterface, path: string, lines: readonly str
   } catch {
     if (isWriteToastShown) return
     isWriteToastShown = true
-    $.ui.toast(WRITE_FAILED)
+    notWaitedFor($.ui.toast(WRITE_FAILED))
   }
 }
 
@@ -681,8 +814,26 @@ async function catchUp($: EngineInterface) {
 
 // the mark goes or comes with the choice, not only at the next tick.
 async function redraw($: EngineInterface) {
-  const now = await $.clock.now().catch(() => undefined)
+  const now = await timeNow($).catch(() => undefined)
   if (now !== undefined) askForDrawing($, now)
+}
+
+// -- what the pings saved: ./saved reads the logs, ./core/saved adds them up --
+
+// `/agent-keepalive saved`, answered with no model call. null when it is another
+// command.
+async function savedAnswer($: EngineInterface, e: CommandRunInput): Promise<CommandRunResult | null> {
+  const form = savedFormOf(e.command, e.args)
+  if (form === null) return null
+  const shown = (text: string): CommandRunResult => ({ text, isTextDisplayOnly: true })
+  if (form === 'help') return shown(SAVED_TEXTS.HELP)
+  // right after a /clear the log is still the former session's.
+  await followSession($).catch(() => undefined)
+  if (isReplaced) return null
+  if (core === null) return shown(SWITCH_TEXTS.NOT_READY)
+  // the lines still to be written count too.
+  await logQueue
+  return shown(await savedReport($, logFolder, logPath))
 }
 
 // -- the optimize command: ./optimize serves it --
@@ -692,6 +843,8 @@ const commandRun: Hook<'command.run'> = async ($, e, next) => {
   const isWorking = isVersionRead && !isReplaced
   const switched = isWorking ? await switchAnswer($, e) : null
   if (switched !== null) return switched
+  const saved = isWorking ? await savedAnswer($, e) : null
+  if (saved !== null) return saved
   const answer = isWorking ? await reminderAnswer($, e) : null
   if (answer !== null) return answer
   await commandTyped($, e, isWorking)
@@ -704,6 +857,7 @@ export const register: Register = on => {
   on('session.start', sessionStarted)
   on('session.end', sessionEnded)
   on('tool.call', toolCalled)
+  on('turn.complete', turnCompleted)
   on('ui.render', { component: 'StatusLine' }, statusDrawn)
   on('command.run', commandRun)
   on('prompt.submit', promptSubmitted)

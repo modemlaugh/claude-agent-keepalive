@@ -7,7 +7,8 @@ reminder does; this file says exactly how. When the code and this file
 disagree, one of them is wrong: fix it, in the same pull request.
 
 The plugin has three parts. The pings are in every section up to "The frozen
-interface", and in "The switch for a session", which turns them off and on.
+interface", in "The switch for a session", which turns them off and on, and in
+"What the pings saved", which says what they were worth.
 The audit of the cache lifetime is in "The optimize command", and the reminder
 to run it in "The reminder". Those two sections have their own terms, edge
 cases and interface. The parts share no state, but for one date: an audit that
@@ -18,11 +19,13 @@ gave its report writes when, and the reminder reads it.
 - `agent-keepalive/`: the plugin.
   - `.claude-plugin/plugin.json`: the manifest (`agent-keepalive`).
   - `hooks/hooks.json`: names the hooks module, `./register.ts`.
-  - `hooks/register.ts`: the wiring of the pings and of their switch, and the
-    registration of every hook. Every call to the engine (`$`) is here, in
-    `hooks/optimize.ts` or in `hooks/reminder.ts`.
+  - `hooks/register.ts`: the wiring of the pings, of their switch and of the
+    end of a helper, and the registration of every hook. Every call to the
+    engine (`$`) is here, in `hooks/optimize.ts`, in `hooks/reminder.ts` or in
+    `hooks/saved.ts`.
   - `hooks/optimize.ts`: the wiring of the optimize command.
   - `hooks/reminder.ts`: the wiring of the reminder and its command.
+  - `hooks/saved.ts`: the reading of the logs for `/agent-keepalive saved`.
   - `hooks/core/`: the core. Pure functions over plain JSON data: no `$`, no
     clock, no I/O. `hooks/core/index.ts` is the core of the pings; its
     exported types and function signatures are the frozen interface below.
@@ -32,6 +35,8 @@ gave its report writes when, and the reminder reads it.
     `hooks/core/reminder.ts` is the core of the reminder (The reminder, "The
     interface of the reminder"). `hooks/core/session-switch.ts` has the words
     and the texts of the switch (The switch for a session).
+    `hooks/core/saved.ts` has the words of `saved`, the reading of log lines,
+    the sums and the answer (What the pings saved, "The interface of `saved`").
   - `skills/agent-keepalive/SKILL.md`: the skill, `/agent-keepalive`.
   - `types/index.d.ts`: the plugin's `$.state` contract.
   - `tests/`: the tests, run by `claude plugin test agent-keepalive`.
@@ -41,7 +46,9 @@ gave its report writes when, and the reminder reads it.
     `tests/optimize-core-*.test.ts` and `tests/optimize-engine-*.test.ts`, and
     those of the reminder `tests/reminder-core-*.test.ts` and
     `tests/reminder-engine-*.test.ts`. Those of the switch are
-    `tests/switch-core-*.test.ts` and `tests/switch-engine-*.test.ts`.
+    `tests/switch-core-*.test.ts` and `tests/switch-engine-*.test.ts`. Those of
+    what the pings saved are `tests/saved-core-*.test.ts` and
+    `tests/saved-engine-*.test.ts`.
 - `.claude-plugin/marketplace.json`: the marketplace listing.
 
 ## Terms
@@ -459,19 +466,24 @@ Each line is a `LogRecord`:
 |---|---|---|
 | `v` | all | `1` |
 | `at` | all | epoch milliseconds |
-| `event` | all | `ping`, `stop`, `skip` or `calibrate` |
+| `event` | all | `ping`, `stop`, `skip`, `calibrate` or `return` |
 | `session` | all | the session id |
 | `helper` | all but `calibrate` | the helper's agent id |
 | `gen` | all but `calibrate` | the generation (`lastRequest.at`) |
-| `model`, `ttl` | all but `calibrate` | the helper's model and cache lifetime (on a `ping` line, as they were when the ping launched) |
+| `model`, `ttl` | all but `calibrate` | the helper's model and cache lifetime (on a `ping` line, as they were when the ping launched; on a `return` line, at the wait's first launch) |
 | `ping` | `ping` | the ping's id |
 | `launchAt` | `ping` | the launch time |
 | `requestAt`, `delayMs` | `ping`, when the call resolved in time | the ping's start, and its start minus its launch time |
 | `latenessMs` | `ping` | the tick's lateness at launch |
 | `read`, `write`, `input`, `output` | `ping`, when it ran | the result's token counts |
+| `read`, `write`, `input` | `return`, when the return was measured (always when `kept` is `whole`, `part` or `lost`) | the growth of the helper's sums over the return (What the pings saved) |
 | `cost` | `ping`, when it ran | weighted tokens |
-| `prefix` | `ping`, when it ran | `P` |
-| `spent` | `ping`, `stop` | the generation's spend so far (on a `ping` line, only while the ping's generation is its helper's current one) |
+| `prefix` | `ping` when it ran, `return` | `P` (on a `return` line, that of the wait's last ping that ran) |
+| `spent` | `ping`, `stop`, `return` | the generation's spend so far (on a `ping` line, only while the ping's generation is its helper's current one). On a `return` line, the cost of every ping of the wait that ran, late ones too |
+| `nextAt` | `return`, when there was a further request | that request's time (What the pings saved, "The end of a helper") |
+| `pings` | `return` | how many pings of the wait ran |
+| `kept` | `return` | `whole`, `part`, `lost`, `none` or `unknown` |
+| `keptTokens` | `return`, when `kept` is `whole` or `part` | how many tokens of the prefix were surely read back |
 | `outcome` | `ping` | the outcome |
 | `superseded` | `ping` | `true` for a ping of an older generation |
 | `reason` | `stop`, `skip`, `calibrate`, failed `ping` | a fixed code (below) |
@@ -487,7 +499,9 @@ pings).
 
 A `stop` or `skip` line is written once per helper, generation and reason. A
 `ping` line is written once per ping that was not refused, when its outcome is
-known: at its result, at its deadline, or when a reload closes it.
+known: at its result, at its deadline, or when a reload closes it. A `return`
+line is written once for each wait with a ping that ran, and in rare cases twice
+(What the pings saved, "The end of a helper").
 
 For the `pending` fields, a hook on `tool.call` notes each agent's tool calls
 while they run: a call's name, and for Bash its time limit and its background
@@ -499,11 +513,13 @@ too.
 The core's whole state (`CoreState`, with `v` 2) is plain JSON. The wiring keeps
 it in `$.state` after each change, under the key `core`, so a reload of the
 plugin resumes the same generations, spend, back-off and switch (The switch for
-a session). The calibration (`Calibration`) is also kept in `$.store`, across
-sessions. A state from another session id, or with another `v`, is not resumed.
-The plugin does not read or write the key `held` in `$.state`, which 0.1.x
-used. The reminder has its own value in `$.store` (The reminder). Nothing else
-survives a reload. At the first tick that a copy runs, resumed or fresh, the
+a session). It holds the waits that have no `return` line yet, so a reload
+loses none, but for one just after a `/clear` or a resume (What the pings saved,
+"The end of the session"). The calibration (`Calibration`) is also kept in
+`$.store`, across sessions. A state from another session id, or with another
+`v`, is not resumed. The plugin does not read or write the key `held` in
+`$.state`, which 0.1.x used. The reminder has its own value in `$.store` (The
+reminder). Nothing else survives a reload. At the first tick that a copy runs, resumed or fresh, the
 wiring passes `firstTick` to the core's tick (Calibration, "Unshared agent
 types").
 
@@ -671,11 +687,11 @@ Only the first that applies is logged on that tick.
   copy that has read a version that is new enough does not read it again: the
   version of a running process does not change.
 - In a session that is too old, the hooks on `session.start`, `session.end`,
-  `tool.call`, `command.run`, `prompt.submit` and the status line pass
-  everything on unchanged, and the plugin makes no engine call but the
-  version's read and the toast. It registers no tool, shows no reminder and
-  answers neither the reminder's command nor the switch's. A toast that fails
-  is ignored.
+  `tool.call`, `turn.complete`, `command.run`, `prompt.submit` and the status
+  line pass everything on unchanged, and the plugin makes no engine call but
+  the version's read and the toast. It registers no tool, shows no reminder and
+  answers none of the reminder's command, the switch's and `saved`. A toast that
+  fails is ignored.
 
 **The wiring**
 
@@ -697,7 +713,8 @@ Only the first that applies is logged on that tick.
   in-process resume, `session.end` fires with the old id and no
   `session.start` follows. The wiring then keeps its core state and its pings in
   flight; it sets the state's `session` to the new id
-  (`$.session.id()`), turns the switch on (The switch for a session), clears
+  (`$.session.id()`), turns the switch on (The switch for a session), drops
+  the helpers' sums (What the pings saved), clears
   the state's `unsharedMarked` (so the next tick logs, in the new id's file, a
   line for each type marked for the project: Calibration, "Unshared agent
   types"), writes later log lines to the new id's file, reads the version of
@@ -716,8 +733,8 @@ Only the first that applies is logged on that tick.
   time. With the same session id it resumes the state it wrote, with the pings
   in flight, and their results count. With another id the state is not resumed,
   so the core does not hold those pings, and their results are ignored. A
-  result that comes while the start runs waits for its end, and a tick that
-  began before the start changes nothing.
+  result that comes while the start runs waits for its end, and so does the end
+  of a helper. A tick that began before the start changes nothing.
 - Each row's agent type (`AgentInfo.type`) is passed to the core as
   `AgentView.type`.
 - A log file that cannot be read counts as empty. A write keeps the file's
@@ -794,7 +811,8 @@ returns a new state and leaves its input unchanged.
 - `initialState(session, calibration?, config?) -> CoreState`.
 - `tick(state, { now, agents, config, project, firstTick }) -> { state, launches, logs }`:
   the closing of pings after a reload, generations, eligibility, marks,
-  deadlines, the ping time, launches, the unshared lines. With `pingsOff`, no
+  deadlines, the ping time, launches, the unshared lines, the books of the
+  waits and their `return` lines. With `pingsOff`, no
   eligibility rule, mark, ping time or launch (The switch for a session).
   `project` is the session's project root, or undefined when the wiring could
   not read it (the core then keeps the one it has). `firstTick` is true at the
@@ -814,6 +832,22 @@ returns a new state and leaves its input unchanged.
   below 0. It changes nothing else, and nothing at all for an id that is not in
   flight.
 - `warmCount(state, { now, agents, config }) -> number`: N of the status line.
+- `helperEnded(state, { helperId, sums, model, at, listAt, config })
+  -> { state, logs }`: a helper's run ended (What the pings saved, "The end of
+  a helper"). `sums` are the run's counts, `model` the one that its last request
+  went to, `listAt` the helper's `lastRequest.at` when the list still names it;
+  each may be undefined.
+- `endWaits(state, at) -> { state, logs }`: the session ends for good (What the
+  pings saved, "The end of the session").
+- `forgetSums(state) -> CoreState`: the session id changed, so the sums read
+  before it say nothing. `forgetEnds(state) -> CoreState`: a new copy of the
+  plugin takes the state over, and can have missed the end of a run (What the
+  pings saved, "Which run a wait is of").
+- `sumsOf(entries, model) -> Sums | undefined`,
+  `holdsReturn(prefix, tokenCount, growth) -> boolean`,
+  `keptOf({ prefix, pingRead, isPart }, growth) -> { kept, keptTokens? }`, with
+  `kept` one of `whole`, `part`, `lost` and `unknown`,
+  and `SHOWN_LATE_MS` (10000): the rules of "What the pings saved".
 - `classify(usage) -> Outcome`, `readPrice(model) -> number`,
   `weightedCost(usage, model) -> number`: helpers the rules above use. A
   `model` that is undefined has the read price of any other model, 0.1.
@@ -842,13 +876,22 @@ The types of a ping:
 - `Outcome`: `reused`, `partly`, `rewritten`, `uncached`, `failed`.
   `StopReason`, `SkipReason`, `CalibrateReason` and `FailReason` are the reason
   codes of The log.
-- `AgentView = { id; type?; status; kind; model?; lastRequest?; pendingTool? }`,
-  with `lastRequest = { at; model; cacheTtl? }`.
-- `HelperState = { id; type?; project?; gen; base; model?; ttl?; spent; prefix?; pings; mark?; warm; logged }`.
+- `AgentView = { id; type?; status; kind; model?; lastRequest?; pendingTool?;
+  startTime?; sums?; tokenCount? }`, with `lastRequest = { at; model; cacheTtl? }`
+  and `sums = { read; write; input; hasOthers? }`, from the list's `usage`.
+  `hasOthers` is `true` when another model's entry read or wrote a cache.
+- `HelperState = { id; type?; project?; gen; base; model?; ttl?; spent; prefix?;
+  pings; mark?; warm; logged; first? }`. `first` is `true` while the helper is
+  in its first run and started after `since`.
 - `CoreState = { v: 2; session; project?; firstSeen?; unsharedMarked?; helpers;
-  pings; calibration; backoffUntil; backoffMs; lastTickAt?; pingsOff? }`.
-  `helpers` is keyed by helper id, `pings` by ping id. `pingsOff` is the
-  session's switch: only `true` means off.
+  pings; calibration; backoffUntil; backoffMs; lastTickAt?; pingsOff?; waits?;
+  ended?; since? }`. `helpers` is keyed by helper id, `pings` by ping id,
+  `waits` by `<helper id>@<gen>`. `pingsOff` is the session's switch: only
+  `true` means off. `ended` is the time of the last request of each helper's last
+  run that ended. `since` is the time from which the plugin hears of each run of a
+  helper (What the pings saved, "Which run a wait is of"). A state without the last three gives
+  `unknown`, not an error, and `v` stays 2.
+- `WaitState`: a wait with a ping (What the pings saved).
 
 The types for unshared agent types:
 `AgentView.type?: string`; `HelperState.type?: string` (the type from the
@@ -1018,8 +1061,370 @@ imports `COMMANDS` from `optimize.ts`.
 
 The core of the pings reads `CoreState.pingsOff` in `tick` and `warmCount`, and
 has `discardUnsent` (The frozen interface). `hooks/register.ts` has the wiring:
-the hook on `command.run` answers the switch before the reminder's and the
-optimize command.
+the hook on `command.run` answers the switch before `saved`, the reminder's and
+the optimize command.
+
+## What the pings saved
+
+`/agent-keepalive saved` tells what the pings saved and what they cost, in this
+session and in the last 30 days on this computer. It answers with no model
+call, and at once when no turn runs (The switch for a session). The number is
+measured: for each wait that it pinged, the plugin logs whether the helper read
+its cache back.
+
+### Waits
+
+A **wait** is a generation with at least one ping that ran. The core keeps a
+record of it from the generation's first launch (`CoreState.waits`), and writes
+one `return` line when it is over: at the helper's next request, or at its end.
+A generation with no ping that ran gets no line: a refused ping, a failed one,
+one past its deadline, one closed by a reload and one never sent count for
+nothing here. The line waits for a ping of the wait that is still in flight,
+also a superseded one, and counts it.
+
+### The sums
+
+`$.agent.list()` gives each helper `usage`, the token counts of its requests,
+with one entry for each model that answered. The plugin takes the entry of the
+model that the helper's own requests go to (`lastRequest.model`): what it read
+from the cache, what it wrote to it, and its uncached input. The plugin's own
+pings are not in it. A request is in it only once its response has ended, which
+can be after the tick that sees the new `lastRequest.at`, and a helper's last
+request never is, since its row goes first.
+
+The **size** of a growth is `S = read + write + input`, and `P` is the prefix of
+the wait's last ping that ran. So:
+
+- The sums **before** the return are those of the last reading that still had
+  the old `lastRequest.at`. The row's `tokenCount` is kept with them: the size
+  of the waiting request and of the answer to it so far.
+- A growth of less than `0.9 * P`, or with a count below 0, holds no request of
+  the helper's loop. The core waits for a later reading.
+- A growth of at least that, and no larger than the `tokenCount`, is the
+  **waiting request itself**: the answer to it took so long that the sums before
+  the return lacked it. Or it is a return that is smaller. The sums cannot tell,
+  so the core marks the wait (`isUnsure`) and reads on. The sums before the
+  return stay as they were.
+- A larger growth **holds the return**, which repeats the waiting request and
+  its answer and adds to them.
+- When a further request begins first, the reading at that tick is the last one
+  taken.
+
+When the waiting request was the last one of a run that ended, its answer ended
+too, and the sums before the return have it. Then any growth of at least
+`0.9 * P` holds the return.
+
+**Other models.** A web tool asks another model for its summary. The list counts
+that as an entry of its own, and the counts of the run do not have it. A helper
+can also change its own model, for example when Claude Code falls back to
+another one. Each model has its own cache, and the pings keep the one of the
+waiting request's model. So:
+
+- The sums before the return and after it are always those of the waiting
+  request's model. When the list shows a next request to another model before
+  the return is measured, the wait is `unknown`.
+- At the end of a run, its counts hold its requests to every model, and name the
+  model of the last. When that is another one, or none, the wait is `unknown`.
+  They are set against the list's sums only when no other model's entry read or
+  wrote a cache. A helper that the plugin pings has a cache lifetime, so its own
+  requests always do one or the other, and an entry with neither is a tool's. An
+  entry with either can be the helper's own, from before a change of model:
+  `unknown`.
+- An entry that names no model, or a row with no `lastRequest`, gives no sums,
+  and neither does a row with no `tokenCount`: `unknown`.
+
+### What became of the cache
+
+`R` is the read of the growth, `W` its write and input together, so `S = R + W`,
+and `least = 0.9 * P`. What the first request of the growth, the return, read
+back of the prefix lies between `low` and `high`:
+
+| The growth | `low` | `high` |
+|---|---|---|
+| `S < 2 * least` | `R` | `R` |
+| else | `S / floor(S / least) - W`, at least 0 | `R - least` when `R > P`, else `R` |
+
+`low` is at most `P`.
+
+| `kept` | When |
+|---|---|
+| `whole` | `low >= least` |
+| `part` | else, the last ping was `partly` with no write, and `low >= 0.9 * its read` |
+| `lost` | else, `high < least`, and after such a ping also `high < 0.9 * its read` |
+| `none` | the helper's run ended with no further request |
+| `unknown` | else, or the growth could not be measured |
+
+A marked wait is never `lost`: it is `unknown` then. What was not read can be the
+waiting request's, and not the return's. `whole` and `part` stand, since `low`
+holds for each request of the growth, whichever it begins with.
+
+`keptTokens` is what was surely kept: `low` in whole tokens, and for `part` at
+most what the ping read. An `unknown` wait is never counted as saved.
+
+Why this holds. The plugin reads every 5 seconds, so one growth can hold two or
+more requests. A prompt only grows, a later request reads what the one before it
+sent, and nothing that was in the cache is written again.
+
+- Each request holds the prefix, so it is at least `least` large. A growth under
+  twice that holds one request, and what it read is known.
+- With more, `floor(S / least)` is the most requests that the growth can hold.
+  `S` divided by it is at most their mean size, and so at most the size of the
+  last one. Take any request of the growth. All of the last prompt that it did
+  not read back was written by it or since, and is in `W`. So it read at least
+  the rest: `low`.
+- A return reads no more than `P`. When more was read, a second request took at
+  least `least` of it. The rest is the most that the return can have read:
+  `high`.
+
+A large new result, for example of the tool that the helper waited for, makes
+`W` large. It takes nothing from `R`, so a growth under twice `least` is still
+judged rightly. In a larger one the numbers can fail to tell, and the wait is
+`unknown`. So a part that was kept is `unknown` when the new result is about as
+large as the prompt.
+
+The cases measured on 2.1.339 and 2.1.358, worked by hand, and four made-up
+ones. The ping's prefix is the helper's prompt and the ping's own prompt, about
+50 tokens. "No ping" means that `P` is the helper's prompt.
+
+| Case | `P` | `R` | `W` | `low` | `high` | `kept` | `keptTokens` |
+|---|---|---|---|---|---|---|---|
+| Kept by a ping | 39,943 | 39,855 | 199 | 39,855 | 39,855 | `whole` | 39,855 |
+| The ping did not read the last message | 42,725 | 20,209 | 23,716 | 20,209 | 20,209 | `part` | 20,209 |
+| The same, the other version | 43,807 | 22,000 | 21,916 | 22,000 | 22,000 | `part` | 22,000 |
+| Made up: a part kept, and a large new result | 42,725 | 20,209 | 70,002 | 0 | 20,209 | `unknown` | |
+| No ping, past the lifetime | 40,846 | 9,570 | 34,245 | 9,570 | 9,570 | `lost` | |
+| The same, another run | 39,863 | 8,640 | 31,383 | 8,640 | 8,640 | `lost` | |
+| No ping, 20 s wait | 67,163 | 67,161 | 130 | 67,161 | 67,161 | `whole` | 67,161 |
+| The same, the other version | 43,792 | 43,790 | 122 | 43,790 | 43,790 | `whole` | 43,790 |
+| Made up: a large new result | 100,000 | 99,500 | 15,002 | 99,500 | 99,500 | `whole` | 99,500 |
+| Made up: the same, and a small second request | 100,000 | 214,000 | 15,304 | 99,348 | 124,000 | `whole` | 99,348 |
+| Made up: the same, and a second large result | 100,000 | 214,000 | 40,004 | 86,998 | 124,000 | `unknown` | |
+
+What the rule does not cover:
+
+- Claude Code counts other requests in a helper's `usage` too: compactions,
+  summaries, retries, a web tool's and auto mode's checks. Those to another
+  model are left out (The sums). Those to the helper's own model still count.
+  Most make the answer say less, or `unknown`. One case can say too much: at the
+  end of a run, such a request from before the wait is in the list's sums and
+  can be missing from the run's counts. The growth is then too small, and one
+  that holds two requests can pass for one.
+- The answer to the waiting request can end after the last reading before the
+  return, and the return's too before the next one. Then the growth holds both,
+  and what the waiting request read counts as if it had been read after the
+  return. If it had read only a part of its prompt, a kept cache can read as
+  `lost`. This needs an answer that takes longer than the wait for a ping, and
+  both ends within one tick. The same holds one request later: the return's own
+  answer takes that long, the pings keep only a part for the request after it,
+  and the plugin reads nothing between the two, as during a reload.
+- A request to another model between two readings, with the helper back on its
+  first model after it, is not seen.
+
+### The end of a helper
+
+A hook on `turn.complete` hears the end of each run of a helper. For the main
+loop it returns `next(e)` first. For a helper it reads `agentId` and `usage`,
+and nothing else of the event, passes it on unchanged and waits for nothing of
+the plugin's.
+
+`usage` is the counts of that run, its last request too, which the list never
+has. What they are set against:
+
+- **A wait whose request was the last one of the run before**: the helper ended
+  its turn and waits, for example for background work. This run is all that came
+  after the wait, so its counts are the growth.
+- **Else, in the helper's first run**: the list's sums are this run's, so the
+  run's counts less the sums before the return are the growth. When the list
+  names no newer request, and all three are 0 or the growth is the waiting
+  request itself (The sums), there was none: `none`.
+- **Else**, for a wait inside a later run of a woken helper, and for a helper
+  that the plugin did not see start: `unknown`.
+
+A run can also end while the list goes on naming the helper, for example when
+it waits for background work. Its last request then waits on, and the pings go
+on. When a ping ran before the run's end, that wait has two `return` lines, the
+first of them `none`. So has a wait whose helper left the list for two ticks
+and came back with the same last request. Each line has the pings that no
+earlier line had, so the wait costs what its lines say together.
+
+`nextAt` is the new `lastRequest.at` when a tick saw it, or when the list still
+names the helper at its end. Else it is the time of the last reading that had
+the old one, less 10 seconds: a request shows in the list only when the API
+begins to answer it, seen up to 9 seconds after it was sent. So such a
+`nextAt` is earlier than the true one, and a wait that passed the cache
+lifetime by a few seconds can count as one that did not. When a tick sees the
+second request after the wait and saw none before it, `nextAt` is the time of
+the second. So a wait that ended just within the lifetime can count as one that
+outlasted it, by at most the time between two ticks.
+
+A helper that leaves the list, or is listed as ended, and whose end was not
+heard by the next tick: `unknown`.
+
+### Which run a wait is of
+
+Two things decide what a run's counts are set against, and neither compares the
+time of an end.
+
+- **The last request of a run.** When a run ends, the list still names the
+  helper's last request. `CoreState.ended` keeps its time, as the name of that
+  request (when the list names none, the last one that a tick saw, and 0 when
+  there is none either). A wait is one after the run ended when its request is
+  that very one.
+- **The first run.** A helper is in its first run when it started after `since`
+  and has no entry in `ended`. `since` is one tick before the state's first tick,
+  which is when the plugin started: it hears of each run from there on.
+
+Both hold only while the plugin hears each end. A new copy of the plugin that
+takes over a state (a reload, or the plugin turned off and on again) can have
+missed one. So it forgets as it takes the state over (`forgetEnds`): each entry
+of `ended` becomes 0, and `since` is the time of the next tick, so no helper
+that started before it counts as in its first run. The sums before the return
+stay, for they come from the list: a return that a tick sees is measured all the
+same. A session start that comes again in the same copy forgets nothing. A state
+with no `since` yet, because it never ticked or is an older version's, gets it as
+a new one does: one tick before the next tick, which is when this copy started.
+
+The same is forgotten when a run ends and the core cannot be told of it: the
+clock does not answer, or the end names no helper (An unknown runtime).
+
+When the session id changes (`/clear`, a resume), the list's sums start over
+(`forgetSums`). The sums before the return are dropped, and read anew when the
+wait is still on: a return that was not measured yet is `unknown`. No helper
+that started before the next tick counts as in its first run, since the counts
+of its run and the list's sums have another start. `ended` stays.
+
+### The end of the session
+
+On a `session.end` that is neither a `/clear` nor a resume (Claude Code quits,
+restarts or logs out, or the plugin is turned off), what becomes of the waits
+that are still on will not be seen. Each one with a ping that ran gets its
+`return` line, `unknown`, with what its pings cost.
+
+All hooks on `session.end` share one short bound with the engine's own work, by
+default 1.5 seconds (`next.budget`). So the plugin begins at once, beside the
+rest of the chain, and waits only for the write of these lines, and of each
+other line that is not written yet: a ping's, say, or the `return` line of a
+wait that closed just before (the quit itself can end a helper's run). With no
+line to write it makes no call. It also saves its state, and does not wait for
+that: when the session goes on all the same, a later line has only the later
+pings.
+
+What stays without a cost:
+
+- A ping still in flight then: the line does not wait for it, and what it cost
+  is not known.
+- The waits of a session that crashed or was killed, or whose line did not get
+  written within the bound: no line.
+- The waits that go on over a `/clear` or a `/resume` inside the program, when
+  the plugin is reloaded before the next tick that reads the new session id,
+  about 5 seconds later: no line. The state still has the former id then, so
+  the new copy does not resume it.
+
+### The saving and the cost
+
+A wait that outlasted the cache lifetime (`nextAt >= gen + ttlMs`) and has a
+measured `kept` is a **long wait**. A long wait with `kept` `whole` or `part`
+was saved by the pings. Its saving is `(1.25 - p) * keptTokens` weighted tokens:
+the write that did not happen, less the read that did. `p` is the read price of
+the helper's model. A wait that ended within the lifetime saved nothing.
+
+The **cost** is the sum of `spent` over the `return` lines: those of short
+waits, lost ones, unknown ones and those of helpers that never came back. No
+number needs a `ping` line. A wait without its line has no saving, and its pings
+are not in the cost either. So the pings in the logs of an older version, which
+has no `return` lines, do not count.
+
+A wait with two lines counts once, by the line that has its return, and costs
+what both say (The end of a helper). One case counts some pings twice: a line
+was written, the save of the state before it failed, and the plugin was then
+reloaded. The new copy finds the wait still open, and its line has those pings
+again.
+
+One limit goes the other way. The saving takes it that without the pings all of
+`keptTokens` would have been written again. The tools and the system prompt,
+which other sessions keep warm, would have been read: a lost cache read 8,640
+and 9,570 of about 40,000 tokens. So the saving can be too high by that part of
+the prompt.
+
+### What the user sees
+
+Both names of the command work. The words are trimmed and cut at white space,
+and the first one must be exactly `saved`. The hook on `command.run` answers by
+itself, without `next`: `{ text, isTextDisplayOnly: true }`. A copy that does
+nothing passes the command on, and the skill says that the plugin is not at
+work. With no state the answer is the switch's `NOT_READY`. With any word after
+`saved` it is `SAVED_TEXTS.HELP`, with nothing read:
+
+    Nothing was changed. The form of this command:
+    /agent-keepalive saved: shows what the pings saved and what they cost
+
+The answer has two parts, this session and the last 30 days on this computer,
+for example:
+
+    This session:
+    The pings kept the cache for 8 of 9 waits longer than 5 minutes.
+    Saved: about 2.3 million tokens. The pings cost about 190,000.
+
+    Last 30 days on this computer:
+    The pings kept the cache for 212 of 230 waits longer than 5 minutes.
+    Saved: about 61 million tokens. The pings cost about 5.1 million.
+
+    Counted as input tokens at API prices.
+
+Each part is its heading and the lines under it. Numbers are rounded to two
+figures, and said in millions or billions from there on. A failed ping counts
+nowhere. The last line is there when a part names a number. In a part:
+
+| When | What it says |
+|---|---|
+| the pings cost more than they saved | after the cost: `, which is more than they saved` |
+| nothing was saved | `Saved: nothing.` |
+| no wait was long | `No wait longer than 5 minutes has been measured.` |
+| no wait with a line could be measured | how many could not, `Saved: not known.`, and the cost |
+| some could not | a line: how many, and that their pings count as cost only |
+| a ping ran on a day before the first measured wait's, and its wait has no line | a line: `The first measured wait is from <day> (UTC).` That ping can be from an older version, or of a wait that is still on |
+| pings that ran, and no wait with a line | no number: pings were sent, and no wait that had one is measured yet |
+| no log file | `There is no log, so there is nothing to count.` |
+| a log, and no ping in it that ran | `No ping has run yet.`, or when some of the log is missing `No ping that ran is in what could be read.` |
+| the part's files cannot be read | no number: the log could not be read |
+| some of it is missing | a line, `SAVED_TEXTS.GAP` |
+
+Something is missing when a file cannot be read (also one over the engine's
+4 MiB limit), when a file is at its 5,000 lines, and when a line does not parse,
+has a time that no `Date` can hold, or lacks what its event must hold. A `ping`
+line of 0.1.x without counts lacks nothing. With no data folder the whole answer
+is `SAVED_TEXTS.NO_LOG`, and when the folder or the clock cannot be read,
+`SAVED_TEXTS.NOT_READ`.
+
+### Which logs, and privacy
+
+The command reads the plugin's own logs, in the `logs` folder of its data
+folder, and nothing else: no session log of Claude Code, no file of the audit.
+It needs no OK, and sends nothing anywhere. It waits for the log lines that
+this copy has still to write, and for no ping.
+
+The first part reads the current session's file. The second takes the `return`
+lines of the last 30 days, from the files written in that time. A wait that goes
+on over a `/clear` counts in the session that has its `return` line, with all
+its pings.
+
+### The interface of `saved`
+
+`agent-keepalive/hooks/core/saved.ts`, pure, as the other cores. It imports
+`COMMANDS` from `optimize.ts`, and `readPrice` and `DEFAULT_CONFIG` from
+`index.ts`.
+
+- `LOG_LINES` (5000), `SAVED_WINDOW_MS` (30 days) and `SAVED_TEXTS`: `HELP`,
+  `NO_LOG`, `NOT_READ`, `GAP`, `PRICES`.
+- `savedFormOf(command: string, args: string) -> 'saved' | 'help' | null`: null
+  when it is not this command.
+- `Logs = { texts: string[]; unread: number }`: the text of each file of a part
+  that was read, and how many could not be.
+- `savedText({ session: Logs, month: Logs, now }) -> string`: the answer.
+
+`hooks/saved.ts` has `savedReport($, folder, path)`, which reads the files with
+`$.fs.exists`, `$.fs.list` and `$.fs.read`. `hooks/register.ts` has the hooks on
+`command.run`, `turn.complete` and `session.end`.
 
 ## The optimize command
 
@@ -1096,9 +1501,9 @@ reminder").
 `agent-keepalive/skills/agent-keepalive/SKILL.md`, with
 `disable-model-invocation: true` (only a person starts it, and no session
 carries its description) and
-`argument-hint: "optimize [days] | reminder [days|on|off] | off | on"`. It
-names no `allowed-tools`: the user's permission rules decide about the tool. It
-is short plain English for Claude to follow. It holds no price, no default of
+`argument-hint: "optimize [days] | reminder [days|on|off] | off | on | saved"`.
+It names no `allowed-tools`: the user's permission rules decide about the tool.
+It is short plain English for Claude to follow. It holds no price, no default of
 Claude Code and not the order in which settings decide, because they go stale.
 It must hold:
 
@@ -1107,13 +1512,14 @@ It must hold:
 - the words after the command (`$ARGUMENTS`), and what each first word does.
   With no word, or with another word, name the commands
   (`/agent-keepalive optimize [days]`, `/agent-keepalive reminder`,
-  `/agent-keepalive off` and `/agent-keepalive on`) and what they do, call no
-  tool, stop;
+  `/agent-keepalive off`, `/agent-keepalive on` and `/agent-keepalive saved`)
+  and what they do, call no tool, stop;
 - the first word `reminder`: the plugin answers it itself, so when the skill
   gets it, the plugin is not at work in this session. Say so, with the version
   that it needs, 2.1.339 or later, and `/reload-plugins`, and stop;
 - the first word `off` or `on`: the same, and say that the pings were not
   changed;
+- the first word `saved`: the same, and give no number of its own;
 - the number of days: the second word, passed to `look` as a number; none, no
   `days`. When it is not a whole number from 1 to 365, written in digits, say the
   range and stop. This is settled before any tool is looked for or called;
@@ -1157,7 +1563,7 @@ It must hold:
   headless and cloud runs;
 - that the pings have no setting of their own: they run for helpers on five minutes
   where the plugin is loaded, one hour for helpers ends them, and so does turning
-  the plugin off;
+  the plugin off. `/agent-keepalive off` ends them for one session;
 - the options: this plugin's pings, on or off, for helpers; five minutes or one
   hour, for everything, for one project or for one agent type; a variable where a
   run is started; no change;
@@ -2218,3 +2624,70 @@ rejects:
   null when it is not the reminder's command. The hook on `command.run` in
   `register.ts` calls it, in a copy that works, before `commandTyped`.
 - `auditDone($) -> Promise<void>`: `hooks/optimize.ts` calls it, and waits for it.
+
+## An unknown runtime
+
+A later Claude Code can lack a call that the plugin makes, let it fail, or
+answer it with something else. The rule: no error leaves a hook, and the
+session goes on. A ping needs the list of helpers, the clock, the session's
+state and the model call. It needs the version and the session id too: they say
+whether the plugin runs, and whose state it holds. When one of these cannot be
+had, no ping is sent that its limits and its give-up rule do not cover. For any
+other call, only what it serves is lost. A wait that cannot be measured is
+`unknown`, and never `whole`.
+
+The wiring holds this in three ways.
+
+- A call that is not there throws where it is made, before there is a promise,
+  so a `.catch` on the call would not see it. Such a call goes through
+  `attempt` or stands inside an async function or a `try`.
+- An answer is used only in a shape that the wiring can use. The time is a
+  finite number (`timeNow`). The session id is non-empty text, and the state
+  comes with a version that is a number. The project root and the data folder
+  are text. In a row of the list, an agent type or a model that is no text, a
+  cache lifetime other than `5m` or `1h`, a last request that is no object, and
+  a start time or a size that is no finite number count as absent. With some of
+  these in the state, a new start could not resume it.
+- What a call that nothing waits for answers goes through `notWaitedFor`. Such a
+  call answers nothing today. If it answers a promise one day, a rejection of it
+  is caught.
+
+The table has a row for each call that `claude plugin validate agent-keepalive`
+lists for the module. In it, `missing` and `answers` are the test files
+`tests/runtime-missing.test.ts` and `tests/runtime-answers.test.ts`. Other
+files are in `tests/` too, named without `.test.ts`.
+
+| Call | Missing | Throws | Another shape |
+|---|---|---|---|
+| `$.agent.list` | No ping. missing: `$.agent.list missing: no ping, and no hook fails`. A wait whose helper ends is measured without it. missing: `$.agent.list missing at the end of a helper: its wait is measured by the counts of its run` | The tick ends, the next one reads again. answers: `a list that cannot be read: no ping, and the next good one is read`. The end of a helper: as missing. answers: `a list that cannot be read at the end of a helper: its wait is measured by the counts of its run`, ``a list that cannot be read at the end of a first run that no tick saw: a wait of the next run is not `whole` when its cache was lost`` | Not a list, or with a row that is `null`: no ping while it is so. answers: `a list that is no list: no ping, and the next good one is read`, `a row that is no agent: no ping while the list holds it, and the hooks return`. The end of a helper: as missing. answers: `a list that is no list at the end of a helper: its wait is measured by the counts of its run`, `a list that has a row that is no agent at the end of a helper: its wait is measured by the counts of its run`, ``a list that is no list at the end of a first run that no tick saw: a wait of the next run is not `whole` when its cache was lost``, ``a list that has the helper no more at the end of a first run that no tick saw: a wait of the next run is not `whole` when its cache was lost``. A field of another kind counts as absent. answers: `a last request that is null counts as absent: the other helper is pinged`, `a last request that is a number counts as absent: the other helper is pinged`, `a last request that is text counts as absent: the other helper is pinged`, `a last request that is a list counts as absent: the other helper is pinged`, `a row with a cache lifetime of another kind costs no other helper its give-up mark at a new start`, `a row with an agent type that is no text costs no other helper its give-up mark at a new start`, `a row with a last request's model that is no text costs no other helper its give-up mark at a new start`. With no numbers that can be used, the wait is `unknown`. answers: ``a row with a start time that is text: its wait is `unknown`, and a new start resumes the state``, ``a row with a start time with no end: its wait is `unknown`, and a new start resumes the state``, ``a row with a size that is text: its wait is `unknown`, and a new start resumes the state``, ``a row with a size with no end: its wait is `unknown`, and a new start resumes the state``, ``a row with sums that are no list: its wait is `unknown`, and a new start resumes the state``, ``a row with sums with a row that is nothing: its wait is `unknown`, and a new start resumes the state``, ``a row with sums with a count that is text: its wait is `unknown`, and a new start resumes the state``, ``a row with a last request's model that is no text: its wait is `unknown`, and a new start resumes the state`` |
+| `$.clock.every` | No tick, so no ping. missing: `$.clock.every missing: no ping, and no hook fails` | The same as missing. A timer that the engine refuses never fires. answers: `a timer that the engine refuses: no ping, and the start and the status line return` | The ticks go on. A second start in the same copy cannot cancel the old timer, and no ping is doubled. missing: `$.clock.every answers an object with no cancel for its timer: a second session start fails no hook, and no ping is doubled`, `$.clock.every answers nothing for its timer: a second session start fails no hook, and no ping is doubled`. A promise that rejects, from it or from `cancel`, is caught. missing: `$.clock.every answers a promise that rejects for its timer: the helper is pinged, and nothing is left unhandled`, `$.clock.every answers a timer whose cancel rejects: a second session start goes on, and nothing is left unhandled`, `$.clock.every answers a timer whose cancel rejects: a copy that another one replaced stops, and nothing is left unhandled` |
+| `$.clock.now` | No ping, no mark in the status line, no pop-up, and old logs stay. The reminder's command says that nothing was read or saved, `saved` that it could not read, and a look of the audit that it failed. `off` and `on` work, and ask for no new drawing. missing: `$.clock.now missing: no ping, and no hook fails`, `$.clock missing: no ping, and no hook fails`, `$.clock.now missing: the reminder command and a look say that they could not`, ``$.clock.now missing: `saved` says that it could not read``, ``$.clock.now missing: `off` and `on` do what they say, and the mark waits for the next drawing``, ``$.clock.now missing, with stored observations: `off` and `on` do what they say``. The end of a helper is not taken in, and counts as one that the plugin did not hear (What the pings saved). At the session's end a wait that is still on gets no line. missing: ``$.clock.now missing at the end of a helper: the hook returns, and its wait is `unknown` once the clock answers``, `$.clock.now missing at the session's end: the hook returns, and only the line of a wait that is still on is lost` | As missing, for as long as it fails. After that the pings go on, also when it failed at the session's start: the observations are kept then, but for damaged ones, and the first tick takes out the old ones. answers: ``a clock that fails at the start alone, with stored observations: `off` and `on` work, and the helper is pinged``, `a clock that fails at a second start, with observations in the state alone: the pings go on`, `a clock that fails at the start: a damaged observation is left out at once, and an old one at the first tick`, `a clock that fails: the status line passes its text on, and the hook returns`, ``a clock that fails: `saved` says that it could not read, and the pings go on``, ``a clock that fails at the end of a helper: its wait is never `whole`, and no helper loses its give-up mark``, ``an end when the clock fails: a wait that goes on in the list is not `whole` when its cache was lost``, ``an end when the clock fails: a wait of the helper's next run is not `whole` when its cache was lost``, ``an end when the clock fails, before the first tick: a wait of the helper's next run is not `whole` when its cache was lost``, `a clock that fails at the session's end: the hook returns, and only the line of a wait that is still on is lost`. reminder-engine-command: `a clock that fails is said, and nothing is written`. A ping under way fails at its deadline. engine-review-6: `R6 tick clock failure is caught and the next tick runs (control)`, `a clock that fails just before the call: no call, and the ping fails at its deadline`, `R6 clock failure after the model answers ends quietly` | No finite number counts as a failed read. answers: `a clock that answers text for the time: no ping is sent, and the ticks go on`, `a clock that answers nothing for the time: no ping is sent, and the ticks go on`, `a clock that answers an object for the time: no ping is sent, and the ticks go on`, ``a clock that answers text at the start alone, with stored observations: `off` and `on` work, and the helper is pinged``, `a clock that answers no number: the reminder command says that nothing was saved, and writes nothing`, `a clock that answers no number: a look says that it failed, and writes no date of an audit`, ``a clock that answers text: `saved` says that it could not read, and the pings go on``, ``a clock that answers text at the end of a helper: its wait is never `whole`, and no helper loses its give-up mark``, `a clock that answers text at the session's end: the hook returns, and only the line of a wait that is still on is lost` |
+| `$.clock.sleep` | The settings answer comes without the wait. missing: `$.clock.sleep missing: the settings answer comes without the wait` | The same. optimize-engine-settings: `answers also when the wait fails, and an audit does not wait` | The answer is not read. answers: `any value in its place changes nothing: the helper is pinged and warm, and the command goes on` |
+| `$.env.get` | Each variable counts as not read. The settings answer names them; with no configuration folder the audit reads no log. missing: `$.env.get missing: the settings answer names what was not read, and the helper is pinged` | The same. optimize-engine-privacy: `each read of the environment` | A value that is no text: the audit answers that it failed. answers: `an environment variable that is no text: only the audit says that it failed` |
+| `$.fs.exists` | `saved` says that it could not read. missing: ``$.fs.exists missing: `saved` says that it could not read, and the helper is pinged`` | The same. answers: ``a look for the folder that fails: `saved` says that it could not read, and the pings go on`` | Neither `true` nor `false` counts as a failed read. answers: ``a look for the folder that answers a number: `saved` says that it could not read, and the pings go on``, ``a look for the folder that answers nothing: `saved` says that it could not read, and the pings go on`` |
+| `$.fs.list` | Old logs stay, the audit answers that it failed, and `saved` that it could not read. missing: `$.fs.list missing: the helper is pinged, and only the audit is lost`, ``$.fs.list missing: `saved` says that it could not read, and the helper is pinged`` | Old logs stay; the audit counts the folder as not listed. engine-review-6: `R6 detached old log cleanup failure is caught (control)`. optimize-engine-read: `a folder that cannot be listed`. `saved` says that it could not read. answers: ``a listing that fails: `saved` says that it could not read, and the pings go on`` | Old logs stay. answers: `a listing that is no list: no log is removed, and the helper is pinged`. `saved` says that it could not read. answers: ``a listing that is no list: `saved` says that it could not read, and the pings go on``, ``a listing with a row that is no file: `saved` says that it could not read, and the pings go on``. The audit: optimize-engine-privacy: `an answer that the plugin does not expect: what that throws is caught by the hook alone` |
+| `$.fs.read` | A log counts as empty, so it holds the last lines written only. The audit and `saved` count the file as not read. missing: `$.fs.read missing: the helper is pinged, and the log keeps the last lines written`, `$.fs.read missing: an audit counts the logs that it cannot read`, ``$.fs.read missing: `saved` says that the log could not be read`` | The same. engine-rulings: `counts as empty: the write holds the new lines alone, and no toast`. optimize-engine-read: `a file that is gone since the look`. answers: ``a log that cannot be read: `saved` says so of each part`` | The log's new lines are lost, the audit answers that it failed, and `saved` counts the file as not read. answers: `a log that is read as no text: its lines are lost, and the helper is pinged`, ``a log that is no text: `saved` says so of each part``. missing: `$.fs.read answers no bytes: the audit says that it failed, and the helper is pinged` |
+| `$.fs.remove` | Old logs stay. missing: `$.fs.remove missing: old logs stay, and the helper is pinged` | The same. answers: `a removal that fails: the old log stays, and the helper is pinged` | The answer is not read. answers: `any value in its place changes nothing: the helper is pinged and warm, and the command goes on` |
+| `$.fs.write` | No log and no file of numbers. missing: `$.fs.write missing: the helper is pinged, and only the log is lost`, `$.fs.write missing at the session's end: the hook returns, and only the lines are lost` | The same, with one toast a session. engine-log: `a failed write: one toast for the session, and later pings still launch`. optimize-engine-file: `a write that fails leaves the report, which says so, and is not tried again` | The answer is not read. answers: `any value in its place changes nothing: the helper is pinged and warm, and the command goes on` |
+| `$.model.complete` | Nothing is sent; the ping counts as refused. missing: `$.model.complete missing: nothing is sent, and the ping counts as refused` | A refused ping. engine-refused: `a helper that is refused each time: a call at each tick, one refused line, then cold` | A failed ping, with the back-off. engine-failed: `a call that is aborted early logs timeout, and one that resolves in an unknown way logs other: other` |
+| `$.model.fork` | Cannot matter: the module calls no `fork`. It is listed for the `from` of the ping's call, whose cases are in the row above. missing: `with every call there, the helper is pinged, warm and logged` has no `fork` | Cannot happen: never called | Cannot happen: never called |
+| `$.process.hookEnv` | No log and no file of numbers, and `saved` says that no log is kept. missing: `$.process.hookEnv missing: the helper is pinged, and only the log is lost`, `$.process.hookEnv missing: an audit gives its report, with no file of numbers`, ``$.process.hookEnv missing: `saved` says that no log is kept`` | The same. answers: `an environment that cannot be read at the start: the helper is pinged, and nothing is written to disk`. optimize-engine-file: `with the hooks' environment "throws"` | The same. answers: `an environment that is answered with nothing at the start: the helper is pinged, and nothing is written to disk`, `an environment that is no text at the start: the helper is pinged, and nothing is written to disk`, `the hooks' environment with a folder that is no text: the report comes, and no file is written`. saved-engine-command: `a plugin with no data folder keeps no log` |
+| `$.session.id` | The plugin sits the session out. missing: `$.session.id missing: no ping, and no hook fails`, `$.session missing: no ping, and no hook fails`. Later: the state keeps its id, and `saved` reads the log of that id. missing: ``$.session.id missing after the start: `saved` still answers`` | At the start: sits out. answers: `one that cannot be read at the start: no ping, and the hooks return`. Later: the state keeps its id. engine-review-1: `a session id that cannot be read at a tick does not stop the ticks` | No non-empty text. At the start: sits out. answers: `one that is a number at the start: no ping, since no state of it could be resumed`, `one that is an object at the start: no ping, since no state of it could be resumed`, `one that is empty text at the start: no ping, since no state of it could be resumed`. Later: not taken. answers: `one of another shape at a tick is not taken: the state keeps its id, and the pings go on` |
+| `$.session.root` | No project: pings go on, and no agent type is held as unshared. missing: `$.session.root missing: the helper is pinged, in no known project` | The core keeps the project that it has. engine-project: `B4 B5 wiring reads root every tick after list, before store, retaining it on failure` | No text counts as a failed read. answers: `one that is no text is a failed read: the core keeps no project from it, and a give-up mark is resumed` |
+| `$.session.version` | The plugin does nothing. missing: `$.session.version and $.ui.toast missing: the plugin does nothing, and every hook passes on` | The same, with one toast. engine-version: `on a read that fails the plugin does nothing, with one toast that names 2.1.339` | The same. engine-version: `on an answer without a version the plugin does nothing, with one toast that names 2.1.339`, `on a version that is no release the plugin does nothing, with one toast that names 2.1.339` |
+| `$.settings.read` | Each source counts as not read, and the answer names them. missing: `$.settings.read missing: the settings answer names the sources that were not read` | The same. optimize-engine-privacy: `each read of the settings` | The engine refuses an answer that is no object. One that gets through counts as not set or not read. missing: `$.settings.read answers nothing: the settings answer still comes`, `$.settings.read answers a number: the settings answer still comes` |
+| `$.state.get` | No ping. missing: `$.state.get missing: no ping, and no hook fails` | No ping. answers: `a state that cannot be read: no ping, and the hooks return` | With no version: no write, and no ping. answers: `a state that is answered with no version: no ping`, `a state that is answered with a number: no ping`, `no write without a condition, and no ping, until the state has a version again`. A value that is no core state: the session starts afresh. engine-resumed-state: `malformed resumed v 3 starts afresh and keeps pinging and drawing` |
+| `$.state.set` | No ping. missing: `$.state.set missing: no ping, and no hook fails` | A ping whose launch was not saved is not made. engine-call: `no call when the write of the state did not land: the ping fails at its deadline`. An `off` holds in this copy, an `on` is not taken, and both say so. switch-engine-command: ``of `off`: the pings are off at once, the answer says it is not saved, and a later save writes it``, ``of `on`: the pings stay off, and the next `on` that is saved turns them on`` | It counts as landed unless it says `isSet: false`; the limits are those of the state in memory. answers: `a write that is answered in another shape counts as landed: the pings keep their limits` |
+| `$.store.get` | Nothing is learned across sessions, and the reminder is not read. missing: `$.store missing: the helper is pinged, and the reminder command says that nothing was saved` | The same. answers: `a store that fails: the helper is pinged at the default time, and logged`. reminder-engine-command: `a read of the store that fails is said, and nothing is written` | A value of another shape is not used. answers: `a store that answers in another shape: the helper is pinged at the default time, and logged`. reminder-engine-start: `a read that the store answers without a version shows no pop-up, and a waiting helper is still pinged` |
+| `$.store.set` | Nothing is kept across sessions. missing: `$.store.set missing: the helper is pinged` | The same. answers: `a store that fails: the helper is pinged at the default time, and logged`. reminder-engine-command: `a write of the store that fails is said, and is not tried again` | For the calibration the answer is not read. answers: `a store that answers in another shape: the helper is pinged at the default time, and logged`. For the reminder, an answer without `isSet: true` counts as not saved. missing: `$.store.set answers in another shape: the reminder command says that nothing was saved`. The engine refuses a conditional write whose answer has no version, which is the case of a throw |
+| `$.tool.register` | The command goes on with no tool. missing: `$.tool.register missing: the command goes on, and the helper is pinged` | The same. optimize-engine-register: `a registration that fails does not hold up the command` | The answer is not read. answers: `any value in its place changes nothing: the helper is pinged and warm, and the command goes on` |
+| `$.ui.invalidate` | The mark waits for the next drawing. missing: `$.ui.invalidate missing: the helper is pinged, and the next drawing has the mark` | The same. engine-status-redraw: `that fails costs no ping and no log line` | The answer is not read. answers: `any value in its place changes nothing: the helper is pinged and warm, and the command goes on`. A promise that rejects is caught. missing: `$.ui.invalidate answers a promise that rejects: the helper is pinged, and nothing is left unhandled` |
+| `$.ui.toast` | No pop-up. missing: `$.ui.toast missing: no pop-up for the reminder or for a failed write, and the helper is pinged` | The engine drops a toast that fails. reminder-engine-start: `a pop-up that fails is no failure of the start, and a waiting helper is still pinged` | The answer is not read. answers: `any value in its place changes nothing: the helper is pinged and warm, and the command goes on`. A promise that rejects is caught. missing: `$.ui.toast answers a promise that rejects, at a failed write: the helper is pinged, and nothing is left unhandled`. answers: `one that rejects on a version that is too old: the start returns, and nothing is left unhandled` |
+
+One event brings values that the plugin keeps, and the same rule holds for it.
+A Claude Code that raises no `turn.complete` for a helper any more makes no lost
+cache `whole` either: the list alone is judged then (What the pings saved).
+
+| Event | Another shape |
+|---|---|
+| `turn.complete` | An agent id that is no text: the event passes on, and counts as an end that the plugin did not hear (What the pings saved). answers: `an agent id that is a number: the event passes on, as an end that the plugin did not hear`, `an agent id that is null: the event passes on, as an end that the plugin did not hear`, `an agent id that is an object: the event passes on, as an end that the plugin did not hear`, ``an end that names its helper by a number: a wait that goes on in the list is not `whole` when its cache was lost``, ``an end that names its helper by a number: a wait of the helper's next run is not `whole` when its cache was lost``, ``an end that names its helper by a number, before the first tick: a wait of the helper's next run is not `whole` when its cache was lost``. Counts that cannot be used: the wait is `unknown`, unless a tick saw its return. answers: `a run whose counts are nothing: its wait is not measured`, `a run whose counts are a number: its wait is not measured`, `a run whose counts are null: its wait is not measured`, `a run whose counts are text: its wait is not measured` |

@@ -197,3 +197,6 @@ Development is trunk-based.
 - Keep the branch up to date with `main`. Pull requests are squash-merged.
 - `stable` is protected. It only fast-forwards to a release tag, and installs
   follow it. Release notes go in each GitHub Release.
+
+To release, follow [the checklist](docs/release.md); `bin/test-install.sh`
+checks the installed release.
