@@ -269,16 +269,25 @@ def helper_numbers(run, folder, numbers):
     if grown < LINE_WORDS * run.lines:
         return 'the file is not in the context: that grew by %d tokens, and the file has %d words' % (
             grown, LINE_WORDS * run.lines)
-    logs = glob.glob(glob.escape(str(folder)) + '/plugins/data/*/logs/*.jsonl')
-    # in a long wait the plugin writes a line also when it sends no ping: it says why.
-    if run.plugin and not logs:
-        return "the plugin's log was not found: it is in another place, or the plugin had nothing to log"
-    pings = [ping_of(line) for log in logs for line in json_lines(log)
-             if line['event'] == 'ping' and line['helper'] == helper]
-    numbers.update(context=context, next_read=number(after['usage']['read']),
+    pings, no_log = pings_of(folder, helper) if run.plugin else ([], None)
+    numbers.update(context=context, next_read=number(after['usage']['read']), no_log=no_log,
                    pings=[p for p in pings if before['start'] < p['at'] < after['start']],
                    helper_requests=len(mine), main_requests=len(steps) - len(mine))
     return None
+
+
+def pings_of(folder, helper):
+    """the helper's pings, from the plugin's log, and why they are not known. that is no problem of the
+    run: whether the cache was kept shows in the helper's own request. a plugin that does not know
+    the new version sends no ping, and can log nothing."""
+    logs = glob.glob(glob.escape(str(folder)) + '/plugins/data/*/logs/*.jsonl')
+    if not logs:
+        return [], "the plugin's log was not found: it is in another place, or the plugin had nothing to log"
+    try:
+        return [ping_of(line) for log in logs for line in json_lines(log)
+                if line['event'] == 'ping' and line['helper'] == helper], None
+    except Exception as error:
+        return [], "the plugin's log has a form that this script does not know (%s: %s)" % (type(error).__name__, error)
 
 
 def ping_of(line):
@@ -300,12 +309,15 @@ def kept(run):
         return UNMEASURED, run['problem']
     context, pings = run['context'], run['pings']
     shown = ['nothing (%s)' % p['failed'] if 'failed' in p else '%d' % p['read'] for p in pings]
-    reads = [p.get('read', 0) for p in pings] + [run['next_read']]
-    good = len(pings) >= 2 and all(10 * r >= 9 * context for r in reads)
-    return PASSED if good else FAILED, (
-        'context %d tokens; %d ping(s) in the wait%s; the next request read %d (needed: two pings, '
-        'and at least 9/10 of the context read by each and by the next request)'
-        % (context, len(pings), ', which read ' + ', '.join(shown) if shown else '', run['next_read']))
+    text = ('context %d tokens; %s; the next request read %d (needed: two pings, and at least 9/10 of the '
+            'context read by each and by the next request)'
+            % (context, run['no_log'] or '%d ping(s) in the wait%s'
+               % (len(pings), ', which read ' + ', '.join(shown) if shown else ''), run['next_read']))
+    good = [10 * read >= 9 * context for read in [run['next_read']] + [p.get('read', 0) for p in pings]]
+    # the helper's own request first: when it lost the cache, the pings do not matter.
+    if good[0] and run['no_log']:
+        return UNMEASURED, text
+    return PASSED if len(pings) >= 2 and all(good) else FAILED, text
 
 
 def lost(run):
@@ -318,21 +330,25 @@ def lost(run):
 
 def small_and_apart(runs):
     """check 4: a ping writes at most one token, and comes no sooner than 4 min 20 s after the one before."""
-    outputs, gaps, short = [], [], []
+    outputs, gaps, short, unknown = [], [], [], []
     for run in runs:
         pings = run.get('pings', [])
         ran = [p['output'] for p in pings if 'output' in p]
         outputs += ran
         times = sorted(p['at'] for p in pings)
         gaps += [later - earlier for earlier, later in zip(times, times[1:])]
-        if len(ran) < 2:
+        if run.get('no_log'):
+            unknown.append('%s: %s' % (run['run'].name, run['no_log']))
+        elif len(ran) < 2:
             short.append(run['run'].name)
     text = 'output tokens %s; time between the pings of a wait: %s' % (
         ', '.join(map(str, outputs)) or 'none', ', '.join('%.1f s' % (g / 1000) for g in gaps) or 'none')
     if any(n > 1 for n in outputs) or any(g < MIN_PING_GAP_MS for g in gaps):
         return FAILED, text + ' (at most 1 token, at least 260 s)'
     if short:
-        return UNMEASURED, text + '; fewer than two pings ran in the wait of ' + ' and '.join(short)
+        unknown.append('fewer than two pings ran in the wait of ' + ' and '.join(short))
+    if unknown:
+        return UNMEASURED, '; '.join([text] + unknown)
     return PASSED, text + ' (at most 1 token, at least 260 s)'
 
 
@@ -341,6 +357,8 @@ def pair_problem(pair):
     for run in pair:
         if run['problem']:
             return '%s: %s' % (run['run'].name, run['problem'])
+    if with_plugin['no_log']:
+        return '%s: %s' % (with_plugin['run'].name, with_plugin['no_log'])
     if not any('read' in p for p in with_plugin['pings']):
         return 'no ping ran in the wait of the run with the plugin'
     return None

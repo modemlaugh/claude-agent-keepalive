@@ -372,8 +372,25 @@ class LiveCheck(unittest.TestCase):
         self.check({'every-tool': {'late': 29}})
         self.verdicts('passed', 'passed', 'passed', 'passed', 'passed')
 
+    def test_a_lost_cache_fails_whatever_the_log_says(self):
+        # a plugin that does not know the new version sends no ping, and can log nothing
+        for scenario, words in ({'no_log': True}, 'log was not found'), ({'log_file': '7\n'}, 'a form that this script does not know'):
+            self.assertEqual(self.check({'every-tool': dict(scenario, next_read=9000)}), 1)
+            self.verdicts('failed', 'passed', 'passed', 'not measured', 'passed')
+            self.assertIn('context 39802 tokens', self.line(1))
+            self.assertIn('the next request read 9000', self.line(1))
+            self.assertIn(words, self.line(1))
+            self.assertIn(words, self.line(4))
+
+    def test_a_pair_whose_log_cannot_be_read_is_not_measured(self):
+        for scenario, words in ({'no_log': True}, 'log was not found'), ({'log_file': '7\n'}, 'a form that this script does not know'):
+            self.assertEqual(self.check({'pair-with': scenario}), 1)
+            self.verdicts('passed', 'passed', 'passed', 'passed', 'not measured')
+            self.assertIn(words, self.line(5))
+
     def test_no_log_is_not_the_same_as_no_ping(self):
-        self.not_measured({'no_log': True, 'next_read': 9000}, 'log was not found')
+        self.not_measured({'no_log': True}, 'log was not found')
+        self.assertIn('the next request read 39800', self.line(1))
         self.check({'every-tool': {'log_file': '{"v": 1, "event": "stop", "helper": "h1", "reason": "cold"}\n',
                                    'next_read': 9000}})
         self.verdicts('failed', 'passed', 'passed', 'not measured', 'passed')
