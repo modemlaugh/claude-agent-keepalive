@@ -25,11 +25,12 @@ import {
 import { applyMutant, mutantsOf } from './mutants.mjs'
 
 const PLUGIN = 'agent-keepalive'
-// the mean time of one change on a standard runner: what sizes a run. a change
-// caught by the first stage takes seconds, one that needs all the tests 40 to 50
-const SECONDS_EACH = 18
-// a job takes about this long for its share when the run fits in 20 jobs
-const SECONDS_PER_JOB = 300
+// the mean time of one change on a standard runner, over a large run: 4 s in the
+// core, more in the wiring. it sizes the jobs and the parts
+const SECONDS_EACH = 12
+// small, so that a job whose changes all need all the tests (50 s each) still
+// ends inside its budget on a pull request
+const SECONDS_PER_JOB = 150
 // what one job of a run over the whole code is filled with, of its hour
 const SECONDS_PER_WHOLE_JOB = 2400
 
