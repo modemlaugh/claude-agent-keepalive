@@ -1,0 +1,334 @@
+// an engine call that fails, or that answers something of another shape
+// (docs/design.md, "An unknown runtime"): the cases of its table that no other
+// test holds. runtime-missing.test.ts has the calls that are not there.
+import { describe, expect, test } from 'claude-code/testing'
+import type { Engine, Plugin } from 'claude-code/testing'
+import type { AgentInfo, On } from 'claude-code'
+import type { CoreState } from '../types'
+import { TEXTS } from '../hooks/core/optimize'
+import { REMINDER_TEXTS } from '../hooks/core/reminder'
+import {
+  PLUGIN, SECOND, T0, ZERO_READ, answer, at, callsOf, coreState, emptyReply, endSession, logLines, row, session,
+  startAgain, statusLine,
+} from './engine-harness'
+import type { Options, World } from './engine-harness'
+import { look, optimize } from './optimize-harness'
+import { start, stored, type } from './reminder-harness'
+
+// what the engine answers to a call in place of the stand-in: a refusal, or a
+// value.
+type Instead = { deny: string } | { value: unknown }
+const DENY: Instead = { deny: 'refused in the test' }
+
+type Faulty = World & {
+  // by the call's name: what it answers from now on.
+  instead: Map<string, Instead>
+  // how each hook of the plugin ended, as the watcher saw it.
+  endings: string[]
+  // the calls that were answered from `instead`.
+  taken: string[]
+}
+
+async function faulty($: Engine, on: On, instead: Record<string, Instead> = {}, options: Options = {}): Promise<Faulty> {
+  const answers = new Map(Object.entries(instead))
+  const endings: string[] = []
+  const taken: string[] = []
+  on('*', (_$, e, next) => {
+    if (next.event === 'ui.log' && next.origin.plugin === 'watcher') {
+      endings.push((e as unknown as { text: string }).text)
+      return { value: undefined } as never
+    }
+    const given = answers.get(next.event)
+    if (given === undefined) return next(e)
+    taken.push(next.event)
+    return given as never
+  })
+  on('command.run', () => ({ text: 'beneath' }))
+  const w = await session($, on, { agents: [row('helper-a')], ...options })
+  return Object.assign(w, { instead: answers, endings, taken })
+}
+
+// an inline plugin above the tested one, that says how the plugin's hooks on a
+// session's start and end, the status line and a command ended. a hook that
+// throws is skipped by the engine, so its outcome is the only sign of it.
+const watcher: Plugin = {
+  name: 'watcher',
+  tier: 'prepend',
+  register(on) {
+    on('session.start', async ($, e, next) => {
+      const result = await next(e)
+      $.ui.log(next.trace.map(link => `${link.plugin}: ${link.outcome}`).join(', '))
+      return result
+    })
+    on('session.end', async ($, e, next) => {
+      const result = await next(e)
+      $.ui.log(next.trace.map(link => `${link.plugin}: ${link.outcome}`).join(', '))
+      return result
+    })
+    on('ui.render', { component: 'StatusLine' }, async ($, e, next) => {
+      const result = await next(e)
+      $.ui.log(next.trace.map(link => `${link.plugin}: ${link.outcome}`).join(', '))
+      return result
+    })
+    on('command.run', async ($, e, next) => {
+      const result = await next(e)
+      $.ui.log(next.trace.map(link => `${link.plugin}: ${link.outcome}`).join(', '))
+      return result
+    })
+  },
+}
+const WATCHED = { plugins: [watcher], timeoutMs: 20_000 }
+// the plugin's own link comes first in each outcome line.
+const failedHooks = (w: Faulty) => w.endings.filter(one => !one.startsWith(`${PLUGIN}: returned`))
+
+const outcomes = (w: World) => logLines(w).filter(one => one.event === 'ping').map(one => one.outcome)
+
+// helper-a's ping reads nothing, so the plugin gives it up until its next
+// request. then the session starts again in this copy, which resumes its state
+// from $.state, when it can read what stands there.
+async function givenUp($: Engine, w: World) {
+  answer(w, 'helper-a', emptyReply(ZERO_READ))
+  await at(w, 272 * SECOND)
+  await startAgain($)
+  await at(w, 285 * SECOND)
+  return callsOf(w, 'helper-a').map(one => one.at - T0)
+}
+
+describe('the clock', () => {
+  for (const [name, now] of [['text', 'soon'], ['nothing', undefined], ['an object', {}]] as const) {
+    test(`a clock that answers ${name} for the time: no ping is sent, and the ticks go on`, WATCHED, async ($, on) => {
+      const w = await faulty($, on)
+      w.instead.set('clock.now', { value: now })
+      await at(w, 100 * SECOND)
+      expect(await statusLine($, w, 'base')).toBe('base')
+      expect(w.calls).toEqual([])
+      w.instead.delete('clock.now')
+      await at(w, 275 * SECOND)
+      expect(callsOf(w, 'helper-a')).toHaveLength(1)
+      expect(failedHooks(w)).toEqual([])
+    })
+  }
+
+  test('a clock that fails: the status line passes its text on, and the hook returns', WATCHED, async ($, on) => {
+    const w = await faulty($, on)
+    w.instead.set('clock.now', DENY)
+    expect(await statusLine($, w, 'base')).toBe('base')
+    expect(w.endings.length).toBeGreaterThan(0)
+    expect(failedHooks(w)).toEqual([])
+  })
+
+  test('a clock that answers no number: the reminder command says that nothing was saved, and writes nothing', async ($, on) => {
+    const o = await start($, on, { isInteractive: false })
+    o.w.clockShift = 'soon' as unknown as number
+    expect((await type($, '7')).text).toBe(REMINDER_TEXTS.NOT_SAVED)
+    expect(stored(o.w)).toBeUndefined()
+  })
+
+  test('a clock that answers no number: a look says that it failed, and writes no date of an audit', async ($, on) => {
+    const o = await optimize($, on)
+    await $.command.run({ command: PLUGIN, args: 'optimize', origin: { kind: 'composer' }, presentation: { isFullscreen: false, columns: 80 } })
+    o.w.clockShift = 'soon' as unknown as number
+    expect(await look($)).toBe(TEXTS.FAILED)
+    expect(stored(o.w)).toBeUndefined()
+  })
+
+  test('a timer that the engine refuses: no ping, and the start and the status line return', WATCHED, async ($, on) => {
+    const w = await faulty($, on)
+    const before = w.timers.length
+    w.instead.set('clock.every', DENY)
+    await startAgain($)
+    await at(w, 400 * SECOND)
+    expect(w.timers).toHaveLength(before)
+    expect(w.calls).toEqual([])
+    expect(await statusLine($, w, 'base')).toBe('base')
+    expect(failedHooks(w)).toEqual([])
+  })
+})
+
+describe("the session's state", () => {
+  test('a state that cannot be read: no ping, and the hooks return', WATCHED, async ($, on) => {
+    const w = await faulty($, on, { 'state.get': DENY })
+    await at(w, 400 * SECOND)
+    expect(w.calls).toEqual([])
+    expect(await statusLine($, w, 'base')).toBe('base')
+    await endSession($, w, 'clear', 'session-2')
+    expect(failedHooks(w)).toEqual([])
+  })
+
+  for (const [name, value] of [['no version', { value: undefined }], ['a number', 7]] as const) {
+    test(`a state that is answered with ${name}: no ping`, async ($, on) => {
+      const w = await faulty($, on, { 'state.get': { value } })
+      await at(w, 400 * SECOND)
+      expect(w.calls).toEqual([])
+    })
+  }
+
+  test('a write that is answered in another shape counts as landed: the pings keep their limits', { timeoutMs: 20_000 }, async ($, on) => {
+    const w = await faulty($, on)
+    w.instead.set('state.set', { value: 7 })
+    answer(w, 'helper-a', emptyReply(ZERO_READ))
+    await at(w, 600 * SECOND)
+    expect(w.calls).toHaveLength(1)
+  })
+})
+
+describe('the session id', () => {
+  test('one that cannot be read at the start: no ping, and the hooks return', WATCHED, async ($, on) => {
+    const w = await faulty($, on, { 'session.id': DENY })
+    await at(w, 400 * SECOND)
+    await endSession($, w, 'clear', 'session-2')
+    expect(w.calls).toEqual([])
+    expect(failedHooks(w)).toEqual([])
+  })
+
+  for (const [name, id] of [['a number', 7], ['an object', { id: 'session-1' }], ['empty text', '']] as const) {
+    test(`one that is ${name} at the start: no ping, since no state of it could be resumed`, async ($, on) => {
+      const w = await faulty($, on, { 'session.id': { value: id } })
+      await at(w, 400 * SECOND)
+      expect(w.calls).toEqual([])
+      expect(w.state.size).toBe(0)
+    })
+  }
+
+  test('one of another shape at a tick is not taken: the state keeps its id, and the pings go on', async ($, on) => {
+    const w = await faulty($, on)
+    w.instead.set('session.id', { value: 7 })
+    await at(w, 275 * SECOND)
+    expect(callsOf(w, 'helper-a')).toHaveLength(1)
+    expect((coreState(w) as CoreState).session).toBe('session-1')
+  })
+})
+
+describe('the list of helpers', () => {
+  for (const [name, instead] of [['cannot be read', DENY], ['is no list', { value: { agents: [] } }]] as const) {
+    test(`a list that ${name}: no ping, and the next good one is read`, async ($, on) => {
+      const w = await faulty($, on)
+      w.instead.set('agent.list', instead)
+      await at(w, 280 * SECOND)
+      expect(w.calls).toEqual([])
+      w.instead.delete('agent.list')
+      await at(w, 285 * SECOND)
+      expect(callsOf(w, 'helper-a').map(one => one.at - T0)).toEqual([285 * SECOND])
+    })
+  }
+
+  test('a row that is no agent: no ping while the list holds it, and the hooks return', WATCHED, async ($, on) => {
+    const w = await faulty($, on)
+    w.instead.set('agent.list', { value: [row('helper-a'), null] })
+    await at(w, 400 * SECOND)
+    expect(w.calls).toEqual([])
+    expect(await statusLine($, w, 'base')).toBe('base')
+    expect(failedHooks(w)).toEqual([])
+  })
+
+  const odd = row('helper-b')
+  for (const [name, other] of [
+    ['a cache lifetime of another kind', { ...odd, lastRequest: { ...odd.lastRequest, cacheTtl: '10m' } }],
+    ['an agent type that is no text', { ...odd, type: { name: 'x' } }],
+    ["a last request's model that is no text", { ...odd, lastRequest: { ...odd.lastRequest, model: 7 } }],
+  ] as const) {
+    test(`a row with ${name} costs no other helper its give-up mark at a new start`, { timeoutMs: 20_000 }, async ($, on) => {
+      const w = await faulty($, on, {}, { agents: [row('helper-a'), other as unknown as AgentInfo] })
+      expect(await givenUp($, w)).toEqual([270 * SECOND])
+    })
+  }
+})
+
+describe('the project root', () => {
+  test('one that is no text is a failed read: the core keeps no project from it, and a give-up mark is resumed', { timeoutMs: 20_000 }, async ($, on) => {
+    const w = await faulty($, on, { 'session.root': { value: { path: '/projects/demo' } } })
+    expect(await givenUp($, w)).toEqual([270 * SECOND])
+    expect((coreState(w) as CoreState).project).toBeUndefined()
+  })
+})
+
+describe('the folder for the log', () => {
+  for (const [name, instead] of [
+    ['cannot be read', DENY],
+    ['is answered with nothing', { value: null }],
+    ['is no text', { value: { CLAUDE_PLUGIN_DATA: 7 } }],
+  ] as const) {
+    test(`an environment that ${name} at the start: the helper is pinged, and nothing is written to disk`, WATCHED, async ($, on) => {
+      const w = await faulty($, on, { 'process.hookEnv': instead })
+      await at(w, 275 * SECOND)
+      expect(callsOf(w, 'helper-a')).toHaveLength(1)
+      expect(await statusLine($, w, 'base')).toBe('base ♨️1')
+      expect(w.writes).toEqual([])
+      expect(failedHooks(w)).toEqual([])
+    })
+  }
+})
+
+describe("the plugin's store", () => {
+  for (const [name, instead] of [
+    ['a store that fails', { 'store.get': DENY, 'store.set': DENY }],
+    ['a store that answers in another shape', { 'store.get': { value: 7 }, 'store.set': { value: 7 } }],
+  ] as const) {
+    test(`${name}: the helper is pinged at the default time, and logged`, async ($, on) => {
+      const w = await faulty($, on, instead)
+      await at(w, 275 * SECOND)
+      expect(callsOf(w, 'helper-a').map(one => one.at - T0)).toEqual([270 * SECOND])
+      expect(outcomes(w)).toEqual(['reused'])
+    })
+  }
+})
+
+describe('the files', () => {
+  test('a removal that fails: the old log stays, and the helper is pinged', async ($, on) => {
+    const old = [{ name: 'old.jsonl', kind: 'file', size: 4, mtimeMs: -40 * 86_400_000, isLink: false }]
+    const w = await faulty($, on, { 'fs.list': { value: old }, 'fs.remove': DENY })
+    await at(w, 275 * SECOND)
+    expect(w.taken).toContain('fs.remove')
+    expect(callsOf(w, 'helper-a')).toHaveLength(1)
+  })
+
+  test('a listing that is no list: no log is removed, and the helper is pinged', async ($, on) => {
+    const w = await faulty($, on, { 'fs.list': { value: 7 } })
+    await at(w, 275 * SECOND)
+    expect(callsOf(w, 'helper-a')).toHaveLength(1)
+  })
+
+  test('a log that is read as no text: its lines are lost, and the helper is pinged', async ($, on) => {
+    const w = await faulty($, on, { 'fs.read': { value: { text: 'x' } } })
+    await at(w, 545 * SECOND)
+    expect(callsOf(w, 'helper-a')).toHaveLength(2)
+    expect(w.writes).toEqual([])
+    expect(w.toasts).toEqual([])
+  })
+})
+
+describe('a call whose answer the plugin does not read', () => {
+  const unread = ['fs.write', 'fs.remove', 'ui.toast', 'ui.invalidate', 'tool.register', 'clock.sleep']
+  test('any value in its place changes nothing: the helper is pinged and warm, and the command goes on', WATCHED, async ($, on) => {
+    const w = await faulty($, on, Object.fromEntries(unread.map(name => [name, { value: 7 }])))
+    const ran = await $.command.run({ command: PLUGIN, args: 'optimize', origin: { kind: 'composer' }, presentation: { isFullscreen: false, columns: 80 } })
+    expect((ran as { text: string }).text).toBe('beneath')
+    await at(w, 275 * SECOND)
+    expect(callsOf(w, 'helper-a')).toHaveLength(1)
+    expect(await statusLine($, w, 'base')).toBe('base ♨️1')
+    expect(w.toasts).toEqual([])
+    expect(failedHooks(w)).toEqual([])
+  })
+})
+
+describe('the audit', () => {
+  const run = async ($: Engine) =>
+    $.command.run({ command: PLUGIN, args: 'optimize', origin: { kind: 'composer' }, presentation: { isFullscreen: false, columns: 80 } })
+
+  test('an environment variable that is no text: only the audit says that it failed', async ($, on) => {
+    const o = await optimize($, on, { agents: [row('helper-a')] })
+    o.env = { HOME: 7 as unknown as string }
+    await run($)
+    expect(await look($)).toBe(TEXTS.FAILED)
+  })
+
+  test("the hooks' environment with a folder that is no text: the report comes, and no file is written", async ($, on) => {
+    const o = await optimize($, on, { hookEnv: { CLAUDE_PLUGIN_DATA: 7 } as never })
+    await run($)
+    await look($)
+    await $.prompt.submit({ text: 'yes', wait: false, origin: { kind: 'composer' } })
+    const report = (await $.tool.call({ tool: 'mcp__agent-keepalive__optimize', action: 'analyze' } as never)) as { result: string }
+    expect(report.result).toContain('It could not be written.')
+    expect(o.w.writes.map(one => one.path)).toEqual([])
+  })
+})

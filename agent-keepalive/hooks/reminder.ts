@@ -4,8 +4,8 @@
 // texts. docs/design.md, "The reminder", is the specification.
 //
 // the failure of an engine call is caught where the call is made, and its words
-// go nowhere. none of these functions throws or rejects. every function that
-// takes `$` is declared at the top of this module, as in ./register.
+// go nowhere. none of the reminder's functions throws or rejects. every function
+// that takes `$` is declared at the top of this module, as in ./register.
 import type { CommandRunInput, CommandRunResult, EngineInterface } from 'claude-code'
 import {
   POPUP,
@@ -19,6 +19,27 @@ import {
   reminderText,
 } from './core/reminder'
 import type { Reminder } from './core/reminder'
+
+// -- calls of an engine that the plugin does not know. all three parts use these --
+
+/** runs a call so that one that is not there rejects, as one that fails does: a `.catch` then sees both */
+export const attempt = async <T>(call: () => T | Promise<T>): Promise<T> => call()
+
+/** the time now. rejects when the clock is not there, fails or answers no number */
+export async function timeNow($: EngineInterface): Promise<number> {
+  const now: unknown = await $.clock.now()
+  if (typeof now !== 'number' || !Number.isFinite(now)) throw new Error('the clock answers no time')
+  return now
+}
+
+/** the plugin's data folder. undefined when the hooks' environment cannot be read or names none */
+export async function dataFolder($: EngineInterface): Promise<string | undefined> {
+  const read = async () => (await $.process.hookEnv()).CLAUDE_PLUGIN_DATA
+  const data: unknown = await read().catch(() => undefined)
+  return typeof data === 'string' && data !== '' ? data : undefined
+}
+
+// -- the reminder --
 
 /** how often a change is tried while other sessions write */
 const TRIES = 3
@@ -61,7 +82,7 @@ async function changed($: EngineInterface, now: number, change: (reminder: Remin
 /** the pop-up as a session starts. the date is written first and once: of several sessions that start together, the
  * one whose write lands shows it */
 export async function remind($: EngineInterface): Promise<void> {
-  const now = await $.clock.now().catch(() => null)
+  const now = await timeNow($).catch(() => null)
   const stored = now === null ? null : await held($)
   if (now === null || stored === null) return
   const { isShown, write } = atStart(stored.value, now)
@@ -79,7 +100,7 @@ export async function reminderAnswer($: EngineInterface, e: CommandRunInput): Pr
   if (form === null) return null
   const answer = (text: string): CommandRunResult => ({ text, isTextDisplayOnly: true })
   if (form.to === 'forms') return answer(REMINDER_TEXTS.FORMS)
-  const now = await $.clock.now().catch(() => null)
+  const now = await timeNow($).catch(() => null)
   if (form.to === 'say') {
     const stored = now === null ? null : await held($)
     if (now === null || stored === null) return answer(REMINDER_TEXTS.NOT_READ)
@@ -91,6 +112,6 @@ export async function reminderAnswer($: EngineInterface, e: CommandRunInput): Pr
 
 /** writes the date of an audit. a failure is silent: the reminder then comes again */
 export async function auditDone($: EngineInterface): Promise<void> {
-  const now = await $.clock.now().catch(() => null)
+  const now = await timeNow($).catch(() => null)
   if (now !== null) await changed($, now, (reminder) => auditedAt(reminder, now))
 }

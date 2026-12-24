@@ -116,10 +116,14 @@ and says so once when a session starts.
 ## Status
 
 Version 0.4.0. Each release is a `v<version>` tag, and the `stable` branch
-moves to it. Installs follow `stable`.
+moves to it. Installs follow `stable`. The oldest supported version of Claude
+Code is 2.1.339.
 
-The audit was last tested on Claude Code 2.1.357 with Sonnet 5.6, and the
-reminder on 2.1.357 and 2.1.339. The pings were last tested on 2.1.355 with
+For version 0.4.0, the automated tests ran on Claude Code 2.1.341, and the
+install and the update from 0.3.0 passed on 2.1.358. The audit was tested
+live on 2.1.357 with Sonnet 5.6, and the reminder on 2.1.357 and 2.1.339.
+
+The pings did not change in 0.4.0. They were last tested live on 2.1.355 with
 Sonnet 5.6, with a helper that waited ten minutes in the foreground after a
 large last message. Before that, on 2.1.354 with Opus 5.6 and Sonnet 5.6,
 helpers of an agent type with limited tools and a helper with every tool stayed
