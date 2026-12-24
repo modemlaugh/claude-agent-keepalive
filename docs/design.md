@@ -840,7 +840,9 @@ returns a new state and leaves its input unchanged.
 - `endWaits(state, at) -> { state, logs }`: the session ends for good (What the
   pings saved, "The end of the session").
 - `forgetSums(state) -> CoreState`: the session id changed, so the sums read
-  before say nothing.
+  before it say nothing. `forgetEnds(state) -> CoreState`: a new copy of the
+  plugin takes the state over, and can have missed the end of a run (What the
+  pings saved, "Which run a wait is of").
 - `sumsOf(entries, model) -> Sums | undefined`,
   `holdsReturn(prefix, tokenCount, growth) -> boolean`,
   `keptOf({ prefix, pingRead, isPart }, growth) -> { kept, keptTokens? }`, with
@@ -885,9 +887,9 @@ The types of a ping:
   pings; calibration; backoffUntil; backoffMs; lastTickAt?; pingsOff?; waits?;
   ended?; since? }`. `helpers` is keyed by helper id, `pings` by ping id,
   `waits` by `<helper id>@<gen>`. `pingsOff` is the session's switch: only
-  `true` means off. `ended` is when each helper's last run ended. `since` is the
-  time from which the plugin hears the end of each run (What the pings saved,
-  "Ends that the plugin did not hear"). A state without the last three gives
+  `true` means off. `ended` is the time of the last request of each helper's last
+  run that ended. `since` is the time from which the plugin hears of each run of a
+  helper (What the pings saved, "Which run a wait is of"). A state without the last three gives
   `unknown`, not an error, and `v` stays 2.
 - `WaitState`: a wait with a ping (What the pings saved).
 
@@ -1100,19 +1102,17 @@ the wait's last ping that ran. So:
   the helper's loop. The core waits for a later reading.
 - A growth of at least that, and no larger than the `tokenCount`, is the
   **waiting request itself**: the answer to it took so long that the sums before
-  the return lacked it. The core takes the new sums as those before the return,
-  and waits on.
+  the return lacked it. Or it is a return that is smaller. The sums cannot tell,
+  so the core marks the wait (`isUnsure`) and reads on. The sums before the
+  return stay as they were.
 - A larger growth **holds the return**, which repeats the waiting request and
   its answer and adds to them.
 - When a further request begins first, the reading at that tick is the last one
   taken.
 
-Once the run that made the waiting request has ended, its answer has ended too,
-so any growth of at least `0.9 * P` holds the return. (The next run can leave
-out what the former one thought, and then its prompt is smaller than the
-`tokenCount`.) When the plugin can have missed the end of that run, a growth no
-larger than the `tokenCount` can be either, and the wait is `unknown` (Ends that
-the plugin did not hear).
+When the waiting request was the last one of a run that ended, its answer ended
+too, and the sums before the return have it. Then any growth of at least
+`0.9 * P` holds the return.
 
 **Other models.** A web tool asks another model for its summary. The list counts
 that as an entry of its own, and the counts of the run do not have it. A helper
@@ -1153,6 +1153,10 @@ back of the prefix lies between `low` and `high`:
 | `lost` | else, `high < least`, and after such a ping also `high < 0.9 * its read` |
 | `none` | the helper's run ended with no further request |
 | `unknown` | else, or the growth could not be measured |
+
+A marked wait is never `lost`: it is `unknown` then. What was not read can be the
+waiting request's, and not the return's. `whole` and `part` stand, since `low`
+holds for each request of the growth, whichever it begins with.
 
 `keptTokens` is what was surely kept: `low` in whole tokens, and for `part` at
 most what the ping read. An `unknown` wait is never counted as saved.
@@ -1222,21 +1226,15 @@ the plugin's.
 `usage` is the counts of that run, its last request too, which the list never
 has. What they are set against:
 
-- **A wait whose request an earlier run made**: the helper ended its turn and
-  waits, for example for background work. This run is all that came after the
-  wait, so its counts are the growth.
+- **A wait whose request was the last one of the run before**: the helper ended
+  its turn and waits, for example for background work. This run is all that came
+  after the wait, so its counts are the growth.
 - **Else, in the helper's first run**: the list's sums are this run's, so the
   run's counts less the sums before the return are the growth. When the list
   names no newer request, and all three are 0 or the growth is the waiting
   request itself (The sums), there was none: `none`.
 - **Else**, for a wait inside a later run of a woken helper, and for a helper
   that the plugin did not see start: `unknown`.
-
-A helper is in its first run when it started after `since`, so the plugin saw
-all of its runs, and no run of it has ended (`CoreState.ended`). The returns
-that a tick sees are the difference of two readings of the list, and need
-neither, but for one that is no larger than the waiting request (Ends that the
-plugin did not hear).
 
 A run can also end while the list goes on naming the helper, for example when
 it waits for background work. Its last request then waits on, and the pings go
@@ -1258,34 +1256,35 @@ outlasted it, by at most the time between two ticks.
 A helper that leaves the list, or is listed as ended, and whose end was not
 heard by the next tick: `unknown`.
 
-### Ends that the plugin did not hear
+### Which run a wait is of
 
-`since` is the time from which the plugin hears the end of each run. In a new
-state it is one tick before the first tick, which is when the plugin started.
-What is older than `since` is judged with care, since a run can have ended
-unheard:
+Two things decide what a run's counts are set against, and neither compares the
+time of an end.
 
-- A helper that started before it is not taken to be in its first run.
-- A wait whose request was made before it, with no end of that run heard: a
-  growth no larger than the `tokenCount` is not taken for the waiting request.
-  It can be a return that is smaller. The wait is `unknown`.
+- **The last request of a run.** When a run ends, the list still names the
+  helper's last request. `CoreState.ended` keeps its time, as the name of that
+  request (when the list names none, the last one that a tick saw). A wait is one
+  after the run ended when its request is that very one.
+- **The first run.** A helper is in its first run when it started after `since`
+  and no run of it has ended. `since` is one tick before the state's first tick,
+  which is when the plugin started: it hears of each run from there on.
 
-`since` starts over, with the time of the next tick, when the plugin can have
-missed an end (`forgetEnds`). No helper known by then is taken to be in its first
-run any more. That is so:
+Both hold only while the plugin hears each end. A new copy of the plugin that
+takes over a state (a reload, or the plugin turned off and on again) can have
+missed one. So it forgets as it takes the state over (`forgetEnds`): `ended` is
+dropped, no helper known by then counts as in its first run, and `since` is the
+time of the next tick. The sums before the return stay, for they come from the
+list: a return that a tick sees is measured all the same. A session start that
+comes again in the same copy forgets nothing.
 
-- When a new copy of the plugin goes on with a state (a reload, or the plugin
-  turned off and on again): a run can have ended between the two copies.
-- When a run ends and the core cannot be told of it: the clock does not answer,
-  or the end names no helper (An unknown runtime).
-- When the session id changes (`/clear`, a resume). The list's sums start over
-  then too, so the plugin also drops those that it read before (`forgetSums`): a
-  return that it had not measured is `unknown`.
-- When a session ends for good with a pinged wait still on, in the same way, for
-  the case that it goes on all the same.
+The same is forgotten when a run ends and the core cannot be told of it: the
+clock does not answer, or the end names no helper (An unknown runtime).
 
-The end of a run is kept with the time at which it was heard, or that of the
-run's last request when that is later: the clock can go back in between.
+When the session id changes (`/clear`, a resume), the list's sums start over
+(`forgetSums`). The sums before the return are dropped, and read anew when the
+wait is still on: a return that was not measured yet is `unknown`. No helper
+known by then counts as in its first run, since the counts of its run and the
+list's sums have another start. `ended` stays.
 
 ### The end of the session
 
@@ -2628,7 +2627,7 @@ state and the model call. It needs the version and the session id too: they say
 whether the plugin runs, and whose state it holds. When one of these cannot be
 had, no ping is sent that its limits and its give-up rule do not cover. For any
 other call, only what it serves is lost. A wait that cannot be measured is
-`unknown`, and never `whole`, but for one case that the end of this part names.
+`unknown`, and never `whole`.
 
 The wiring holds this in three ways.
 
@@ -2679,11 +2678,8 @@ files are in `tests/` too, named without `.test.ts`.
 | `$.ui.toast` | No pop-up. missing: `$.ui.toast missing: no pop-up for the reminder or for a failed write, and the helper is pinged` | The engine drops a toast that fails. reminder-engine-start: `a pop-up that fails is no failure of the start, and a waiting helper is still pinged` | The answer is not read. answers: `any value in its place changes nothing: the helper is pinged and warm, and the command goes on`. A promise that rejects is caught. missing: `$.ui.toast answers a promise that rejects, at a failed write: the helper is pinged, and nothing is left unhandled`. answers: `one that rejects on a version that is too old: the start returns, and nothing is left unhandled` |
 
 One event brings values that the plugin keeps, and the same rule holds for it.
-One case it cannot cover: a Claude Code that raises no `turn.complete` for a
-helper any more, while the list goes on naming the helper. Nothing tells the
-plugin of that, and a lost cache can then count as kept, when the next request
-is no larger than the one before the wait with its answer (What the pings saved,
-"Ends that the plugin did not hear").
+A Claude Code that raises no `turn.complete` for a helper any more makes no wait
+`whole` either: the list alone is judged then (What the pings saved).
 
 | Event | Another shape |
 |---|---|

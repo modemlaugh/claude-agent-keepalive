@@ -425,11 +425,9 @@ const hasNothing = (w: WaitState): boolean => {
   return growth !== undefined && growth.read === 0 && growth.write === 0 && growth.input === 0
 }
 
-/** whether the run that made this request has ended: then its response has too, and the list's sums have it */
-const isRunOver = (state: CoreState, helperId: string, gen: number): boolean => {
-  const at = state.ended === undefined ? undefined : own(state.ended, helperId)
-  return at !== undefined && gen <= at
-}
+/** whether this request was the last one of a run that ended: then its response ended too, and the list's sums have it */
+const isRunOver = (state: CoreState, helperId: string, gen: number): boolean =>
+  state.ended !== undefined && own(state.ended, helperId) === gen
 
 /** the sums of a helper that waits, for the model whose cache the pings keep. without `tokenCount` its own request
  * could pass for its return */
@@ -446,9 +444,8 @@ function openWait(state: CoreState, h: HelperState, row: AgentView, now: number)
   waits[id] = strip<WaitState>({ id, helper: h.id, gen: h.gen, model: h.model, ttl: h.ttl, first: h.first, ran: 0, spent: 0, base: baselineOf(state, row, h.gen, h.model), seenAt: now })
 }
 
-/** what a tick's list says of each wait: its sums before the return and after it. `since`: from when the plugin hears
- * the end of each run */
-function readWaits(state: CoreState, now: number, since: number, rows: ReadonlyMap<string, AgentView>): void {
+/** what a tick's list says of each wait: its sums before the return and after it */
+function readWaits(state: CoreState, now: number, rows: ReadonlyMap<string, AgentView>): void {
   for (const w of waitsOf(state)) {
     const row = rows.get(w.helper)
     if (row === undefined || isEnded(row.status)) {
@@ -482,16 +479,8 @@ function readWaits(state: CoreState, now: number, since: number, rows: ReadonlyM
       continue
     }
     w.after = row.sums
-    if (hasItselfOnly(w)) {
-      if (w.gen < since) {
-        // the plugin can have missed the end of this request's run, and then this can be a small return
-        w.done = true
-      } else {
-        // the waiting request's response ended only now: what comes on top of it is the return
-        w.base = { ...w.after!, tokens: 0 }
-        delete w.after
-      }
-    }
+    // the waiting request's response ended only now, or this is a return that is smaller: the sums cannot tell
+    if (hasItselfOnly(w)) w.isUnsure = true
     strip(w)
   }
 }
@@ -508,10 +497,13 @@ function closeWaits(state: CoreState, at: number, logs: LogRecord[], held = wait
       if (!w.done && !hasReturn(w) && w.base !== undefined) continue
       const growth = hasReturn(w) ? growthIn(w) : undefined
       const isNone = w.isLast === true && (hasNothing(w) || hasItselfOnly(w))
-      const { kept, keptTokens }: { kept: Kept; keptTokens?: number } =
+      const judged: { kept: Kept; keptTokens?: number } =
         growth !== undefined
           ? keptOf({ prefix: w.prefix!, pingRead: w.pingRead!, isPart: w.isPart === true }, growth)
           : { kept: isNone ? 'none' : 'unknown' }
+      // what was kept holds for the waiting request and for the return, whichever the growth begins with. what was
+      // not read can be the waiting request's
+      const { kept, keptTokens } = judged.kept === 'lost' && w.isUnsure ? { kept: 'unknown' as const } : judged
       logs.push(
         strip<LogRecord>({
           v: 1,
@@ -579,9 +571,10 @@ export function helperEnded(
     delete w.first
     strip(w)
   }
-  const ended = (s.ended ??= Object.create(null) as Record<string, number>)
-  // no earlier than the run's last request: the clock can have gone back since
-  ended[helperId] = Math.max(at, helper?.gen ?? at, listAt ?? at)
+  // the run's last request, not the time: a later run's requests are other ones, whatever the clock does. a last
+  // request that neither the list nor a tick showed is not known, and no wait is taken for one after this run
+  const last = listAt ?? helper?.gen
+  if (last !== undefined) (s.ended ??= Object.create(null) as Record<string, number>)[helperId] = last
   const logs: LogRecord[] = []
   closeWaits(s, at, logs)
   return { state: s, logs }
@@ -597,19 +590,26 @@ export function endWaits(state: CoreState, at: number): Logged {
   return { state: s, logs }
 }
 
-/** the plugin can have missed the end of a run: from the next tick on it hears each end again, and till then no helper
- * is known to be in its first run */
-export function forgetEnds(state: CoreState): CoreState {
+/** no helper that started before the next tick is taken to be in its first run */
+function forgetFirst(state: CoreState): CoreState {
   const s = copyOf(state)
-  s.since = null
+  // a state that never ticked has no helper yet
+  if (s.since !== undefined) s.since = null
   for (const h of Object.values(s.helpers)) delete h.first
   for (const w of waitsOf(s)) delete w.first
   return s
 }
 
+/** the plugin can have missed the end of a run: a run that ends later need not be the next one after a wait */
+export function forgetEnds(state: CoreState): CoreState {
+  const s = forgetFirst(state)
+  delete s.ended
+  return s
+}
+
 /** the session changed within the process: the list's sums start over, so those read before say nothing */
 export function forgetSums(state: CoreState): CoreState {
-  const s = forgetEnds(state)
+  const s = forgetFirst(state)
   for (const w of waitsOf(s)) delete w.base
   return s
 }
@@ -701,10 +701,9 @@ function startGeneration(
 
 export function tick(state: CoreState, input: TickInput): TickOutput {
   const { now, agents, config } = input
-  // a run can have ended between the copy of the plugin that wrote this state and this one
-  const s = input.firstTick && state.since !== undefined ? forgetEnds(state) : copyOf(state)
+  const s = copyOf(state)
   if (input.project !== undefined) s.project = input.project
-  // the plugin hears the end of each run after this. so it saw each run of a helper that started later
+  // the plugin hears the end of each run after this, so it hears of each run of a helper that started later
   const since = s.since === undefined ? now - config.tickMs : s.since ?? now
   s.since = since
   const closedLogs: LogRecord[] = []
@@ -820,7 +819,7 @@ export function tick(state: CoreState, input: TickInput): TickOutput {
   }
 
   // the books of the waits: before the launches, which begin new ones from this reading
-  readWaits(s, now, since, rows)
+  readWaits(s, now, rows)
 
   // 4. the due pings launch: the back-off first, then a slot. the helpers refused in this generation
   // come last, so that they keep no slot from another one; then nearest latest first, then by id
