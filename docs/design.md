@@ -514,12 +514,12 @@ The core's whole state (`CoreState`, with `v` 2) is plain JSON. The wiring keeps
 it in `$.state` after each change, under the key `core`, so a reload of the
 plugin resumes the same generations, spend, back-off and switch (The switch for
 a session). It holds the waits that have no `return` line yet, so a reload
-loses none, but for one just after a `/clear` (What the pings saved, "The end of
-the session"). The calibration (`Calibration`) is also kept in `$.store`, across
-sessions. A state from another session id, or with another `v`, is not resumed.
-The plugin does not read or write the key `held` in `$.state`, which 0.1.x
-used. The reminder has its own value in `$.store` (The reminder). Nothing else
-survives a reload. At the first tick that a copy runs, resumed or fresh, the
+loses none, but for one just after a `/clear` or a resume (What the pings saved,
+"The end of the session"). The calibration (`Calibration`) is also kept in
+`$.store`, across sessions. A state from another session id, or with another
+`v`, is not resumed. The plugin does not read or write the key `held` in
+`$.state`, which 0.1.x used. The reminder has its own value in `$.store` (The
+reminder). Nothing else survives a reload. At the first tick that a copy runs, resumed or fresh, the
 wiring passes `firstTick` to the core's tick (Calibration, "Unshared agent
 types").
 
@@ -1267,8 +1267,9 @@ that are still on will not be seen. Each one with a ping that ran gets its
 
 All hooks on `session.end` share one short bound with the engine's own work, by
 default 1.5 seconds (`next.budget`). So the plugin begins at once, beside the
-rest of the chain, and waits only for the write of these lines, and of those
-whose wait closed just before (the quit itself can end a helper's run). With no
+rest of the chain, and waits only for the write of these lines, and of each
+other line that is not written yet: a ping's, say, or the `return` line of a
+wait that closed just before (the quit itself can end a helper's run). With no
 line to write it makes no call. It also saves its state, and does not wait for
 that: when the session goes on all the same, a later line has only the later
 pings.
@@ -1279,9 +1280,10 @@ What stays without a cost:
   is not known.
 - The waits of a session that crashed or was killed, or whose line did not get
   written within the bound: no line.
-- The waits that go on over a `/clear`, when the plugin is reloaded before its
-  next tick, at most 5 seconds later: no line. The state still has the former
-  session id then, so the new copy does not resume it.
+- The waits that go on over a `/clear` or a `/resume` inside the program, when
+  the plugin is reloaded before the next tick that reads the new session id,
+  about 5 seconds later: no line. The state still has the former id then, so
+  the new copy does not resume it.
 
 ### The saving and the cost
 
