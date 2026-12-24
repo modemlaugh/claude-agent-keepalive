@@ -1,0 +1,5 @@
+# draft figures; no maintainer acceptance is recorded
+threat-model-system-overview crossings 9 nearest-places 55.1 steepest-bend 3.40
+threat-model-zone-assistant crossings 0 nearest-places 54.5 steepest-bend 0.22
+threat-model-zone-delivery crossings 0 nearest-places 75.7 steepest-bend 0.22
+threat-model-zone-runtime crossings 6 nearest-places 28.9 steepest-bend 0.40

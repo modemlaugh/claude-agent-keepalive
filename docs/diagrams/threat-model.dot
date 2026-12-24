@@ -1,0 +1,74 @@
+// Data crossings; proposal with no sign-off.
+// threat-model: system=agent-keepalive
+// threat-model: wrap=62
+// threat-model: ranksep-zone=5.0
+digraph model {
+subgraph cluster_1 { label="Runtime";
+b0 [label="Engine API\l1 threat:\l  1 mitigated\lS: Version gate\lEntered by:\lHost\lRisks:\lnone\l", fillcolor="#d9efdb"];
+b1 [label="Helper list\l2 threats:\l  2 mitigated\lS: Helper selection\lS: Ping limits\lEntered by:\lHost\lContent\lRisks:\lnone\l", fillcolor="#d9efdb"];
+b2 [label="Ping model call\l2 threats:\l  2 mitigated\lS: Result projection\lS: Ping limits\lEntered by:\lHost\lContent\lRisks:\lnone\l", fillcolor="#d9efdb"];
+b3 [label="Plugin log\l2 threats:\l  2 mitigated\lS: Log projection\lS: Log serialization\lEntered by:\lDisk\lHost\lRisks:\lnone\l", fillcolor="#d9efdb"];
+b4 [label="Persistent state\l2 threats:\l  2 mitigated\lS: State ownership\lS: State checks\lEntered by:\lDisk\lHost\lRisks:\lnone\l", fillcolor="#d9efdb"];
+b5 [label="Session log audit\l3 threats:\l  1 not mitigated\l  2 mitigated\lS: Audit read gate\lS: Audit projection\lEntered by:\lDisk\lPerson\lAssistant\lRisks:\lnone\l", fillcolor="#f4b4aa"];
+b8 [label="Status line\l1 threat:\l  1 mitigated\lS: Numeric status\lEntered by:\lHost\lRisks:\lnone\l", fillcolor="#d9efdb"];
+b9 [label="Reminder\l2 threats:\l  2 mitigated\lS: Reminder ownership\lS: Reminder checks\lEntered by:\lPerson\lDisk\lHost\lRisks:\lnone\l", fillcolor="#d9efdb"];
+}
+subgraph cluster_2 { label="Assistant";
+b6 [label="Audit output\l3 threats:\l  3 mitigated\lS: Treat names as data\lS: Audit projection\lS: Audit identity instructions\lEntered by:\lRuntime\lContent\lDisk\lRisks:\lnone\l", fillcolor="#d9efdb"];
+b7 [label="Settings changes\l3 threats:\l  3 mitigated\lS: Edit instructions\lI: Anthropic's classifiers\lEntered by:\lPerson\lContent\lRuntime\lRisks:\lnone\l", fillcolor="#d9efdb"];
+}
+subgraph cluster_3 { label="Delivery";
+b10 [label="Release path\l3 threats:\l  1 partially mitigated\l  2 mitigated\lS: Protected refs\lEntered by:\lContributions\lPerson\lRisks:\lnone\l", fillcolor="#fff0b3"];
+b11 [label="CI\l3 threats:\l  3 mitigated\lS: CI token limits\lS: Secret checks\lS: Dependency pins\lEntered by:\lContributions\lRisks:\lnone\l", fillcolor="#d9efdb"];
+}
+subgraph cluster_4 { label="Content";
+content [shape=ellipse, label="Content author\l"];
+content_data [shape=note, label="Context and names\l"];
+}
+subgraph cluster_5 { label="Contributions";
+contributor [shape=ellipse, label="Contributor\l"];
+contributor_data [shape=note, label="Proposed code\l"];
+}
+subgraph cluster_6 { label="Host";
+host_data [shape=note, label="Engine and model service\l"];
+}
+subgraph cluster_7 { label="Person";
+person_data [shape=note, label="User commands and choices\l"];
+}
+subgraph cluster_8 { label="Disk";
+disk_data [shape=note, label="Files and persisted values\l"];
+}
+host_data -> b0 [label="Host version and hook events", color="#777777"];
+host_data -> b1 [label="Helper rows and tool metadata", color="#777777"];
+content -> b1 [label="Work that creates helper metadata", color="#b03030"];
+content -> b2 [label="Helper prefix containing content", color="#b03030"];
+b2 -> host_data [label="Prefix and fixed ping prompt", color="#777777"];
+host_data -> b2 [label="Completion usage and model", color="#777777"];
+b3 -> disk_data [label="Diagnostic JSONL", color="#777777"];
+disk_data -> b3 [label="Existing diagnostic lines", color="#777777"];
+disk_data -> b4 [label="Saved state and calibration", color="#777777"];
+b4 -> disk_data [label="Versions and observations", color="#777777"];
+person_data -> b5 [label="Command and later prompt", color="#777777"];
+disk_data -> b5 [label="Selected session log ranges", color="#777777"];
+b5 -> b6 [label="Projected report and numbers", color="#777777"];
+content -> b6 [label="Names originating in logs", color="#b03030"];
+disk_data -> b6 [label="Audit parts read by Claude", color="#777777"];
+person_data -> b7 [label="Yes for an exact settings change", color="#777777"];
+content -> b7 [label="Settings and documentation text", color="#b03030"];
+b7 -> disk_data [label="Approved single-key edit", color="#777777"];
+host_data -> b8 [label="Status render event", color="#777777"];
+b8 -> person_data [label="Warm helper mark and count", color="#777777"];
+person_data -> b9 [label="Reminder preferences", color="#777777"];
+disk_data -> b9 [label="Reminder dates and version", color="#777777"];
+b9 -> person_data [label="Fixed reminder text", color="#777777"];
+b9 -> disk_data [label="Claimed date and preferences", color="#777777"];
+contributor -> b10 [label="Proposed manifests and source", color="#b03030"];
+person_data -> b10 [label="Install and update choice", color="#777777"];
+b10 -> host_data [label="Plugin code from stable", color="#777777"];
+contributor -> b11 [label="Proposed source and dependencies", color="#b03030"];
+b11 -> disk_data [label="Check results", color="#777777"];
+b5 -> disk_data [label="Audit JSONL parts", color="#777777"];
+b6 -> b5 [label="Claude look and analyze tool actions", color="#777777"];
+legend [shape=note, label="Worst status, in order:\lred: not mitigated\lorange: accepted risk\lyellow: partially mitigated\lgreen: mitigated\lRed arrow: attacker input\lGrey arrow: other data\lS: system-specific control\lI: inherited control\l"];
+out [shape=note, label="Out of scope:\lEquivalent local authority; compromised host or provider\lDeliberately hostile authorized maintainer\l"];
+}
