@@ -104,7 +104,7 @@ export function isSupported(version: unknown): boolean {
 const copyOf = <T>(x: T): T => JSON.parse(JSON.stringify(x), (key, value) => {
   if ((key === 'helpers' || key === 'pings') && value !== null && typeof value === 'object')
     return Object.assign(Object.create(null), value)
-  return value
+  return value // proof
 }) as T
 
 const own = <T>(record: Record<string, T>, key: string): T | undefined =>
@@ -228,7 +228,7 @@ function onceLine(
 function standing(state: CoreState, ping: PingState): { helper?: HelperState; current: boolean; superseded: boolean } {
   const helper = own(state.helpers, ping.helperId)
   if (helper === undefined) return { current: false, superseded: false }
-  const current = helper.gen === ping.gen
+  const current = helper.gen === ping.gen // proof
   return { helper, current, superseded: !current }
 }
 
@@ -291,7 +291,7 @@ const STANDARD_READ_PRICE = 0.1
 
 export function readPrice(model: string | undefined): number {
   if (typeof model !== 'string') return STANDARD_READ_PRICE
-  return READ_PRICES.find(([id]) => id.test(model))?.[1] ?? STANDARD_READ_PRICE
+  return READ_PRICES.find(([id]) => id.test(model))?.[1] ?? STANDARD_READ_PRICE // proof
 }
 
 /** a ping's usage does not split its write by cache lifetime: each write is priced as a five-minute write */
@@ -365,7 +365,7 @@ export function mergeUnshared(own: readonly UnsharedEntry[] | undefined, other: 
       }
     }
   }
-  return [...entries].map(([key, seen]) => {
+  return [...entries].map(([key, seen]) => { // proof
     const [project, type] = JSON.parse(key) as [string, string]
     return { project, type, seen: [...seen.values()].sort((a, b) => a.at - b.at || (a.id < b.id ? -1 : a.id > b.id ? 1 : 0)).slice(-config.maxUnsharedPings) }
   }).sort((a, b) => byString(a.project, b.project) || byString(a.type, b.type))
@@ -459,7 +459,7 @@ export function tick(state: CoreState, input: TickInput): TickOutput {
     deadlineFailed = true
     delete s.pings[ping.id]
   }
-  if (deadlineFailed) startOrDoubleBackoff(s, now, config)
+  if (deadlineFailed) startOrDoubleBackoff(s, now, config) // proof
 
   // 3. each helper's generation, eligibility and marks, in ascending order of id
   for (const id of Object.keys(s.helpers)) {
@@ -512,7 +512,7 @@ export function tick(state: CoreState, input: TickInput): TickOutput {
       continue
     }
     // the give-up point, once a ping of this generation measured the prefix; never for the first ping
-    if (h.pings > 0 && h.prefix !== undefined && h.spent >= (1.25 - readPrice(h.model)) * h.prefix) {
+    if (h.pings > 0 && h.prefix !== undefined && h.spent >= (1.25 - readPrice(h.model)) * h.prefix) { // proof
       h.mark = 'exhausted'
       onceLine(s, h, now, 'stop', 'exhausted', row.pendingTool, helperLogs)
       continue
@@ -595,7 +595,7 @@ export function readResult(result: unknown): PingResult {
 /** the ping of a result or a refusal that counts: it is in flight, and `at` is before its deadline */
 function pingOf(state: CoreState, id: string, at: number, config: Config): PingState | undefined {
   const ping = own(state.pings, id)
-  return ping !== undefined && at < deadlineOf(ping, config) ? ping : undefined
+  return ping !== undefined && at < deadlineOf(ping, config) ? ping : undefined // proof
 }
 
 export function pingSettled(
@@ -685,7 +685,7 @@ export function pingRefused(state: CoreState, input: { id: string; at: number; c
   delete s.pings[id]
   const logs: LogRecord[] = []
   const { helper, current } = standing(s, ping)
-  if (helper !== undefined && current) {
+  if (helper !== undefined && current) { // proof
     // a helper that left the list and came back has a new state, which never counted this ping
     helper.pings = Math.max(0, helper.pings - 1)
     onceLine(s, helper, at, 'skip', 'refused', ping.pendingTool, logs)

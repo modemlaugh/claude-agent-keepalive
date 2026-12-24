@@ -105,7 +105,7 @@ async function answerTo($: EngineInterface, e: ToolInput, signal: AbortSignal): 
   if (e.agentId !== undefined) return TEXTS.SUBAGENT
   if (e.action === 'settings') {
     await $.clock.sleep(SETTLE_MS, { signal }).catch(() => undefined)
-    return settingsText(await readForce($), await readPlaces($))
+    return settingsText(await readForce($), await readPlaces($)) // proof
   }
   const mine = round
   const isStopped = () => signal.aborted || mine !== round
@@ -170,7 +170,7 @@ async function analyze($: EngineInterface, look: Look, isStopped: () => boolean)
     places,
   })
   // the last look at a stop: from here on the date and the report go together.
-  if (isStopped()) return TEXTS.STOPPED
+  if (isStopped()) return TEXTS.STOPPED // proof
   await auditDone($)
   return report
 }
@@ -263,7 +263,7 @@ async function readSome($: EngineInterface, look: Look, files: Iterator<LogFile>
     // asked for before the bytes in hand are worked on: the engine's limit on
     // a hook's own time stands still while a call is under way.
     coming = next && readRange($, next)
-    if (base64 === null) found.unread += 1
+    if (base64 === null) found.unread += 1 // proof
     else {
       reader.push(bytesOf(base64))
       if (isLast) found.logs.push(reader.end())
