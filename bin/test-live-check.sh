@@ -20,6 +20,7 @@ import sys
 import tempfile
 import time
 import unittest
+from unittest import mock
 
 BIN = pathlib.Path(sys.argv[1])
 SCRIPT = BIN / 'live-check.sh'
@@ -43,32 +44,46 @@ if scenario.get('sleep'):
 dirs = [args[i + 1] for i, a in enumerate(args) if a == '--plugin-dir']
 plugins = [{'name': 'live-check-probe' if d.endswith('probe') else 'agent-keepalive', 'path': d} for d in dirs]
 plugins += scenario.get('more_plugins', [])
-print(json.dumps({'type': 'system', 'subtype': 'init', 'session_id': 's', 'claude_code_version': '9.9.9',
-                  'model': 'claude-sonnet-9', 'plugins': plugins}), flush=True)
+
+def change(record, name):
+    # the scenario's other values for a record: "gone" takes the field away.
+    for key, value in scenario.get(name, {}).items():
+        record[key] = value
+        if value == 'gone':
+            del record[key]
+    return record
+
+print(json.dumps(change({'type': 'system', 'subtype': 'init', 'session_id': 's', 'claude_code_version': '9.9.9',
+                         'model': 'claude-sonnet-9', 'plugins': plugins}, 'start')), flush=True)
 wait = int((run / 'job.sh').read_text().split()[1]) * 1000
 steps, now = [], 1000000
 
 def step(helper, read, write, gap=1000):
     global now
     now += gap
-    steps.append({'helper': helper, 'start': now, 'end': now + 2000,
-                  'usage': {'read': read, 'write': write, 'input': 2, 'output': 50,
-                            'write1h': scenario.get('write1h', 0)}})
+    usage = {'read': read, 'write': write, 'input': 2, 'output': 50, 'write1h': scenario.get('write1h', 0)}
+    line = {'helper': helper, 'start': now, 'end': now + 2000, 'usage': usage}
+    if helper:
+        change(usage, 'usage')
+        change(line, 'request')
+    steps.append(line)
     now += 2000
 
 step(None, 0, 20000)
-step('h1', 9000, 100)
-step('h1', 9100, 29000)
-step('h1', 39000, 800)
-before = steps[-1]['start']
+for read, write in scenario.get('before', [[9000, 100], [9100, 29000], [39000, 800]]):
+    step('h1', read, write)
+before = now - 2000
+if scenario.get('second_helper'):
+    steps.append(dict(steps[-1], helper='h2'))
 step('h1', scenario.get('next_read', 39800 if len(dirs) == 2 else 9000), 200,
-     gap=1000 if scenario.get('no_wait') else wait)
+     gap=1000 if scenario.get('no_wait') else wait + 1000 * scenario.get('late', 0))
 for _ in range(scenario.get('more_steps', 0)):
     step('h1', 39900, 50)
 step('h1', 40000, 50)
 step(None, 20000, 100)
-pathlib.Path(os.environ['LIVE_CHECK_OUT']).write_text(''.join(json.dumps(s) + '\n' for s in steps))
-if len(dirs) == 2:
+pathlib.Path(os.environ['LIVE_CHECK_OUT']).write_text(
+    scenario.get('steps_file', ''.join(json.dumps(s) + '\n' for s in steps)))
+if len(dirs) == 2 and not scenario.get('no_log'):
     default = [{'after': 270, 'read': 39800}, {'after': 540, 'read': 39810}]
     logs = pathlib.Path(os.environ['CLAUDE_CODE_PLUGIN_CACHE_DIR']) / 'data/agent-keepalive-inline/logs'
     logs.mkdir(parents=True)
@@ -80,11 +95,11 @@ if len(dirs) == 2:
             line.update(outcome='failed', reason=ping['failed'])
         else:
             line.update(read=ping['read'], write=0, input=80, output=ping.get('output', 1))
-        lines.append(line)
-    (logs / 's.jsonl').write_text(''.join(json.dumps(x) + '\n' for x in lines))
+        lines.append(change(line, 'ping'))
+    (logs / 's.jsonl').write_text(scenario.get('log_file', ''.join(json.dumps(x) + '\n' for x in lines)))
 subtype = scenario.get('subtype', 'success')
-print(json.dumps({'type': 'result', 'subtype': subtype, 'is_error': subtype != 'success',
-                  'total_cost_usd': 0.25}))
+print(json.dumps(change({'type': 'result', 'subtype': subtype, 'is_error': subtype != 'success',
+                         'total_cost_usd': 0.25}, 'result')))
 '''
 
 
@@ -137,6 +152,25 @@ class LiveCheck(unittest.TestCase):
         self.assertIn('no login', self.out)
         self.assertEqual(self.calls(), [])
 
+    def test_refuses_when_the_login_check_takes_too_long(self):
+        live = self.module()
+        slow = subprocess.TimeoutExpired(['claude'], 60)
+        folder = self.tmp / 'runs'
+        folder.mkdir()
+        with mock.patch.object(live.subprocess, 'run', side_effect=slow), \
+                mock.patch.dict(os.environ, self.env), mock.patch.object(tempfile, 'tempdir', str(folder)), \
+                mock.patch('sys.stderr') as said, self.assertRaises(SystemExit) as end:
+            live.main([str(self.fake)])
+        self.assertEqual(end.exception.code, 2)
+        self.assertIn('login', ''.join(call.args[0] for call in said.write.call_args_list))
+        self.assertEqual(list(folder.iterdir()), [])
+
+    def test_refuses_a_binary_that_does_not_run(self):
+        self.fake.write_bytes(b'\x00\x01 no program')
+        self.assertEqual(self.check(), 2, self.out)
+        self.assertNotIn('Traceback', self.out)
+        self.assertEqual(list(self.tmp.glob('agent-keepalive-live-check-*')), [])
+
     # -- the sessions --
 
     def test_all_pass(self):
@@ -181,6 +215,13 @@ class LiveCheck(unittest.TestCase):
         limits = [float(c['args'][c['args'].index('--max-budget-usd') + 1]) for c in self.calls()]
         self.assertEqual(len(limits), 7)
         self.assertLess(sum(limits), 4.5)
+
+    def test_the_longest_path_is_under_fifteen_minutes(self):
+        live = self.module()
+        login, stopping = 60, 10   # the time limits of the login check and of stop()
+        longest = max([run.timeout + stopping for run in (live.EVERY, live.LIMITED_RUN, live.WITHOUT)]
+                      + [2 * (max(run.timeout for run in live.PAIR) + stopping)])
+        self.assertLess(login + longest, 900)
 
     # -- checks 1 and 2 --
 
@@ -237,6 +278,13 @@ class LiveCheck(unittest.TestCase):
             self.check({'every-tool': {'pings': pings}})
             self.assertIn(': ' + verdict, self.line(4))
 
+    def test_pings_that_did_not_run_have_no_numbers_to_pass_with(self):
+        failed = {'pings': [{'after': 270, 'failed': 'api-error'}, {'after': 540, 'failed': 'api-error'}]}
+        self.check({'every-tool': failed, 'limited-tools': failed})
+        self.verdicts('failed', 'failed', 'passed', 'not measured', 'passed')
+        self.check({'every-tool': failed})
+        self.verdicts('failed', 'passed', 'passed', 'not measured', 'passed')
+
     # -- check 5 --
 
     def test_the_pair_runs_once_more_when_the_model_took_another_number_of_steps(self):
@@ -279,6 +327,94 @@ class LiveCheck(unittest.TestCase):
     def test_the_one_hour_cache(self):
         self.not_measured({'write1h': 100}, 'one-hour')
 
+    def test_an_error_that_is_called_success(self):
+        self.not_measured({'result': {'is_error': True}}, 'ended with an error')
+        self.assertNotIn('success', self.line(1))
+
+    def test_the_file_is_in_the_last_message_before_the_wait(self):
+        # a ping does not read that message, so its numbers would look like a lost cache
+        for before in ([9000, 5000], [14000, 60], [14060, 20000]), ([9000, 5000], [14000, 10000], [24000, 10000]):
+            self.not_measured({'before': before, 'next_read': 14060}, 'no short command')
+
+    def test_the_helper_ran_nothing_before_the_wait(self):
+        self.not_measured({'before': [[9000, 5000], [14000, 20000]]}, 'no short command')
+        self.not_measured({'before': [[9000, 25000]]}, 'no short command')
+
+    def test_the_file_was_not_read(self):
+        self.assertEqual(self.check({'without-plugin': {
+            'before': [[9000, 5000], [14000, 60], [14060, 60]], 'next_read': 9000}}), 1)
+        self.verdicts('passed', 'passed', 'not measured', 'passed', 'passed')
+        self.assertIn('file is not in the context', self.line(3))
+
+    def test_a_file_in_fewer_tokens_and_another_head_still_count(self):
+        # one token for each word and line number, with a small head and with a large one
+        for head in 2000, 30000:
+            self.check({'every-tool': {'before': [[0, head], [head, 7020], [head + 7020, 90]],
+                                       'pings': [{'after': 270, 'read': head + 7060}, {'after': 540, 'read': head + 7060}],
+                                       'next_read': head + 7060}})
+            self.verdicts('passed', 'passed', 'passed', 'passed', 'passed')
+
+    def test_counts_of_zero_never_pass(self):
+        zero = {'usage': {'read': 0, 'write': 0, 'input': 0}, 'pings': [{'after': 270, 'read': 0}, {'after': 540, 'read': 0}]}
+        self.not_measured(zero, 'no token counts')
+
+    def test_a_request_without_token_counts(self):
+        self.not_measured({'request': {'usage': None}}, 'no token counts')
+        self.not_measured({'request': {'usage': 'gone'}}, 'no token counts')
+
+    def test_not_one_helper(self):
+        self.not_measured({'second_helper': True}, '2 helpers')
+        self.not_measured({'request': {'helper': None}}, '0 helpers')
+
+    def test_a_wait_that_took_much_longer(self):
+        self.not_measured({'late': 900, 'next_read': 0}, 'took 1475 s')
+        self.not_measured({'late': 31}, 'took 606 s')
+        self.check({'every-tool': {'late': 29}})
+        self.verdicts('passed', 'passed', 'passed', 'passed', 'passed')
+
+    def test_no_log_is_not_the_same_as_no_ping(self):
+        self.not_measured({'no_log': True, 'next_read': 9000}, 'log was not found')
+        self.check({'every-tool': {'log_file': '{"v": 1, "event": "stop", "helper": "h1", "reason": "cold"}\n',
+                                   'next_read': 9000}})
+        self.verdicts('failed', 'passed', 'passed', 'not measured', 'passed')
+
+    def test_a_form_that_the_script_does_not_know(self):
+        for scenario in (
+                {'start': {'plugins': ['agent-keepalive', 'live-check-probe']}},
+                {'start': {'plugins': None}}, {'start': {'plugins': 'gone'}},
+                {'more_plugins': [{'name': 'agent-keepalive', 'path': None}]},
+                {'usage': {'read': 'gone'}}, {'usage': {'read': None}}, {'usage': {'write': '800'}},
+                {'usage': {'read': float('nan')}}, {'ping': {'read': float('inf')}},
+                {'request': {'start': None}}, {'request': {'end': 'gone'}}, {'request': {'helper': 'gone'}},
+                {'request': {'helper': ['h1']}}, {'request': {'usage': [1, 2]}},
+                {'steps_file': 'no json\n'}, {'steps_file': '[1, 2]\n'},
+                {'ping': {'read': None}}, {'ping': {'read': 'gone'}}, {'ping': {'output': 'one'}},
+                {'ping': {'output': 'gone'}}, {'ping': {'requestAt': None}}, {'ping': {'event': 'gone'}},
+                {'log_file': 'no json\n'}, {'log_file': '[1, 2]\n'}):
+            with self.subTest(scenario=scenario):
+                self.not_measured(scenario, 'form that this script does not know')
+                self.assertNotIn('Traceback', self.out)
+
+    def test_a_start_event_without_plugins_does_not_show_that_none_was_loaded(self):
+        self.assertEqual(self.check({'without-plugin': {'start': {'plugins': 'gone'}}}), 1, self.out)
+        self.verdicts('passed', 'passed', 'not measured', 'passed', 'passed')
+
+    def test_every_session_in_a_form_that_the_script_does_not_know(self):
+        names = {'start': {'plugins': ['agent-keepalive']}}
+        self.assertEqual(self.check({name: names for name in (
+            'every-tool', 'limited-tools', 'without-plugin', 'pair-with', 'pair-without')}), 1, self.out)
+        self.verdicts(*['not measured'] * 5)
+
+    def test_a_cost_that_is_no_number(self):
+        self.assertEqual(self.check({'every-tool': {'result': {'total_cost_usd': 'a lot'}}}), 0, self.out)
+        self.assertIn('at least 1.00 dollars', self.out)
+
+    def test_a_check_prints_one_line(self):
+        self.not_measured({'result': {'is_error': True, 'subtype': 'error\nof two lines'}}, 'error of two lines')
+
+    def test_a_character_that_cannot_be_printed(self):
+        self.not_measured({'result': {'is_error': True, 'subtype': 'odd \ud800 name'}}, 'odd ')
+
     def module(self):
         spec = importlib.util.spec_from_file_location('live_check', BIN / 'live-check.py')
         live = importlib.util.module_from_spec(spec)
@@ -300,6 +436,53 @@ class LiveCheck(unittest.TestCase):
                            {'CLAUDE_CONFIG_DIR': str(self.config), 'PATH': os.environ['PATH']})
         self.assertLess(time.monotonic() - before, 20)
         self.assertIn('did not end', run['problem'])
+
+    def test_a_session_that_cannot_be_started(self):
+        run = self.module().session(str(self.tmp / 'none'), self.module().EVERY, self.tmp, {})
+        self.assertIn('could not be run', run['problem'])
+
+    def test_a_check_stopped_while_its_sessions_start_leaves_none_running(self):
+        (self.config / 'scenario.json').write_text(json.dumps(
+            {name: {'sleep': 40} for name in
+             ('every-tool', 'limited-tools', 'without-plugin', 'pair-with', 'pair-without')}))
+        # each start takes half a second longer to come back, and notes the session's id first
+        slow = '''
+import importlib.util, subprocess, sys, time
+spec = importlib.util.spec_from_file_location('live_check', sys.argv[1])
+live = importlib.util.module_from_spec(spec)
+spec.loader.exec_module(live)
+class Popen(subprocess.Popen):
+    def __init__(self, command, **more):
+        super().__init__(command, **more)
+        if '-p' in command:
+            with open(sys.argv[2], 'a') as pids:
+                pids.write('%d\\n' % self.pid)
+            time.sleep(0.5)
+live.subprocess.Popen = Popen
+live.main(sys.argv[3:])
+'''
+        for number in signal.SIGINT, signal.SIGTERM, signal.SIGHUP:
+            with self.subTest(number=number):
+                noted = self.tmp / ('pids-%d' % number)
+                check = subprocess.Popen(
+                    [sys.executable, '-I', '-B', '-c', slow, str(BIN / 'live-check.py'), str(noted), str(self.fake)],
+                    env=self.env, stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL)
+                deadline = time.monotonic() + 20
+                while not (noted.exists() and noted.read_text()) and time.monotonic() < deadline:
+                    time.sleep(0.02)
+                check.send_signal(number)
+                self.assertEqual(check.wait(timeout=30), 128 + number)
+                pids = [int(line) for line in noted.read_text().split()]
+                self.assertTrue(pids)
+                time.sleep(1)
+                left = []
+                for pid in pids:
+                    try:
+                        os.killpg(pid, signal.SIGKILL)
+                        left.append(pid)
+                    except OSError:
+                        pass
+                self.assertEqual(left, [])
 
     def test_a_stopped_check_leaves_no_session_running(self):
         (self.config / 'scenario.json').write_text(json.dumps(

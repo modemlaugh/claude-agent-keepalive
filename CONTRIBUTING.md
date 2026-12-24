@@ -75,8 +75,10 @@ trace in the conversations.
 
 Each check prints `passed`, `failed` or `not measured`, with its numbers. The
 script exits 0 only when every check passed. `not measured` means that the runs
-gave no answer, for example because a helper did not do its steps. The line
-says why, and the files of the runs are in the folder that the script names.
+gave no answer. For example, a helper did not do its steps, the computer slept,
+or a new version gives its numbers in a form that the script does not know. The
+line says why, and the files of the runs are in the folder that the script
+names.
 
 ## Branches
 

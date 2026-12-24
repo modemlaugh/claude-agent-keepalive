@@ -16,6 +16,7 @@ message is judged.
 import concurrent.futures
 import glob
 import json
+import math
 import os
 import pathlib
 import random
@@ -24,6 +25,7 @@ import signal
 import subprocess
 import sys
 import tempfile
+import threading
 import time
 from typing import NamedTuple
 
@@ -41,8 +43,19 @@ AGENTS = {LIMITED: {'description': 'Reads a file and runs commands, for the live
 # trace, so the pair of check 5 waits for one, and can run twice in the time of
 # the long runs.
 LONG_WAIT, SHORT_WAIT = 575, 290
+# a wait may take this much longer. a ping at 270 s has 30 s left before the cache
+# expires: when the computer sleeps for longer, the cache can go by no fault of
+# the plugin. in live runs a wait took less than 1 s more than it was asked to.
+MAX_LATE = 30
 # a ping must come this long after the one before it.
 MIN_PING_GAP_MS = 260000
+LOGIN_TIMEOUT = 60
+
+# words in a line of the file that the helper reads. a tokenizer makes about one
+# token of a word, or more, so the file adds at least this many for each line,
+# whatever the model and however large its tools and system prompt are. in live
+# runs a line was 36 to 38 tokens, and the step that ran "true" added about 100.
+LINE_WORDS = 12
 
 
 class Run(NamedTuple):
@@ -52,12 +65,12 @@ class Run(NamedTuple):
     wait: int      # seconds
     lines: int     # of the file the helper reads: 540 are about 20,000 tokens
     limit: float   # dollars, in API prices
-    timeout: int   # seconds
+    timeout: int   # seconds. with the login check, all of them stay under 15 minutes
 
 
-EVERY = Run('every-tool', 'general-purpose', True, LONG_WAIT, 540, 0.90, 840)
-LIMITED_RUN = Run('limited-tools', LIMITED, True, LONG_WAIT, 540, 0.90, 840)
-WITHOUT = Run('without-plugin', 'general-purpose', False, LONG_WAIT, 540, 0.90, 840)
+EVERY = Run('every-tool', 'general-purpose', True, LONG_WAIT, 540, 0.90, 800)
+LIMITED_RUN = Run('limited-tools', LIMITED, True, LONG_WAIT, 540, 0.90, 800)
+WITHOUT = Run('without-plugin', 'general-purpose', False, LONG_WAIT, 540, 0.90, 800)
 PAIR = (Run('pair-with', 'general-purpose', True, SHORT_WAIT, 10, 0.40, 400),
         Run('pair-without', 'general-purpose', False, SHORT_WAIT, 10, 0.40, 400))
 # the limits of all seven sessions add to 4.30. a session can pass its limit by
@@ -75,8 +88,11 @@ KEPT = ('HOME', 'PATH', 'USER', 'LOGNAME', 'SHELL', 'TERM', 'LANG', 'LC_ALL', 'L
         'HTTP_PROXY', 'HTTPS_PROXY', 'NO_PROXY', 'ALL_PROXY', 'http_proxy', 'https_proxy', 'no_proxy',
         'all_proxy', 'NODE_EXTRA_CA_CERTS', 'SSL_CERT_FILE', 'SSL_CERT_DIR')
 
-# the sessions that run now, so that a stopped check can stop them.
+# the sessions that run now, so that a stopped check can stop them. a session is
+# started and noted under the lock. the main thread, where signals arrive, takes
+# it only to stop: a second signal may take it again.
 running = []
+starting = threading.RLock()
 
 
 # -- a session --
@@ -106,11 +122,26 @@ def stop(process):
 
 
 def session(binary, run, work, base_env):
-    """runs one session in a folder of its own and returns its numbers."""
-    folder = work / run.name
+    """runs one session in a folder of its own and returns its numbers. 'problem' says why there
+    are none."""
+    numbers = {'run': run, 'start': None, 'cost': None, 'problem': None}
+    try:
+        timed_out = run_session(binary, run, work / run.name, base_env)
+        numbers['problem'] = read_run(run, work / run.name, timed_out, numbers)
+    except Exception as error:
+        # another version can print anything. every reader below may raise on what it does not
+        # know: this run then has no numbers, and the other runs keep theirs.
+        numbers['problem'] = '%s (%s: %s)' % (
+            'the session could not be run' if isinstance(error, OSError)
+            else 'its numbers have a form that this script does not know', type(error).__name__, error)
+    return numbers
+
+
+def run_session(binary, run, folder, base_env):
+    """returns whether the session had to be stopped at its time limit."""
     folder.mkdir()
     (folder / 'words.txt').write_text(''.join(
-        ' '.join(random.choice(WORDS) for _ in range(12)) + '\n' for _ in range(run.lines)))
+        ' '.join(random.choice(WORDS) for _ in range(LINE_WORDS)) + '\n' for _ in range(run.lines)))
     # a script that waits: claude code can refuse a bare sleep.
     (folder / 'job.sh').write_text('sleep %d\necho job done\n' % run.wait)
     env = dict(base_env,
@@ -131,45 +162,60 @@ def session(binary, run, work, base_env):
     command += ['--allowedTools', 'Agent', 'Read', 'Bash(true)', 'Bash(sh job.sh)']
     timed_out = False
     with open(folder / 'stream.jsonl', 'w') as out, open(folder / 'stderr.txt', 'w') as err:
-        process = subprocess.Popen(command, cwd=folder, env=env, stdin=subprocess.DEVNULL,
-                                   stdout=out, stderr=err, start_new_session=True)
-        running.append(process)
+        with starting:
+            process = subprocess.Popen(command, cwd=folder, env=env, stdin=subprocess.DEVNULL,
+                                       stdout=out, stderr=err, start_new_session=True)
+            running.append(process)
         try:
             process.wait(timeout=run.timeout)
         except subprocess.TimeoutExpired:
             timed_out = True
             stop(process)
         running.remove(process)
-    return read_run(run, folder, timed_out)
+    return timed_out
 
 
 # -- its numbers --
 
 def json_lines(path):
-    rows = []
-    try:
-        text = pathlib.Path(path).read_text(errors='replace')
-    except FileNotFoundError:
-        return rows
-    for line in text.splitlines():
-        try:
-            row = json.loads(line)
-        except ValueError:
-            continue
-        if isinstance(row, dict):
-            rows.append(row)
-    return rows
+    with open(path, encoding='utf-8', errors='replace') as file:
+        return [json.loads(line) for line in file]
 
 
-def read_run(run, folder, timed_out):
-    """the numbers of a session, from its start and result events, the probe's file and the plugin's
-    log. 'problem' says why there are none."""
-    events = json_lines(folder / 'stream.jsonl')
+def events_of(path):
+    """the events that a session printed. another program's words between them do no harm."""
+    events = []
+    with open(path, encoding='utf-8', errors='replace') as file:
+        for line in file:
+            try:
+                event = json.loads(line)
+            except ValueError:
+                continue
+            if isinstance(event, dict):
+                events.append(event)
+    return events
+
+
+def number(value):
+    if isinstance(value, bool) or not isinstance(value, (int, float)) or not math.isfinite(value):
+        raise TypeError('%s where a number should be' % type(value).__name__)
+    return value
+
+
+def sent(step):
+    """what a request sent, in tokens."""
+    return sum(number(step['usage'][part]) for part in ('read', 'write', 'input'))
+
+
+def read_run(run, folder, timed_out, numbers):
+    """adds the numbers of a session, from its start and result events, the probe's file and the
+    plugin's log. returns the problem."""
+    events = events_of(folder / 'stream.jsonl')
     start = next((e for e in events if e.get('type') == 'system' and e.get('subtype') == 'init'), None)
     result = next((e for e in reversed(events) if e.get('type') == 'result'), None)
-    numbers = {'run': run, 'start': start, 'cost': (result or {}).get('total_cost_usd'), 'problem': None}
-    numbers['problem'] = problem_of(run, start, result, timed_out) or helper_numbers(run, folder, numbers)
-    return numbers
+    cost = (result or {}).get('total_cost_usd')
+    numbers.update(start=start, cost=cost if isinstance(cost, (int, float)) else None)
+    return problem_of(run, start, result, timed_out) or helper_numbers(run, folder, numbers)
 
 
 def problem_of(run, start, result, timed_out):
@@ -177,9 +223,8 @@ def problem_of(run, start, result, timed_out):
         return 'the session did not end in %d s' % run.timeout
     if start is None:
         return 'the session did not start'
-    plugins = start.get('plugins') or []
-    mine = [os.path.realpath(p.get('path', '')) for p in plugins
-            if p.get('name') == 'agent-keepalive' or str(p.get('source', '')).startswith('agent-keepalive@')]
+    mine = [os.path.realpath(p['path']) for p in start['plugins']
+            if p['name'] == 'agent-keepalive' or str(p.get('source', '')).startswith('agent-keepalive@')]
     if mine != ([os.path.realpath(PLUGIN)] if run.plugin else []):
         return 'the start event shows %s of agent-keepalive: %s' % (
             'another copy' if mine else 'no copy', ', '.join(mine) or 'the plugin was not loaded')
@@ -188,38 +233,60 @@ def problem_of(run, start, result, timed_out):
     if result.get('subtype') == 'error_max_budget_usd':
         return 'stopped by the cost limit of %.2f dollars' % run.limit
     if result.get('is_error'):
-        return 'the session ended with an error (%s)' % result.get('subtype')
+        # an error of the API can come with the subtype "success".
+        kind = result.get('subtype')
+        return 'the session ended with an error%s: see stream.jsonl in its folder' % (
+            '' if kind == 'success' else ' (%s)' % kind)
     return None
 
 
 def helper_numbers(run, folder, numbers):
     """adds the context, the next request, the pings and the counts of requests. returns the problem."""
-    steps = json_lines(folder / 'steps.jsonl')
-    helpers = {s.get('helper') for s in steps} - {None}
+    steps = json_lines(folder / 'steps.jsonl') if (folder / 'steps.jsonl').exists() else []
+    helpers = {s['helper'] for s in steps} - {None}
     if len(helpers) != 1:
         return '%d helpers made requests, not 1' % len(helpers)
     helper = helpers.pop()
-    mine = [s for s in steps if s.get('helper') == helper]
-    if not all(s.get('usage') for s in mine):
+    mine = [s for s in steps if s['helper'] == helper]
+    if not all(s.get('usage') and sent(s) > 0 for s in mine):
         return 'a request of the helper has no token counts'
     if any(s['usage'].get('write1h') for s in mine):
         return 'the helper used the one-hour cache'
-    waits = [i for i in range(1, len(mine)) if mine[i]['start'] - mine[i - 1]['end'] >= 0.9 * run.wait * 1000]
+    gaps = [0] + [(later['start'] - earlier['end']) / 1000 for earlier, later in zip(mine, mine[1:])]
+    waits = [i for i, gap in enumerate(gaps) if gap >= 0.9 * run.wait]
     if len(waits) != 1:
         return 'the helper did not wait %d s in one command' % run.wait
-    # a ping does not read the helper's last message: the file must not be in it.
-    if waits[0] < 3:
-        return 'the helper ran no command between reading its file and the wait'
-    before, after = mine[waits[0] - 1], mine[waits[0]]
-    usage = before['usage']
-    pings = [line for log in sorted(glob.glob(glob.escape(str(folder)) + '/plugins/data/*/logs/*.jsonl'))
-             for line in json_lines(log)
-             if line.get('event') == 'ping' and line.get('helper') == helper
-             and before['start'] < line.get('requestAt', line.get('launchAt', 0)) < after['start']]
-    numbers.update(context=usage['read'] + usage['write'] + usage['input'], next_read=after['usage']['read'],
-                   pings=pings, helper_requests=len(mine),
-                   main_requests=sum(s.get('helper') is None for s in steps))
+    at = waits[0]
+    if gaps[at] > run.wait + MAX_LATE:
+        return 'the wait took %d s, not %d: the computer slept, or was too busy' % (gaps[at], run.wait)
+    before, after = mine[at - 1], mine[at]
+    context = sent(before)
+    # a ping does not read the helper's last message. so the request before the last one must have
+    # sent the nine tenths that checks 1 and 2 ask for: in live runs it had sent 99 in 100.
+    if at < 3 or 10 * sent(mine[at - 2]) < 9 * context:
+        return 'the helper ran no short command between reading its file and the wait'
+    grown = context - sent(mine[0])
+    if grown < LINE_WORDS * run.lines:
+        return 'the file is not in the context: that grew by %d tokens, and the file has %d words' % (
+            grown, LINE_WORDS * run.lines)
+    logs = glob.glob(glob.escape(str(folder)) + '/plugins/data/*/logs/*.jsonl')
+    # in a long wait the plugin writes a line also when it sends no ping: it says why.
+    if run.plugin and not logs:
+        return "the plugin's log was not found: it is in another place, or the plugin had nothing to log"
+    pings = [ping_of(line) for log in logs for line in json_lines(log)
+             if line['event'] == 'ping' and line['helper'] == helper]
+    numbers.update(context=context, next_read=number(after['usage']['read']),
+                   pings=[p for p in pings if before['start'] < p['at'] < after['start']],
+                   helper_requests=len(mine), main_requests=len(steps) - len(mine))
     return None
+
+
+def ping_of(line):
+    """a ping's time and counts, from its line in the log. a ping that failed has a reason, and no counts."""
+    ping = {'at': number(line.get('requestAt', line.get('launchAt')))}
+    if line.get('outcome') == 'failed':
+        return dict(ping, failed=line.get('reason'))
+    return dict(ping, read=number(line.get('read')), output=number(line.get('output')))
 
 
 # -- the checks --
@@ -232,9 +299,9 @@ def kept(run):
     if run['problem']:
         return UNMEASURED, run['problem']
     context, pings = run['context'], run['pings']
-    reads = [p.get('read') for p in pings]
-    shown = ['%d' % p['read'] if 'read' in p else 'nothing (%s)' % p.get('reason') for p in pings]
-    good = len(pings) >= 2 and all(r is not None and 10 * r >= 9 * context for r in reads + [run['next_read']])
+    shown = ['nothing (%s)' % p['failed'] if 'failed' in p else '%d' % p['read'] for p in pings]
+    reads = [p.get('read', 0) for p in pings] + [run['next_read']]
+    good = len(pings) >= 2 and all(10 * r >= 9 * context for r in reads)
     return PASSED if good else FAILED, (
         'context %d tokens; %d ping(s) in the wait%s; the next request read %d (needed: two pings, '
         'and at least 9/10 of the context read by each and by the next request)'
@@ -254,17 +321,18 @@ def small_and_apart(runs):
     outputs, gaps, short = [], [], []
     for run in runs:
         pings = run.get('pings', [])
-        outputs += [p['output'] for p in pings if 'output' in p]
-        times = sorted(p.get('requestAt', p.get('launchAt')) for p in pings)
+        ran = [p['output'] for p in pings if 'output' in p]
+        outputs += ran
+        times = sorted(p['at'] for p in pings)
         gaps += [later - earlier for earlier, later in zip(times, times[1:])]
-        if len(pings) < 2:
+        if len(ran) < 2:
             short.append(run['run'].name)
     text = 'output tokens %s; time between the pings of a wait: %s' % (
         ', '.join(map(str, outputs)) or 'none', ', '.join('%.1f s' % (g / 1000) for g in gaps) or 'none')
     if any(n > 1 for n in outputs) or any(g < MIN_PING_GAP_MS for g in gaps):
         return FAILED, text + ' (at most 1 token, at least 260 s)'
     if short:
-        return UNMEASURED, text + '; fewer than two pings in the wait of ' + ' and '.join(short)
+        return UNMEASURED, text + '; fewer than two pings ran in the wait of ' + ' and '.join(short)
     return PASSED, text + ' (at most 1 token, at least 260 s)'
 
 
@@ -303,13 +371,17 @@ def refuse(why):
     sys.exit(2)
 
 
-def stopped(number, _frame):
+def stopped(sign, _frame):
+    # never given back: a session that is being started is noted first, and no other starts.
+    starting.acquire()
     for process in list(running):
         stop(process)
-    os._exit(128 + number)
+    os._exit(128 + sign)
 
 
 def main(arguments):
+    # a character that the output cannot show must not end the check.
+    sys.stdout.reconfigure(errors='backslashreplace')
     if len(arguments) > 1:
         refuse('usage: live-check.sh [<claude binary>]')
     folder = os.environ.get('CLAUDE_CONFIG_DIR')
@@ -327,14 +399,22 @@ def main(arguments):
     env.update(CLAUDE_CONFIG_DIR=os.path.join(os.getcwd(), folder), DISABLE_AUTOUPDATER='1')
     work = pathlib.Path(tempfile.mkdtemp(prefix='agent-keepalive-live-check-')).resolve()
     # only the exit status: what it prints names the account.
-    status = subprocess.run([binary, 'auth', 'status'], env=env, cwd=work, stdin=subprocess.DEVNULL,
-                            stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL, timeout=60)
-    if status.returncode != 0:
+    why = None
+    try:
+        status = subprocess.run([binary, 'auth', 'status'], env=env, cwd=work, stdin=subprocess.DEVNULL,
+                                stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL, timeout=LOGIN_TIMEOUT)
+        if status.returncode != 0:
+            why = 'the folder in CLAUDE_CONFIG_DIR has no login'
+    except subprocess.TimeoutExpired:
+        why = 'the login was not checked: "claude auth status" took over %d s' % LOGIN_TIMEOUT
+    except OSError as error:
+        why = 'cannot run %s: %s' % (binary, error.strerror)
+    if why:
         shutil.rmtree(work)
-        refuse('the folder in CLAUDE_CONFIG_DIR has no login')
+        refuse(why)
 
-    for number in (signal.SIGHUP, signal.SIGINT, signal.SIGTERM):
-        signal.signal(number, stopped)
+    for sign in (signal.SIGHUP, signal.SIGINT, signal.SIGTERM):
+        signal.signal(sign, stopped)
     version = json.loads((PLUGIN / '.claude-plugin' / 'plugin.json').read_text())['version']
     print('live check of agent-keepalive %s, with %s sessions and the login of CLAUDE_CONFIG_DIR.' % (version, MODEL))
     print('This costs at most 5 dollars in API prices: 5 sessions, or 7 when check 5 runs its pair again, '
@@ -354,8 +434,9 @@ def main(arguments):
               ('without the plugin', lost(without)), ('the pings', small_and_apart((every, limited))),
               ('no trace of a ping', no_trace(pairs))]
     print()
-    for number, (title, (verdict, text)) in enumerate(checks, 1):
-        print('check %d (%s): %s: %s' % (number, title, verdict, text))
+    for place, (title, (verdict, text)) in enumerate(checks, 1):
+        # what another program said can have more than one line.
+        print('check %d (%s): %s: %s' % (place, title, verdict, ' '.join(text.split())))
 
     runs = [every, limited, without] + [run for pair in pairs for run in pair]
     starts = [run['start'] for run in runs if run['start']]
