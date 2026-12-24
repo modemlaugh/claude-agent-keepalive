@@ -41,10 +41,8 @@ describe('the sums of a helper', () => {
     expect(sumsOf([page], OPUS)).toEqual({ read: 0, write: 0, input: 0 })
   })
 
-  test('note another model that used the cache: it can be the helper’s own, from before a change', () => {
-    for (const other of [entry(9, 0, 3, 'claude-sonnet-5-6'), entry(0, 9, 3, 'claude-sonnet-5-6')]) {
-      expect(sumsOf([other, entry(100, 20, 3)], OPUS)).toEqual({ read: 100, write: 20, input: 3, hasOthers: true })
-    }
+  test('leave out the helper’s own requests to a former model', () => {
+    expect(sumsOf([entry(9_000, 900, 3, 'claude-sonnet-5-6'), entry(100, 20, 3)], OPUS)).toEqual({ read: 100, write: 20, input: 3 })
   })
 
   test('are unknown when the model of an entry, or of the helper, is not known', () => {

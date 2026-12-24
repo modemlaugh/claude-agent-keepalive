@@ -160,16 +160,14 @@ async function audit(w: World) {
   return tool(w, 'analyze')
 }
 
-// the counts of a helper's requests: before its return, and with a return in
-// them that read the whole cache back.
+// the counts of a helper's requests before its return.
 const counts = (read: number, write: number, input: number) =>
   ({ model: OPUS, input_tokens: input, output_tokens: 5, cache_read_input_tokens: read, cache_creation_input_tokens: write })
 const BEFORE = counts(100_000, 40_000, 10)
-const RETURNED = counts(199_500, 40_400, 12)
-// helper-a in its first run, with the numbers that the list gives of it.
-const counted = () => ({ ...row('helper-a'), startTime: T0, tokenCount: 99_900, usage: [BEFORE] })
+// helper-a with the numbers that the list gives of it.
+const counted = () => ({ ...row('helper-a'), tokenCount: 99_900, usage: [BEFORE] })
 async function helperEnds(w: World) {
-  const result = await w.hooks['turn.complete']!(w.$, { agentId: 'helper-a', usage: RETURNED }, async () => 'beneath')
+  const result = await w.hooks['turn.complete']!(w.$, { agentId: 'helper-a' }, async () => 'beneath')
   await settle()
   return result
 }
@@ -260,13 +258,13 @@ test('$.clock.now missing: the reminder command and a look say that they could n
   expect(w.store.has('reminder')).toBe(false)
 })
 
-test('$.agent.list missing at the end of a helper: its wait is measured by the counts of its run', async () => {
+test('$.agent.list missing at the end of a helper: its wait is not measured', async () => {
   const w = world()
   w.$.agent!.list = async () => [counted()]
   await run(w)
   delete w.$.agent!.list
   expect(await helperEnds(w)).toBe('beneath')
-  expect(returns(w)).toEqual(['whole'])
+  expect(returns(w)).toEqual(['unknown'])
 })
 
 test('$.clock.now missing at the end of a helper: the hook returns, and its wait is `unknown` once the clock answers', async () => {

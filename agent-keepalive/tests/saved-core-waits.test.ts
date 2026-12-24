@@ -1,7 +1,7 @@
 // the waits with a ping, from the launch to their `return` line, in the core.
 // docs/design.md, "What the pings saved". made-up ids and round numbers only.
 import { describe, expect, test } from 'claude-code/testing'
-import { discardUnsent, endWaits, forgetEnds, forgetSums, helperEnded, initialState, tick } from '../hooks/core'
+import { discardUnsent, endWaits, forgetSums, helperEnded, initialState, tick } from '../hooks/core'
 import type { AgentStatus, AgentView, CoreState, LogRecord, Sums } from '../hooks/core'
 import { DUE, MODEL, OTHER_MODEL, SESSION, T0, calibration, config, copy, fail, fresh, helper, launchOne, lines, measure, one, refuse, tickAt, usage } from './core-fixtures'
 
@@ -25,29 +25,28 @@ const L = T0 + DUE
 /** the helper's next request starts here */
 const N = T0 + 330_000
 
-type Row = { sums?: Sums; status?: AgentStatus; startTime?: number; tokenCount?: number; model?: string }
-const row = (at: number, { sums, status, startTime = T0, tokenCount = TOKENS, model }: Row = {}, id = ID): AgentView => ({
+type Row = { sums?: Sums; status?: AgentStatus; tokenCount?: number; model?: string }
+const row = (at: number, { sums, status, tokenCount = TOKENS, model }: Row = {}, id = ID): AgentView => ({
   ...helper(id, at, { status, model }),
-  startTime,
   tokenCount,
   ...(sums === undefined ? {} : { sums }),
 })
 const waiting = row(T0, { sums: BASE })
 
 /** a helper with one ping in flight */
-function launched(agents: AgentView[] = [waiting]) {
-  const first = tickAt(fresh(), T0 + 5_000, agents)
+function launched(agents: AgentView[] = [waiting], before = fresh()) {
+  const first = tickAt(before, T0 + 5_000, agents)
   return launchOne(first.state, L, agents)
 }
 /** a helper whose one ping ran */
-function pinged(agents: AgentView[] = [waiting]) {
-  const a = launched(agents)
+function pinged(agents: AgentView[] = [waiting], before = fresh()) {
+  const a = launched(agents, before)
   return { ...measure(a.state, a.id, L + 1_000, PING), id: a.id }
 }
 const see = (state: CoreState, now: number, agents: AgentView[]) => tickAt(state, now, agents)
 const returns = (logs: readonly LogRecord[]) => lines(logs, 'return')
-const end = (state: CoreState, sums: Sums | undefined, at = N + 5_000, listAt?: number, model: string | undefined = MODEL) =>
-  helperEnded(state, { helperId: ID, sums, model, at, listAt, config: cfg })
+/** the end of a run, at which the list gives this row of the helper */
+const end = (state: CoreState, last: AgentView | undefined, at = N + 5_000) => helperEnded(state, { helperId: ID, row: last, at })
 const waitsOf = (state: CoreState) => Object.values(state.waits ?? {})
 
 describe('the `return` line', () => {
@@ -142,33 +141,36 @@ describe('the waiting request is not its own return', () => {
   const SELF = plus(BASE, ...ITSELF)
 
   test('the end of a helper whose last answer was long: `none`, with no time and no counts', () => {
-    const line = one(returns(end(pinged().state, SELF).logs))
+    const line = one(returns(end(pinged().state, row(T0, { sums: SELF })).logs))
     expect(line).toEqual(expect.objectContaining({ pings: 1, spent: COST, kept: 'none' }))
     expect([line.nextAt, line.read, line.write, line.input, line.keptTokens]).toEqual([undefined, undefined, undefined, undefined, undefined])
   })
 
-  test('the same when the list still names the helper, with that request', () => {
-    expect(one(returns(end(pinged().state, SELF, N + 5_000, T0).logs)).kept).toBe('none')
-  })
-
   test('the same when a ping was in flight at the end', () => {
     const a = launched()
-    const e = end(a.state, SELF, L + 2_000)
+    const e = end(a.state, row(T0, { sums: SELF }), L + 2_000)
     const t = see(measure(e.state, a.id, L + 1_000, PING).state, L + 10_000, [])
     const line = one(returns(t.logs))
     expect([line.kept, line.pings, line.nextAt]).toEqual(['none', 1, undefined])
   })
 
   test('a newer request in the list whose counts never came: `unknown`', () => {
-    expect(one(returns(end(pinged().state, SELF, N + 5_000, N).logs))).toEqual(expect.objectContaining({ nextAt: N, kept: 'unknown' }))
+    expect(one(returns(end(pinged().state, row(N, { sums: SELF })).logs))).toEqual(expect.objectContaining({ nextAt: N, kept: 'unknown' }))
     const seen = see(pinged().state, N, [row(N, { sums: BASE })])
-    expect(one(returns(end(seen.state, SELF).logs))).toEqual(expect.objectContaining({ nextAt: N, kept: 'unknown' }))
+    expect(one(returns(end(seen.state, row(N, { sums: SELF })).logs))).toEqual(expect.objectContaining({ nextAt: N, kept: 'unknown' }))
   })
 
-  test('a growth that is larger holds a further request', () => {
-    const size = (tokens: number) => plus(BASE, 39_700, tokens - 39_702)
-    expect(one(returns(end(pinged().state, size(TOKENS)).logs)).kept).toBe('none')
-    expect(one(returns(end(pinged().state, size(TOKENS + 1)).logs)).kept).toBe('whole')
+  test('a growth that is larger is not that request alone', () => {
+    const kept = (at: number, tokens: number) => one(returns(end(pinged().state, row(at, { sums: plus(BASE, 39_700, tokens - 39_702) })).logs)).kept
+    expect([kept(T0, TOKENS), kept(N, TOKENS), kept(N, TOKENS + 1)]).toEqual(['none', 'unknown', 'whole'])
+  })
+
+  test('the list names that request at the end, and its sums say that another one came: `unknown`, never kept or lost', () => {
+    for (const sums of [WHOLE, plus(BASE, 9_000, 31_000), plus(SELF, 39_890, 200), plus(BASE, 0, 50), plus(BASE, -1, 0, 0)]) {
+      const line = one(returns(end(pinged().state, row(T0, { sums })).logs))
+      expect(line).toEqual(expect.objectContaining({ pings: 1, spent: COST, kept: 'unknown' }))
+      expect([line.nextAt, line.read, line.keptTokens]).toEqual([undefined, undefined, undefined])
+    }
   })
 
   // from here the growth begins with the waiting request, or it is a smaller return: what both read was kept
@@ -185,7 +187,7 @@ describe('the waiting request is not its own return', () => {
 
   test('the same, and the helper ends before a tick has the return', () => {
     const a = see(pinged().state, N, [row(N, { sums: SELF })])
-    expect(one(returns(end(a.state, plus(SELF, 39_890, 200)).logs))).toEqual(expect.objectContaining({ nextAt: N, ...both, kept: 'whole' }))
+    expect(one(returns(end(a.state, row(N, { sums: plus(SELF, 39_890, 200) })).logs))).toEqual(expect.objectContaining({ nextAt: N, ...both, kept: 'whole' }))
   })
 
   test('a part that was not read can be the waiting request’s or the return’s: `unknown`, not `lost`', () => {
@@ -194,7 +196,7 @@ describe('the waiting request is not its own return', () => {
       const a = see(pinged().state, N, [row(N, { sums: first })])
       const line = one(returns(see(a.state, N + 5_000, [row(N, { sums: then })]).logs))
       expect([line.kept, line.keptTokens, line.read]).toEqual(['unknown', undefined, then.read - BASE.read])
-      expect(one(returns(end(a.state, then).logs)).kept).toBe('unknown')
+      expect(one(returns(end(a.state, row(N, { sums: then })).logs)).kept).toBe('unknown')
     }
   })
 
@@ -214,7 +216,7 @@ describe('the waiting request is not its own return', () => {
 
   test('with no `tokenCount` the two cannot be told apart: `unknown`', () => {
     const bare = { ...waiting, tokenCount: undefined }
-    expect(one(returns(end(pinged([bare]).state, WHOLE).logs)).kept).toBe('unknown')
+    expect(one(returns(end(pinged([bare]).state, row(N, { sums: WHOLE })).logs)).kept).toBe('unknown')
     const t = see(pinged([bare]).state, N + 5_000, [row(N, { sums: WHOLE })])
     expect(one(returns(t.logs)).kept).toBe('unknown')
   })
@@ -222,18 +224,16 @@ describe('the waiting request is not its own return', () => {
   test('after the end of its run the waiting request is in the sums, so a smaller next one is the return', () => {
     // a new run can leave out what the former one thought: its prompt is smaller than `tokenCount`
     const parked = [row(T0, { sums: BASE, status: 'waiting', tokenCount: 45_000 })]
-    const a = end(see(fresh(), T0 + 5_000, parked).state, BASE, T0 + 6_000)
+    const a = end(see(fresh(), T0 + 5_000, parked).state, parked[0], T0 + 6_000)
     const b = launchOne(a.state, L, parked)
     const c = measure(b.state, b.id, L + 1_000, PING)
     const t = see(see(c.state, L + 5_000, parked).state, N + 5_000, [row(N, { sums: WHOLE })])
     expect(one(returns(t.logs))).toEqual(expect.objectContaining({ kept: 'whole', keptTokens: 39_855 }))
-    expect(one(returns(end(c.state, { read: 39_855, write: 197, input: 2 }).logs))).toEqual(expect.objectContaining({ kept: 'whole', keptTokens: 39_855 }))
+    expect(one(returns(end(c.state, row(N, { sums: WHOLE })).logs))).toEqual(expect.objectContaining({ kept: 'whole', keptTokens: 39_855 }))
   })
 })
 
 describe('a helper whose model changes', () => {
-  const OTHERS = { ...BASE, hasOthers: true as const }
-
   test('at the return: `unknown` at once, for its sums are another model’s, and so is the cache', () => {
     // these would pass for a return that read its cache, were they the same model's
     const t = see(pinged().state, N + 5_000, [row(N, { sums: WHOLE, model: OTHER_MODEL })])
@@ -249,41 +249,20 @@ describe('a helper whose model changes', () => {
     expect(one(returns(b.logs))).toEqual(expect.objectContaining({ nextAt: N, kept: 'unknown' }))
   })
 
-  test('at its last request, seen only in the run’s counts: `unknown`', () => {
-    expect(one(returns(end(pinged().state, WHOLE, N + 5_000, N, OTHER_MODEL).logs)).kept).toBe('unknown')
-    const e = helperEnded(pinged().state, { helperId: ID, sums: WHOLE, at: N + 5_000, config: cfg })
-    expect(one(returns(e.logs)).kept).toBe('unknown')
-  })
-
-  test('before the wait: the returns that a tick sees are measured', () => {
-    const t = see(pinged([row(T0, { sums: OTHERS })]).state, N + 5_000, [row(N, { sums: { ...WHOLE, hasOthers: true } })])
-    expect(one(returns(t.logs))).toEqual(expect.objectContaining({ read: 39_855, kept: 'whole' }))
-  })
-
-  test('before the wait: the run’s counts have the former model’s requests too, so its end is `unknown`', () => {
-    // the return lost its cache; with the 30,000 that a request of the former model read it would pass for a whole read
-    const run = plus(plus(BASE, 9_000, 31_000), 30_000, 500)
-    expect(one(returns(end(pinged([row(T0, { sums: OTHERS })]).state, run).logs)).kept).toBe('unknown')
-  })
-
-  test('before a wait between two runs: the next run’s counts have none of them', () => {
-    const parked = [row(T0, { sums: OTHERS, status: 'waiting' })]
-    const a = end(see(fresh(), T0 + 5_000, parked).state, undefined, T0 + 6_000)
-    const b = launchOne(a.state, L, parked)
-    const c = measure(b.state, b.id, L + 1_000, PING)
-    expect(one(returns(end(c.state, { read: 39_855, write: 197, input: 2 }).logs)).kept).toBe('whole')
-    expect(one(returns(end(c.state, { read: 39_855, write: 197, input: 2 }, N, N, OTHER_MODEL).logs)).kept).toBe('unknown')
+  test('at its last request, which only the end shows: `unknown`', () => {
+    const line = one(returns(end(pinged().state, row(N, { sums: WHOLE, model: OTHER_MODEL })).logs))
+    expect([line.kept, line.nextAt, line.read]).toEqual(['unknown', N, undefined])
   })
 })
 
 describe('a wait with two lines', () => {
   test('its run ended, the helper stayed listed and was pinged on: each line has its own pings', () => {
-    const first = end(pinged().state, BASE, L + 5_000)
+    const first = end(pinged().state, waiting, L + 5_000)
     expect(one(returns(first.logs))).toEqual(expect.objectContaining({ gen: T0, pings: 1, spent: COST, kept: 'none' }))
     const l = L + 1_000 + DUE
     const b = launchOne(first.state, l, [waiting])
     const c = measure(b.state, b.id, l + 1_000, PING)
-    const e = end(c.state, { read: 39_855, write: 197, input: 2 }, l + 60_000)
+    const e = end(c.state, row(l + 55_000, { sums: WHOLE }), l + 60_000)
     expect(one(returns(e.logs))).toEqual(expect.objectContaining({ gen: T0, pings: 1, spent: COST, kept: 'whole' }))
   })
 })
@@ -321,9 +300,9 @@ describe('a session that ends for good', () => {
     expect([line.kept, line.read, line.keptTokens]).toEqual(['unknown', undefined, undefined])
   })
 
-  test('a state with no wait gives no line, and stays but for what is known of first runs', () => {
+  test('a state with no wait gives no line, and stays as it is', () => {
     const e = endWaits(fresh(), AT)
-    expect([e.logs, e.state]).toEqual([[], { ...fresh(), since: null }])
+    expect([e.logs, e.state]).toEqual([[], fresh()])
   })
 })
 
@@ -382,98 +361,108 @@ describe('pings that did not run, and pings still in flight', () => {
 })
 
 describe('the end of a helper', () => {
-  test('with a last request that no tick saw: the run’s counts give it', () => {
-    const e = end(pinged().state, WHOLE, N + 5_000, N)
+  test('with a last request that no tick saw: the list gives it', () => {
+    const e = end(pinged().state, row(N, { sums: WHOLE }))
     expect(one(returns(e.logs))).toEqual(expect.objectContaining({ at: N + 5_000, nextAt: N, read: 39_855, write: 197, kept: 'whole' }))
     expect(waitsOf(e.state)).toEqual([])
   })
 
-  test('with no time for that request: the last reading before it, less the time a request takes to show', () => {
-    const a = see(pinged().state, N - 5_000, [waiting])
-    const e = end(a.state, WHOLE)
-    expect(one(returns(e.logs)).nextAt).toBe(N - 15_000)
-  })
-
-  test('a list that still shows the old request gives no time either', () => {
-    const a = see(pinged().state, N - 5_000, [waiting])
-    expect(one(returns(end(a.state, WHOLE, N + 5_000, T0).logs)).nextAt).toBe(N - 15_000)
+  test('with a return that a tick saw before the list had its counts: the time of the first request after the wait', () => {
+    const a = see(pinged().state, N, [row(N, { sums: BASE })])
+    const e = end(a.state, row(N + 3_000, { sums: plus(WHOLE, 40_052, 100) }))
+    expect(one(returns(e.logs))).toEqual(expect.objectContaining({ nextAt: N, read: 79_907, kept: 'whole' }))
   })
 
   test('with no further request: `none`, with no time and no counts', () => {
-    const line = one(returns(end(pinged().state, BASE).logs))
+    const line = one(returns(end(pinged().state, waiting).logs))
     expect(line).toEqual(expect.objectContaining({ pings: 1, spent: COST, kept: 'none' }))
     expect([line.nextAt, line.read, line.write, line.input]).toEqual([undefined, undefined, undefined, undefined])
   })
 
-  test('of a helper woken again: the run’s counts are not the list’s, so `unknown`', () => {
-    // its first run ended, then it was woken: the list's sums hold both runs
-    const first = see(fresh(), T0 + 5_000, [row(T0 - 60_000, { sums: { read: 0, write: 30_000, input: 5 } })])
-    const done = end(first.state, { read: 0, write: 30_000, input: 5 }, T0 + 6_000)
-    const gone = see(done.state, T0 + 10_000, [])
-    // a request of the second run, made after the first one ended
-    const second = [row(T0 + 12_000, { sums: BASE })]
-    const again = see(gone.state, T0 + 15_000, second)
-    const b = launchOne(again.state, L + 12_000, second)
-    const c = measure(b.state, b.id, L + 13_000, PING)
-    // these would pass for a return that read its cache, were this the first run
-    expect(one(returns(end(c.state, WHOLE).logs)).kept).toBe('unknown')
-    // and the waiting request alone, were it of the first run
-    expect(one(returns(end(c.state, { read: 39_700, write: 191, input: 2 }).logs)).kept).toBe('unknown')
+  test('of a later run of a helper that was woken: measured as any other, kept and lost', () => {
+    const first = row(T0 - 60_000, { sums: { read: 0, write: 30_000, input: 5 } })
+    const done = end(see(fresh(), T0 + 1_000, [first]).state, first, T0 + 2_000)
+    // with its row all the time, or gone in between
+    for (const between of [[first], []]) {
+      const c = pinged([waiting], see(done.state, T0 + 3_000, between).state)
+      expect(one(returns(end(c.state, row(N, { sums: WHOLE })).logs))).toEqual(expect.objectContaining({ kept: 'whole', keptTokens: 39_855 }))
+      expect(one(returns(end(c.state, row(N, { sums: plus(BASE, 9_000, 31_000) })).logs)).kept).toBe('lost')
+      expect(one(returns(end(c.state, waiting).logs)).kept).toBe('none')
+    }
   })
 
-  test('a helper that stays listed and is woken is measured no more at its end', () => {
-    const done = end(see(fresh(), T0 + 1_000, [row(T0 - 60_000, { sums: BASE })]).state, BASE, T0 + 2_000)
-    const second = [row(T0 + 3_000, { sums: BASE })]
-    const a = see(done.state, T0 + 5_000, second)
-    const b = launchOne(a.state, L + 3_000, second)
-    const c = measure(b.state, b.id, L + 4_000, PING)
-    expect(one(returns(end(c.state, WHOLE).logs)).kept).toBe('unknown')
-  })
-
-  test('a wait between two runs: the next run is all that came after it, so its counts are the growth', () => {
+  test('of the run after a wait between two runs: the same', () => {
     // the run ended with the request at T0, and the helper waits on background work it owns
-    const old = [row(T0, { sums: BASE, startTime: T0 - 600_000, status: 'waiting' })]
-    const first = see(fresh(), T0 + 5_000, old)
-    const parked = end(first.state, undefined, T0 + 6_000)
-    const b = launchOne(parked.state, L, old)
+    const old = row(T0, { sums: BASE, status: 'waiting' })
+    const parked = end(see(fresh(), T0 + 5_000, [old]).state, old, T0 + 6_000)
+    const b = launchOne(parked.state, L, [old])
     const c = measure(b.state, b.id, L + 1_000, PING)
-    const e = end(c.state, { read: 39_855, write: 197, input: 2 }, N + 5_000, N)
-    expect(one(returns(e.logs))).toEqual(expect.objectContaining({ nextAt: N, read: 39_855, write: 197, input: 2, kept: 'whole' }))
+    expect(one(returns(end(c.state, row(N, { sums: WHOLE })).logs))).toEqual(expect.objectContaining({ nextAt: N, read: 39_855, write: 197, input: 2, kept: 'whole' }))
   })
 
-  test('such a wait is measured also when the list gave no sums', () => {
-    const bare = [row(T0, { status: 'waiting' })]
-    const parked = end(see(fresh(), T0 + 5_000, bare).state, undefined, T0 + 6_000)
-    const b = launchOne(parked.state, L, bare)
-    const c = measure(b.state, b.id, L + 1_000, PING)
-    expect(one(returns(end(c.state, { read: 9_000, write: 31_000, input: 2 }, N, N).logs)).kept).toBe('lost')
+  test('of one helper: the wait of another goes on', () => {
+    const both = [waiting, row(T0, { sums: BASE }, 'helper-b')]
+    const t = tickAt(tickAt(fresh(), T0 + 5_000, both).state, L, both)
+    const ran = t.launches.reduce((state, { id }) => measure(state, id, L + 1_000, PING).state, t.state)
+    const e = end(ran, undefined, L + 5_000)
+    expect(returns(e.logs).map(line => line.helper)).toEqual([ID])
+    const next = see(e.state, N + 5_000, [row(N, { sums: WHOLE }, 'helper-b')])
+    expect(returns(next.logs).map(line => [line.helper, line.kept])).toEqual([['helper-b', 'whole']])
   })
 
-  test('of a helper that started before the plugin could see it: `unknown`', () => {
-    const old = row(T0, { sums: BASE, startTime: T0 - 600_000 })
-    const e = end(pinged([old]).state, WHOLE, N + 5_000, N)
-    expect(one(returns(e.logs))).toEqual(expect.objectContaining({ nextAt: N, kept: 'unknown' }))
+  test('of a run with two waits, each with a ping: the second one is measured too', () => {
+    const a = see(pinged().state, N + 5_000, [row(N, { sums: WHOLE })])
+    expect(one(returns(a.logs)).kept).toBe('whole')
+    const b = launchOne(a.state, N + DUE, [row(N, { sums: WHOLE })])
+    const c = measure(b.state, b.id, N + DUE + 1_000, PING)
+    const last = N + DUE + 60_000
+    for (const [read, write, kept] of [[40_052, 300, 'whole'], [9_000, 31_300, 'lost']] as const) {
+      const e = end(c.state, row(last, { sums: plus(WHOLE, read, write) }), last + 5_000)
+      expect(one(returns(e.logs))).toEqual(expect.objectContaining({ gen: N, nextAt: last, pings: 1, read, write, kept }))
+    }
   })
 
-  test('its returns before the last one are measured all the same', () => {
-    const old = row(T0, { sums: BASE, startTime: T0 - 600_000 })
-    const t = see(pinged([old]).state, N + 5_000, [row(N, { sums: WHOLE, startTime: T0 - 600_000 })])
-    expect(one(returns(t.logs)).kept).toBe('whole')
+  test('with no row, a row without a last request, or one without sums: `unknown`, with the cost of the pings', () => {
+    for (const [last, nextAt] of [[undefined], [{ ...waiting, lastRequest: undefined }], [row(T0)], [row(N), N]] as const) {
+      const e = end(pinged().state, last)
+      const line = one(returns(e.logs))
+      expect(line).toEqual(expect.objectContaining({ pings: 1, spent: COST, kept: 'unknown' }))
+      expect([line.nextAt, line.read, line.keptTokens, waitsOf(e.state)]).toEqual([nextAt, undefined, undefined, []])
+    }
   })
 
-  test('before the list has a return that a tick saw: the run’s counts give it', () => {
-    const a = see(pinged().state, N, [row(N, { sums: BASE })])
-    const e = end(a.state, WHOLE)
-    expect(one(returns(e.logs))).toEqual(expect.objectContaining({ nextAt: N, read: 39_855, kept: 'whole' }))
+  /** a second ping is in flight when a tick sees these next requests. the line waits for it */
+  const l = L + 1_000 + DUE
+  const held = (...next: AgentView[]) => {
+    const b = launchOne(pinged().state, l, [waiting])
+    return next.reduce((state, seen, i) => see(state, l + 5_000 * (i + 1), [seen]).state, b.state)
+  }
+  /** the end of the run, and what the line says once that ping is settled */
+  const settled = (state: CoreState, last: AgentView | undefined) => {
+    const e = end(state, last, l + 12_000)
+    expect(returns(e.logs)).toEqual([])
+    return one(returns(see(measure(e.state, `${ID}@${l}`, l + 13_000, PING).state, l + 15_000, []).logs))
+  }
+
+  test('a return that a tick measured stays as it is, whatever the end shows', () => {
+    const state = held(row(l + 2_000, { sums: WHOLE }))
+    for (const last of [undefined, waiting, row(l + 11_000, { sums: plus(WHOLE, 9_000, 31_000) }), row(l + 11_000, { sums: BASE, model: OTHER_MODEL })]) {
+      expect(settled(state, last)).toEqual(expect.objectContaining({ pings: 2, nextAt: l + 2_000, read: 39_855, write: 197, kept: 'whole' }))
+    }
   })
 
-  test('with no counts of the run: `unknown`', () => {
-    expect(one(returns(end(pinged().state, undefined).logs)).kept).toBe('unknown')
+  test('a wait that took its last reading without a return stays `unknown`', () => {
+    const state = held(row(l + 2_000, { sums: BASE }), row(l + 7_000, { sums: BASE }))
+    for (const last of [undefined, row(l + 7_000, { sums: WHOLE })]) {
+      const line = settled(state, last)
+      expect(line).toEqual(expect.objectContaining({ pings: 2, nextAt: l + 2_000, kept: 'unknown' }))
+      expect([line.read, line.keptTokens]).toEqual([undefined, undefined])
+    }
   })
 
   test('with a ping in flight: the line comes once the ping is settled', () => {
     const a = launched()
-    const e = end(a.state, WHOLE, L + 2_000, L + 1_500)
+    const e = end(a.state, row(L + 1_500, { sums: WHOLE }), L + 2_000)
     expect(returns(e.logs)).toEqual([])
     const late = measure(e.state, a.id, L + 1_000, PING)
     const t = see(late.state, L + 10_000, [])
@@ -482,7 +471,7 @@ describe('the end of a helper', () => {
 
   test('a list that still names the ended helper, with its old sums, takes nothing back', () => {
     const a = launched()
-    const e = end(a.state, WHOLE, L + 2_000, L + 1_500)
+    const e = end(a.state, row(L + 1_500, { sums: WHOLE }), L + 2_000)
     const b = see(e.state, L + 5_000, [waiting])
     const late = measure(b.state, a.id, L + 1_000, PING)
     const t = see(late.state, L + 10_000, [])
@@ -491,7 +480,7 @@ describe('the end of a helper', () => {
 
   test('of a helper with no ping: no line, and no wait', () => {
     const a = see(fresh(), T0 + 5_000, [waiting])
-    const e = end(a.state, WHOLE)
+    const e = end(a.state, waiting)
     expect([e.logs, waitsOf(e.state), { ...e.state.ended }]).toEqual([[], [], { [ID]: T0 }])
   })
 
@@ -542,106 +531,34 @@ describe('a next request that is smaller', () => {
   })
 
   test('its run’s end was heard: the next request is the return, so `lost`', () => {
-    const ended = end(see(fresh(), T0 + 5_000, [waiting]).state, BASE, T0 + 6_000)
+    const ended = end(see(fresh(), T0 + 5_000, [waiting]).state, waiting, T0 + 6_000)
     expect(small(parked(ended.state, [waiting]))).toEqual([['lost', undefined]])
   })
 
   test('the same when only the list at the end named that request', () => {
     const last = [row(T0 + 7_000, { sums: BASE })]
-    const ended = end(see(fresh(), T0 + 5_000, [waiting]).state, BASE, T0 + 8_000, T0 + 7_000)
+    const ended = end(see(fresh(), T0 + 5_000, [waiting]).state, last[0], T0 + 8_000)
     expect(small(parked(see(ended.state, T0 + 10_000, last).state, last, T0 + 7_000))).toEqual([['lost', undefined]])
   })
 
-  test('a last request that neither the list nor a tick showed is not known: `unknown`', () => {
+  test('the list did not name that request at the end: `unknown`, also with an entry of an earlier run', () => {
     const last = [row(T0 + 7_000, { sums: BASE })]
-    const ended = end(see(fresh(), T0 + 5_000, [waiting]).state, BASE, T0 + 8_000)
-    expect(small(parked(see(ended.state, T0 + 10_000, last).state, last, T0 + 7_000))).toEqual([['unknown', undefined]])
-    expect({ ...end(fresh(), BASE).state.ended }).toEqual({ [ID]: 0 })
+    const before = see(fresh(), T0 + 5_000, [waiting]).state
+    for (const earlier of [before, end(before, waiting, T0 + 6_000).state]) {
+      const ended = end(earlier, undefined, T0 + 8_000).state
+      expect(ended.ended).toEqual(earlier.ended)
+      expect(small(parked(see(ended, T0 + 10_000, last).state, last, T0 + 7_000))).toEqual([['unknown', undefined]])
+    }
   })
-})
 
-describe('which run a wait is of', () => {
   test('a request of the next run is not one of the run that ended, also when the clock went back', () => {
     // the first run ended with the request at T0, and the next one's requests have earlier times
-    const ended = end(see(fresh(), T0 + 5_000, [waiting]).state, BASE, T0 + 6_000)
+    const ended = end(see(fresh(), T0 + 5_000, [waiting]).state, waiting, T0 + 6_000)
     const at = T0 - 20_000
     const next = [row(at, { sums: BASE })]
-    const b = launchOne(see(ended.state, at + 5_000, next).state, at + DUE, next)
-    const c = measure(b.state, b.id, at + DUE + 1_000, PING)
-    // the helper is stopped while it waits: its run's counts are the waiting request itself
-    expect(one(returns(end(c.state, { read: 39_855, write: 197, input: 2 }).logs)).kept).toBe('unknown')
-  })
-
-  /** a helper with one ping, first seen at `at`, and the end of that run with a whole read in its counts */
-  const run = (state: CoreState, at: number, startTime = T0) => {
-    const agents = [row(at, { sums: BASE, startTime })]
-    const b = launchOne(see(state, at + 5_000, agents).state, at + DUE, agents)
-    const c = measure(b.state, b.id, at + DUE + 1_000, PING)
-    return one(returns(end(c.state, WHOLE, at + 330_000, at + 325_000).logs)).kept
-  }
-  test('a first run whose last request nothing showed: the next run is not taken for the first', () => {
-    const before = see(fresh(), T0, []).state
-    expect(run(before, T0 + 10_000)).toBe('whole')
-    // its only request came and went between two ticks, and the list at its end did not name it
-    expect(run(end(before, BASE, T0 + 3_000).state, T0 + 10_000)).toBe('unknown')
-  })
-  test('the same for a helper that ended before ends could be missed, also with a new start time', () => {
-    const ended = end(see(fresh(), T0 + 5_000, [waiting]).state, BASE, T0 + 6_000, T0).state
-    const known = see(copy(forgetEnds(ended)), T0 + 10_000, []).state
-    expect({ ...known.ended }).toEqual({ [ID]: 0 })
-    expect(run(known, T0 + 20_000, T0 + 19_000)).toBe('unknown')
-  })
-
-  const PARKED = [row(T0, { sums: BASE, status: 'waiting' })]
-  /** a helper that waits after its run ended, `forget` applied to what the plugin knows, and the counts of its next run */
-  const next = (forget: (state: CoreState) => CoreState) => {
-    const ended = end(see(fresh(), T0 + 5_000, PARKED).state, BASE, T0 + 6_000)
-    const b = launchOne(ended.state, L, PARKED)
-    const c = copy(forget(measure(b.state, b.id, L + 1_000, PING).state))
-    return one(returns(end(c, { read: 39_855, write: 197, input: 2 }).logs)).kept
-  }
-  test('the run that ends next is the one after the wait: its counts are the growth', () => {
-    expect(next(state => state)).toBe('whole')
-  })
-  test('the same after a /clear: the plugin heard each end', () => {
-    expect(next(forgetSums)).toBe('whole')
-  })
-  test('ends that can have been missed: another run can lie between, so `unknown`', () => {
-    expect(next(forgetEnds)).toBe('unknown')
-  })
-
-  for (const [name, forget] of [['a /clear', forgetSums], ['ends that can have been missed', forgetEnds]] as const) {
-    test(`after ${name}, no helper known by then is in its first run`, () => {
-      // with a wait that is on
-      const a = see(copy(forget(pinged().state)), L + 10_000, [waiting])
-      expect(one(returns(end(a.state, WHOLE).logs)).kept).toBe('unknown')
-      // before its wait
-      const b = launchOne(see(copy(forget(see(fresh(), T0 + 5_000, [waiting]).state)), T0 + 10_000, [waiting]).state, L, [waiting])
-      const c = measure(b.state, b.id, L + 1_000, PING)
-      expect(one(returns(end(c.state, WHOLE).logs)).kept).toBe('unknown')
-    })
-
-    test(`after ${name}, one that was gone and comes back is not either, and one that starts later is`, () => {
-      const known = copy(forget(see(fresh(), T0 + 5_000, [waiting]).state))
-      for (const [startTime, kept] of [[T0, 'unknown'], [T0 + 9_999, 'unknown'], [T0 + 11_000, 'whole']] as const) {
-        const agents = [row(T0 + 12_000, { sums: BASE, startTime })]
-        const b = launchOne(see(see(known, T0 + 10_000, []).state, T0 + 15_000, agents).state, L + 12_000, agents)
-        const c = measure(b.state, b.id, L + 13_000, PING)
-        expect(one(returns(end(c.state, WHOLE).logs)).kept).toBe(kept)
-      }
-    })
-  }
-
-  test('ends that can have been missed: the sums stay, so a return that the list shows next is measured', () => {
-    const t = see(copy(forgetEnds(pinged().state)), N + 5_000, [row(N, { sums: WHOLE })])
-    expect(one(returns(t.logs)).kept).toBe('whole')
-  })
-
-  test('after a /clear before the first tick, a helper that started by then is not in its first run', () => {
-    expect([run(fresh(), T0), run(copy(forgetSums(fresh())), T0)]).toEqual(['whole', 'unknown'])
-  })
-  test('a state that never ticked has missed no end, and is left as it is', () => {
-    expect(forgetEnds(fresh())).toEqual(fresh())
+    const c = parked(see(ended.state, at + 5_000, next).state, next, at)
+    // the answer to it ends after the last reading: the sums then have the waiting request itself
+    expect(one(returns(end(c, row(at, { sums: plus(BASE, ...ITSELF) })).logs)).kept).toBe('none')
   })
 })
 
@@ -660,30 +577,35 @@ describe('the state', () => {
     expect(one(returns(b.logs)).kept).toBe('whole')
   })
 
-  test('after a /clear the end of a helper is not measured', () => {
+  test('after a /clear the end of a helper is not measured, until a tick has read the sums again', () => {
     const s = forgetSums(pinged().state)
+    for (const last of [waiting, row(N, { sums: WHOLE })]) expect(one(returns(end(s, last).logs)).kept).toBe('unknown')
     const a = see(s, L + 10_000, [waiting])
-    expect(one(returns(end(a.state, WHOLE).logs)).kept).toBe('unknown')
+    expect(one(returns(end(a.state, row(N, { sums: WHOLE })).logs)).kept).toBe('whole')
+  })
+
+  test('a /clear changes nothing but the sums before each return', () => {
+    const { state } = pinged()
+    const expected = copy(state)
+    for (const w of waitsOf(expected)) delete w.base
+    expect(forgetSums(state)).toEqual(expected)
   })
 
   test('a state from an older version gives `unknown`, not an error', () => {
     const old = copy(pinged().state)
     delete old.waits
-    delete old.since
-    for (const h of Object.values(old.helpers)) delete h.first
     const t = see(old, N + 5_000, [row(N, { sums: WHOLE })])
     expect(returns(t.logs)).toEqual([])
-    expect(end(old, WHOLE).logs).toEqual([])
+    expect(end(old, row(N, { sums: WHOLE })).logs).toEqual([])
   })
 
   test('the waits survive JSON and back, and no function changes its input', () => {
     const { state } = pinged()
     const before = copy(state)
-    end(state, WHOLE)
+    end(state, row(N, { sums: WHOLE }))
     forgetSums(state)
     endWaits(state, N)
     see(state, N + 5_000, [row(N, { sums: WHOLE })])
-    forgetEnds(state)
     expect(state).toEqual(before)
     expect(see(copy(state), N + 5_000, [row(N, { sums: WHOLE })])).toEqual(see(state, N + 5_000, [row(N, { sums: WHOLE })]))
   })
@@ -693,7 +615,7 @@ describe('the state', () => {
     const first = tick(initialState('s', calibration()), { now: T0 + 5_000, agents, config: cfg })
     const b = launchOne(first.state, L, agents)
     const c = measure(b.state, b.id, L + 1_000, PING)
-    const e = helperEnded(c.state, { helperId: '__proto__', sums: WHOLE, model: MODEL, at: N, listAt: N, config: cfg })
+    const e = helperEnded(c.state, { helperId: '__proto__', row: row(N, { sums: WHOLE }, '__proto__'), at: N })
     expect(one(returns(e.logs)).kept).toBe('whole')
   })
 })
