@@ -31,7 +31,7 @@ printf '#!/bin/sh\nexit 0\n' >"$work/tools/trufflehog"
 chmod +x "$work/tools/trufflehog"
 PATH="$work/tools:$PATH"
 export PATH
-cp "$root/bin/typecheck.sh" "$work/repo/bin/"
+cp "$root/bin/typecheck.sh" "$root/bin/check-private.sh" "$root/bin/check-private.py" "$work/repo/bin/"
 cp -R "$root/agent-keepalive" "$work/repo/"
 ln -s "$root/node_modules" "$work/repo/node_modules"
 git init -q -b main "$work/repo"
