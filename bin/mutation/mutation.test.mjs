@@ -294,8 +294,16 @@ else {
     assert.match(summary, /\| 1 \| <code>1 &lt; 2<\/code> to <code>1 &lt;= 2<\/code> \| caught \|/)
     assert.match(summary, /\| 2 \| <code>3 &lt; 4<\/code> to <code>3 &lt;= 4<\/code> \| survived \|/)
     assert.match(summary, /\| 3 \| <code>5 &lt; 6<\/code> to <code>5 &lt;= 6<\/code> \| timed out \|/)
+    // the log holds the same table: the summary cannot be read from the command line
+    assert.ok(reported.stdout.includes(summary))
     // the work copies never touch the plugin
     assert.equal(readFileSync(join(dir, 'agent-keepalive', 'hooks', 'core', 'a.ts'), 'utf8'), SOURCE)
+  })
+
+  test('the folder of an output file is made when it is missing', t => {
+    const { dir, cli } = fixture(t)
+    const planned = cli(['plan', '--out', join(dir, 'tmp', 'plan.json'), '--only', 'hooks/core/a.ts'])
+    assert.equal(planned.status, 0, planned.stdout + planned.stderr)
   })
 
   test('a broken base fails the plan', t => {
