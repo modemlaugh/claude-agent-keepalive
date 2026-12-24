@@ -1477,7 +1477,8 @@ It must hold:
   changed;
 - the first word `saved`: the same, and give no number of its own;
 - the number of days: the second word, passed to `look` as a number; none, no
-  `days`. When it is not a whole number from 1 to 365, say the range and stop;
+  `days`. When it is not a whole number from 1 to 365, written in digits, say the
+  range and stop. This is settled before any tool is looked for or called;
 - the tool's full name. When it is not listed, look for it with ToolSearch.
   When it is not there either, tell the user to type the command again, and
   that the plugin needs Claude Code 2.1.339 or later;
