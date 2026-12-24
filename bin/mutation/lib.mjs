@@ -80,20 +80,36 @@ export function fileTimes(output) {
 }
 
 /**
- * the test files to run for a change in `file`, stage by stage: first the
- * quick tests named for the file, then all the others. a change is caught by
- * the first stage that fails, and survives only after all of them.
+ * the test files to run for a change in `file`, stage by stage: the quick tests
+ * named for the file, then all quick tests, then the slow ones. a change is
+ * caught by the first stage that fails, and survives only after all of them.
+ * the last two are the same for every file.
  */
 export function stagesFor(file, tests, times) {
   const [, core, name] = /^hooks\/(core\/)?(.*)\.ts$/.exec(file) ?? []
-  const area = name === 'index' || name === 'register' ? '' : `${name}-`
+  // a test's area is the last word of the file's name: `session-switch.ts` has
+  // `switch-core-*`
+  const word = name?.split('-').at(-1)
+  const area = word === 'index' || word === 'register' ? '' : `${word}-`
   const prefix = `${area}${core ? 'core' : 'engine'}-`
-  const first = tests.filter(t => t.startsWith(prefix) && (times[t] ?? 0) < QUICK_MS)
-  return [first, tests.filter(t => !first.includes(t))].filter(stage => stage.length > 0)
+  const quick = tests.filter(t => (times[t] ?? 0) < QUICK_MS)
+  const named = quick.filter(t => t.startsWith(prefix))
+  const slow = tests.filter(t => !quick.includes(t))
+  // when the named tests are all the quick ones, one run of them is enough
+  return [named, named.length < quick.length ? quick : [], slow].filter(stage => stage.length > 0)
 }
 
-export const shardsFor = (count, secondsEach, secondsPerJob) =>
-  Math.min(MAX_JOBS, Math.ceil((count * secondsEach) / secondsPerJob))
+/**
+ * the jobs of a run. each gets so many changes that it ends inside its budget
+ * although every change needs all the tests, on a machine half as quick as the
+ * one that timed `fullMs`, one run of all tests. one change's time is left for
+ * the runs without a change. past `MAX_JOBS` the jobs get more.
+ */
+export function shardsFor(count, fullMs, budgetSeconds) {
+  const each = (2 * Math.max(fullMs, 1)) / 1000
+  const perJob = Math.max(1, Math.floor(budgetSeconds / each) - 1)
+  return Math.min(MAX_JOBS, Math.ceil(count / perJob))
+}
 
 export const partsFor = (count, secondsEach, secondsPerJob) =>
   Math.max(1, Math.ceil((count * secondsEach) / (MAX_JOBS * secondsPerJob)))

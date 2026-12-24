@@ -26,11 +26,8 @@ import { applyMutant, mutantsOf } from './mutants.mjs'
 
 const PLUGIN = 'agent-keepalive'
 // the mean time of one change on a standard runner, over a large run: 4 s in the
-// core, more in the wiring. it sizes the jobs and the parts
+// core, more in the wiring. it sizes the parts
 const SECONDS_EACH = 12
-// small, so that a job whose changes all need all the tests (50 s each) still
-// ends inside its budget on a pull request
-const SECONDS_PER_JOB = 150
 // what one job of a run over the whole code is filled with, of its hour
 const SECONDS_PER_WHOLE_JOB = 2400
 
@@ -46,7 +43,8 @@ const { positionals, values } = parseArgs({
     plan: { type: 'string' },
     shard: { type: 'string' },
     results: { type: 'string' },
-    budget: { type: 'string', default: '600' },
+    // seconds of a job: `run` starts no change after them, and `plan` sizes by them
+    budget: { type: 'string', default: '720' },
     'min-limit': { type: 'string', default: '30' },
   },
 })
@@ -149,6 +147,7 @@ async function plan(work) {
   }
 
   let times = {}
+  let fullMs = 0
   if (mutants.length > 0) {
     const run = await runTests(copyOf(work, 'base', testFiles()), 600_000)
     const verdict = classify(run)
@@ -156,9 +155,10 @@ async function plan(work) {
       throw new Error(`the tests do not pass without a change (${verdict}):\n${tail(run.output)}`)
     }
     times = fileTimes(run.output)
+    fullMs = run.ms
   }
 
-  const shards = shardsFor(mutants.length, SECONDS_EACH, SECONDS_PER_JOB)
+  const shards = shardsFor(mutants.length, fullMs, Number(values.budget))
   writeFileSync(values.out, JSON.stringify({ title, shards, times, mutants }))
   console.log(`${title}: ${mutants.length} changes in ${shards} jobs`)
   if (process.env.GITHUB_OUTPUT) {

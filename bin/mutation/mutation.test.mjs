@@ -6,7 +6,7 @@ import { stripTypeScriptTypes } from 'node:module'
 import { tmpdir } from 'node:os'
 import { dirname, join } from 'node:path'
 import { describe, test } from 'node:test'
-import { fileURLToPath } from 'node:url'
+import { fileURLToPath, pathToFileURL } from 'node:url'
 import {
   changedLines,
   classify,
@@ -204,18 +204,24 @@ describe('the verdict of a test run', () => {
 
 const TESTS = [
   'core-a.test.ts', 'core-slow.test.ts', 'engine-a.test.ts', 'optimize-core-a.test.ts',
-  'optimize-engine-a.test.ts', 'reminder-core-a.test.ts', 'reminder-engine-a.test.ts',
+  'optimize-engine-a.test.ts', 'reminder-core-a.test.ts', 'reminder-engine-a.test.ts', 'switch-core-a.test.ts',
 ]
 
 describe('which tests first', () => {
   const times = { 'core-slow.test.ts': 9000, 'core-a.test.ts': 100 }
+  const quick = TESTS.filter(t => t !== 'core-slow.test.ts')
   const first = file => stagesFor(file, TESTS, times)[0]
 
-  test('the quick tests of the file, then all the others', () => {
-    assert.deepEqual(stagesFor('hooks/core/index.ts', TESTS, times), [
-      ['core-a.test.ts'],
-      TESTS.filter(t => t !== 'core-a.test.ts'),
-    ])
+  test('the quick tests of the file, then all quick tests, then the slow ones', () => {
+    assert.deepEqual(stagesFor('hooks/core/index.ts', TESTS, times), [['core-a.test.ts'], quick, ['core-slow.test.ts']])
+  })
+  test('the last two stages are the same for every file, so a job runs them without a change once', () => {
+    const [, ...index] = stagesFor('hooks/core/index.ts', TESTS, times)
+    const [, ...register] = stagesFor('hooks/register.ts', TESTS, times)
+    assert.deepEqual(index, register)
+  })
+  test('no stage runs the same tests again', () => {
+    assert.deepEqual(stagesFor('hooks/core/a.ts', ['a-core-a.test.ts'], {}), [['a-core-a.test.ts']])
   })
   test('each file of the plugin', () => {
     assert.deepEqual(first('hooks/core/optimize.ts'), ['optimize-core-a.test.ts'])
@@ -224,8 +230,11 @@ describe('which tests first', () => {
     assert.deepEqual(first('hooks/optimize.ts'), ['optimize-engine-a.test.ts'])
     assert.deepEqual(first('hooks/reminder.ts'), ['reminder-engine-a.test.ts'])
   })
-  test('a new file runs all the tests at once', () => {
-    assert.deepEqual(stagesFor('hooks/core/new.ts', TESTS, times), [TESTS])
+  test('the area of a file is the last word of its name', () => {
+    assert.deepEqual(first('hooks/core/session-switch.ts'), ['switch-core-a.test.ts'])
+  })
+  test('a file with no tests of its own runs all quick tests first', () => {
+    assert.deepEqual(stagesFor('hooks/core/new.ts', TESTS, times), [quick, ['core-slow.test.ts']])
   })
   test('the time of each test file in a run', () => {
     const output = 'tests/a.test.ts:\n(pass) one [1.50ms]\n(pass) two [2.00s]\n\ntests/b.test.ts:\n(pass) three [0.50ms]\n'
@@ -236,12 +245,21 @@ describe('which tests first', () => {
 describe('parts and jobs', () => {
   const list = Array.from({ length: 10 }, (_, i) => i)
 
+  // a run of all tests takes 60 s, so 120 s on a machine half as quick: 6 fit in
+  // 720 s, and one of the 6 is left for the runs without a change
+  test('a job gets the changes that fit its budget when each needs all the tests', () => {
+    assert.equal(shardsFor(5, 60_000, 720), 1)
+    assert.equal(shardsFor(6, 60_000, 720), 2)
+    assert.equal(shardsFor(59, 59_800, 720), 12)
+    assert.equal(shardsFor(29, 60_000, 3600), 1)
+    // a run of all tests that passes the budget still gets one change a job
+    assert.equal(shardsFor(3, 500_000, 720), 3)
+  })
   // with the job that plans and the one that reports, a run has at most 20
-  test('one job for a small run, never more than 18 that test', () => {
-    assert.equal(shardsFor(0, 10, 300), 0)
-    assert.equal(shardsFor(1, 10, 300), 1)
-    assert.equal(shardsFor(61, 10, 300), 3)
-    assert.equal(shardsFor(100000, 10, 300), 18)
+  test('no job for no change, never more than 18 that test', () => {
+    assert.equal(shardsFor(0, 0, 720), 0)
+    assert.equal(shardsFor(1, 0, 720), 1)
+    assert.equal(shardsFor(100000, 60_000, 720), 18)
   })
   test('a whole run that does not fit is cut into parts', () => {
     assert.equal(partsFor(100, 10, 3000), 1)
@@ -297,6 +315,17 @@ describe('the summary', () => {
     const { markdown } = summaryOf({ title: 'T', mutants: many, results: many.map(m => ({ id: m.id, result: 'caught' })), finished: 1, shards: 1, errors: [] })
     assert.ok(Buffer.byteLength(markdown) < 1024 * 1024)
     assert.match(markdown, /rows? left out/)
+  })
+})
+
+describe('the workflow', () => {
+  const workflow = readFileSync(join(ROOT, '.github', 'workflows', 'mutation.yml'), 'utf8')
+
+  test('a job of a pull request has 720 s of work and 17 minutes, and the plan sizes by it', () => {
+    assert.match(workflow, /^  BUDGET: \$\{\{ github\.event_name == 'pull_request' && 720 \|\| 3120 \}\}$/m)
+    assert.match(workflow, /timeout-minutes: \$\{\{ github\.event_name == 'pull_request' && 17 \|\| 60 \}\}/)
+    assert.equal(workflow.match(/cli\.mjs plan .*--budget "\$BUDGET"/g).length, 2)
+    assert.match(workflow, /--out "results-\$SHARD\.jsonl" --budget "\$BUDGET"/)
   })
 })
 
@@ -361,6 +390,45 @@ else {
     const { dir, cli } = fixture(t)
     const planned = cli(['plan', '--out', join(dir, 'tmp', 'plan.json'), '--only', 'hooks/core/a.ts'])
     assert.equal(planned.status, 0, planned.stdout + planned.stderr)
+  })
+
+  // a stand-in for the clock and the runner: all tests pass, and each run of the
+  // runner moves the clock by RUN_MS. so every change needs all the tests
+  function timed(t) {
+    const { dir, cli } = fixture(t)
+    const lines = Array.from({ length: 4 }, (_, i) => `export const n${i} = () => 1 < 2\n`)
+    writeFileSync(join(dir, 'agent-keepalive', 'hooks', 'core', 'a.ts'), lines.join(''))
+    writeFileSync(join(dir, 'runner'), `#!/bin/bash
+echo "$RUN_MS" >> "$CLOCK"
+printf 'tests/a-core-a.test.ts:\\n(pass) t [1.00ms]\\n\\n 1 pass\\n 0 fail\\n'
+`)
+    writeFileSync(join(dir, 'clock.mjs'), `import { existsSync, readFileSync } from 'node:fs'
+const file = process.env.CLOCK
+Date.now = () => (existsSync(file) ? readFileSync(file, 'utf8').split('\\n').reduce((sum, ms) => sum + Number(ms), 0) : 0)
+`)
+    const clocked = (ms, args) => {
+      rmSync(join(dir, 'clock'), { force: true })
+      return cli(args, { RUN_MS: String(ms), CLOCK: join(dir, 'clock'), NODE_OPTIONS: `--import ${pathToFileURL(join(dir, 'clock.mjs'))}` })
+    }
+    return { dir, clocked }
+  }
+  const jobsOf = dir => JSON.parse(readFileSync(join(dir, 'plan.json'), 'utf8')).shards
+
+  test('a job ends in its budget on a machine half as quick, though each change needs all tests', t => {
+    const { dir, clocked } = timed(t)
+    const plan = ['plan', '--out', join(dir, 'plan.json'), '--only', 'hooks/core/a.ts']
+    assert.equal(clocked(59_800, [...plan, '--budget', '3600']).status, 0)
+    assert.equal(jobsOf(dir), 1)
+    // the budget of a job is 720 s when none is given
+    const planned = clocked(59_800, plan)
+    assert.equal(planned.status, 0, planned.stdout + planned.stderr)
+    assert.equal(jobsOf(dir), 3)
+    for (let shard = 1; shard <= jobsOf(dir); shard++) {
+      const ran = clocked(119_600, ['run', '--plan', join(dir, 'plan.json'), '--shard', `${shard}`, '--out', join(dir, 'results', `${shard}.jsonl`)])
+      assert.equal(ran.status, 0, ran.stdout + ran.stderr)
+    }
+    const reported = clocked(0, ['report', '--plan', join(dir, 'plan.json'), '--results', join(dir, 'results')])
+    assert.match(reported.stdout, /^\| all \| 0 \| 12 \| 0 \| 0 \|$/m)
   })
 
   test('a broken base fails the plan', t => {

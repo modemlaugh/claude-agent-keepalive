@@ -20,6 +20,11 @@ on:
 permissions:
   contents: read
 
+env:
+  # the seconds of work of one job that tests, under its time limit: what is
+  # left counts as not run. the plan sizes the jobs by them
+  BUDGET: ${{ github.event_name == 'pull_request' && 720 || 3120 }}
+
 concurrency:
   group: mutation-${{ github.event.pull_request.number || github.run_id }}
   cancel-in-progress: true
@@ -54,9 +59,9 @@ jobs:
           ONLY: ${{ inputs.only }}
         run: |
           if [ "$GITHUB_EVENT_NAME" = pull_request ]; then
-            node bin/mutation/cli.mjs plan --out plan.json --base 'HEAD^1'
+            node bin/mutation/cli.mjs plan --out plan.json --budget "$BUDGET" --base 'HEAD^1'
           else
-            node bin/mutation/cli.mjs plan --out plan.json --part "$PART" --only "$ONLY"
+            node bin/mutation/cli.mjs plan --out plan.json --budget "$BUDGET" --part "$PART" --only "$ONLY"
           fi
       - name: Keep the plan
         uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
@@ -70,7 +75,7 @@ jobs:
     needs: plan
     if: needs.plan.outputs.count != '0'
     runs-on: ubuntu-latest
-    timeout-minutes: ${{ github.event_name == 'pull_request' && 15 || 60 }}
+    timeout-minutes: ${{ github.event_name == 'pull_request' && 17 || 60 }}
     strategy:
       fail-fast: false
       matrix:
@@ -93,8 +98,6 @@ jobs:
       - name: Test the changes
         env:
           SHARD: ${{ matrix.shard }}
-          # seconds, under the job's time limit: what is left counts as not run
-          BUDGET: ${{ github.event_name == 'pull_request' && 600 || 3120 }}
         run: >-
           node bin/mutation/cli.mjs run --plan plan.json --shard "$SHARD"
           --out "results-$SHARD.jsonl" --budget "$BUDGET"
