@@ -137,7 +137,7 @@ function cleaned(path: string, { home }: Places): string {
 /** a name of more than 200 characters (code points) keeps its first 99 and its last 100 */
 function cut(name: string): string {
   // a code point has at most two code units, so these hold more than 200 if the name does
-  const head = [...name.slice(0, 402)] // proof
+  const head = [...name.slice(0, 402)]
   if (head.length <= 200) return name
   return `${head.slice(0, 99).join('')}…${[...name.slice(-200)].slice(-100).join('')}`
 }
@@ -260,7 +260,7 @@ export function logReader(path: string, since: number): LogReader {
     const whole = length + last.length
     if (whole > 0) {
       const row = rowOf(() => (pieces.length === 0 ? last : joined([...pieces, last], whole)), decoder, since)
-      if (row === 'broken') broken += 1 // proof
+      if (row === 'broken') broken += 1
       else if (row !== null) {
         const request = requests.get(row.id)
         if (request) addRow(request, row)
@@ -347,7 +347,7 @@ function waitBetween(first: LogRequest, second: LogRequest, before: Ttl): Wait |
   const ms = second.start - first.end
   const cached = first.read + first.write
   if (ms < DEFAULT_CONFIG.ttlMs) return undefined
-  if (first.model === undefined || second.model !== first.model) return undefined // proof
+  if (first.model === undefined || second.model !== first.model) return undefined
   if (cached <= SMALL_CACHE) return undefined
   // less than half of it sent: the conversation was compacted or cleared
   if (2 * (second.read + second.write + second.input) < cached) return undefined
@@ -397,7 +397,7 @@ export function runsOf(logs: readonly Log[]): { runs: Run[]; neverWrote: number 
     const ordered = [...log.requests].sort((a, b) => a.start - b.start)
     const isHelper = isUnderSubagents(log.path)
     const helpers = ordered.filter((request) => isHelper || request.isSidechain)
-    const others = ordered.filter((request) => !(isHelper || request.isSidechain)) // proof
+    const others = ordered.filter((request) => !(isHelper || request.isSidechain))
     for (const run of [runOf(log.path, kindOf(others), others, owners), runOf(log.path, 'helper', helpers, owners)]) {
       if (run === 'never-wrote') neverWrote += 1
       else if (run) runs.push(run)
@@ -519,7 +519,7 @@ function byModel({ requests }: Run): Map<string | undefined, RunRequest[]> {
   const models = new Map<string | undefined, RunRequest[]>()
   for (const request of requests) {
     const of = models.get(request.model)
-    if (of) of.push(request) // proof
+    if (of) of.push(request)
     else models.set(request.model, [request])
   }
   return models
@@ -620,7 +620,7 @@ function analysisFrom(runs: readonly Run[], places: Places, numbers: Map<Run, Me
     runs: runs.length,
     kinds: KIND_ORDER.flatMap((kind) => {
       const members = runs.filter((run) => kindOfRow(run) === kind)
-      return members.length > 0 ? [rowFor(kind, members.map((run) => whole(run, undefined)))] : [] // proof
+      return members.length > 0 ? [rowFor(kind, members.map((run) => whole(run, undefined)))] : []
     }),
     models: listOf(
       runs.flatMap((run) => numbers.get(run)!.models.map(({ key, stats }) => ({ run, stats, key }))),
@@ -752,7 +752,7 @@ function partsFrom(runs: readonly Run[], places: Places, { until, days }: Audit,
   for (const run of runs) {
     const line = `${JSON.stringify(runLine(run, folderOf(run), places, numbers.get(run)!))}\n`
     const bytes = encoder.encode(line).length
-    if (size + bytes > room && size > 0) { // proof
+    if (size + bytes > room && size > 0) {
       parts.push([])
       size = 0
     }
@@ -949,7 +949,7 @@ const written = (cost: number): string => millions(cost / COST_UNITS)
 /** the cells that each table ends with */
 function numberCells({ runs, requests, waits, lostWaits, lostTokens, days, now, at }: Row): string[] {
   const { '5m': short, '1h': hour } = runs
-  return [ // proof
+  return [
     short && hour ? `${WORDS['5m']} (${counted(short)}), ${WORDS['1h']} (${counted(hour)})` : WORDS[hour ? '1h' : '5m'],
     counted(short + hour),
     counted(requests),

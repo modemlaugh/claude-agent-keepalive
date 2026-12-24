@@ -136,7 +136,7 @@ async function startSession($: EngineInterface) {
   isSessionChanging = false
   await claimState($, session, calibration)
   // another copy holds the session's state: this one sits the session out.
-  if (core === null || isReplaced) return // proof
+  if (core === null || isReplaced) return
   if (didReadCalibration && (core.calibration.unshared !== undefined || calibration?.unshared !== undefined)) {
     core.calibration.unshared = mergeUnshared(core.calibration.unshared, calibration?.unshared, { now: await $.clock.now(), config: CONFIG })
   }
@@ -276,7 +276,7 @@ const sessionEnded: Hook<'session.end'> = async ($, e, next) => {
   // each end takes back the OK to read the session logs.
   sessionOver()
   const result = await next(e)
-  if (e.reason === 'clear' || e.reason === 'resume') { // proof
+  if (e.reason === 'clear' || e.reason === 'resume') {
     isSessionChanging = true
     try {
       await followSession($)
@@ -369,7 +369,7 @@ function viewOf(info: AgentInfo): AgentView {
     if (request.cacheTtl !== undefined) view.lastRequest.cacheTtl = request.cacheTtl
   }
   const tool = toolsInProgress.get(info.id)?.at(-1)
-  if (tool !== undefined) view.pendingTool = { ...tool } // proof
+  if (tool !== undefined) view.pendingTool = { ...tool }
   return view
 }
 
@@ -446,7 +446,7 @@ const toolCalled: Hook<'tool.call'> = async (_$, e, next) => {
 function pendingOf(input: Record<string, unknown>): PendingTool {
   const tool: PendingTool = { name: String(input.tool) }
   if (input.tool !== 'Bash') return tool
-  if (typeof input.timeout === 'number' && Number.isFinite(input.timeout)) tool.timeoutMs = input.timeout // proof
+  if (typeof input.timeout === 'number' && Number.isFinite(input.timeout)) tool.timeoutMs = input.timeout
   if (typeof input.run_in_background === 'boolean') tool.background = input.run_in_background
   return tool
 }
@@ -516,7 +516,7 @@ async function saveNow($: EngineInterface): Promise<boolean> {
     savedState = null
     try {
       const id = await $.session.id()
-      if (core !== null && typeof id === 'string' && id !== '' && id !== core.session) adoptSession(id) // proof
+      if (core !== null && typeof id === 'string' && id !== '' && id !== core.session) adoptSession(id)
     } catch {
       // the id is read again at the next tick.
     }
@@ -596,7 +596,7 @@ function writeLog($: EngineInterface, logs: readonly LogRecord[]): Promise<void>
   if (logs.length === 0 || path === null) return Promise.resolve()
   const lines = logs.map(one => JSON.stringify(one))
   logQueue = logQueue.then(() => appendLines($, path, lines)).catch(() => undefined)
-  return logQueue // proof
+  return logQueue
 }
 
 // read, append, keep the last lines, write. a file that cannot be read counts
