@@ -133,33 +133,10 @@ did not. The plugin covers subagents. Agent-team teammates are not tested yet.
 /plugin install agent-keepalive@claude-agent-keepalive
 ```
 
-To get new versions by themselves, turn on auto-update: in `/plugin`, open the
-**Marketplaces** tab and select `claude-agent-keepalive`. Claude Code leaves it
-off for marketplaces like this one, and a plugin cannot change that.
-
-To update by hand, run this in a terminal:
-
-```
-claude plugin marketplace update claude-agent-keepalive
-claude plugin update agent-keepalive@claude-agent-keepalive
-```
-
-After an update, a running session needs `/reload-plugins` or a restart.
-
-To turn it off, disable or uninstall it in `/plugin`.
-
-## What you see
-
-- While the plugin keeps at least one helper's cache warm, the status line
-  ends with ♨️ and the number of those helpers.
-- A ping is one model request, and starts no agent. The helper and its parent
-  get no message and no notice from it.
-- When an audit of your cache settings is due, a pop-up says so as a session
-  starts, at most once a day ("The reminder" above).
-- Each ping, each helper the plugin stops or skips, and each change it learns
-  (its ping time, an agent type it stops pinging in a project) is logged as
-  one JSON line in the plugin's data folder, `logs/<session id>.jsonl`: names
-  and numbers only, never the text of a message.
+The [install guide](docs/install.md) says how to update by hand or
+automatically, how to turn the plugin off or remove it, and what the mark in the
+status line and the log mean. The [changelog](CHANGELOG.md) lists what each
+release changed.
 
 ## License
 
