@@ -1,9 +1,9 @@
 // docs/design.md, "Runs": the logs to the runs, with their kinds, the log that
 // owns each request, the lifetimes and the waits.
 import { describe, expect, test } from 'claude-code/testing'
-import { runsOf } from '../hooks/core/optimize'
+import { analysisOf, runsOf } from '../hooks/core/optimize'
 import type { Log, Run } from '../hooks/core/optimize'
-import { T, read, row } from './optimize-fixtures'
+import { T, places, read, row } from './optimize-fixtures'
 
 const ids = (run: Run) => run.requests.map((r) => r.id)
 const ttls = (run: Run) => run.requests.map((r) => r.ttl)
@@ -297,6 +297,15 @@ describe('A wait', () => {
 
   test('loses no more tokens than were in the cache', () => {
     expect(waitOf(written, row('B', 400, { w: 5000 }))?.lost).toBe(2000)
+  })
+
+  test('loses only what it did not read, in the report\'s tokens and in the cost at one hour', () => {
+    // a part was read, and more was written than the rest of the cache
+    const run = one(row('A', 0, { w: 100_000 }), row('B', 600, { r: 20_000, w: 85_000 }))
+    expect(run.requests[1]!.wait?.lost).toBe(80_000)
+    const [kind] = analysisOf([run], places).kinds
+    // in fortieths: 80 for each written token and 2 for each read one, less 78 for each lost one
+    expect([kind!.lostTokens, kind!.at['1h']]).toEqual([80_000, 8_600_000])
   })
 
   test('keeps the lifetime of the request before it', () => {
