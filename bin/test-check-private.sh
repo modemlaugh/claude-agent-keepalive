@@ -172,6 +172,11 @@ want('an added line, whatever the diff settings', 1, 'HEAD', cwd='src', has=['"d
 save('base\n' + mail + '\nmore\n')
 want('an old line, whatever the diff settings', 0, 'HEAD', cwd='src',
      env=dict(os.environ, GIT_DIFF_OPTS='--unified=5'))
+repo(); save('a\n\n\n\nb\nc\nd\n')
+for key, value in [('diff.interHunkContext', '9'), ('diff.suppressBlankEmpty', 'true')]:
+    git('config', key, value)
+save('A\n\n\n\nb\nc\n' + mail + '\n')
+want('an added line after blank lines of context', 1, 'HEAD', has=['"data":7 email'])
 repo(); save('a\nb\nc\nd\ne\n'); git('checkout', '-qb', 'side'); save(mail + '\nb\nc\nd\ne\n')
 git('checkout', '-q', 'main'); save('a\nb\nc\nd\nE\n'); git('merge', '-q', '--no-ff', '-m', 'merge', 'side')
 want('a merge takes a line of one side', 0, 'HEAD')
@@ -190,7 +195,8 @@ one('an address after =', 1, 'email=' + mail + '\n')
 for name, value in [('--home-dir', 'tool --home-dir DIR'), ('--users-file', 'tool --users-file x'),
                     ('--home-bg', ':root { --home-bg: #fff; }'),
                     ('./home', 'import x from ".' + home + 'index"'),
-                    ('../home', 'import x from "..' + home + 'index"'),
+                    ('var(--home-bg)', 'color: var(--home-bg)'),
+                    ('a word with home or users in it', 'smart-home-app power-users-only nav--users-list'),
                     ('a lower-case route', 'fetch("/' + 'users/profile")'),
                     ('an ssh clone url', 'git clone git' + at + 'github.com:owner/repo.git'),
                     ('a retina image', '<img src="logo' + at + '2x.png">')]:
@@ -204,7 +210,17 @@ for name, value in [('wsl', '/mnt/c' + users), ('git bash', '/c' + users),
                     ('a unc path, escaped', slash * 4 + 'server' + slash * 2 + 'Users' + slash * 2),
                     ('windows in lower case', 'c:' + slash + 'users' + slash),
                     ('the windows folder form', 'C-' + '-Users-'),
+                    ('the windows folder form in lower case', 'c-' + '-users-'),
+                    ('the windows folder form of a long path', '----C-' + '-Users-'),
                     ('the folder form of wsl', '-mnt-c-' + 'Users-'),
+                    ('the folder form of the macos data volume', '-System-Volumes-Data-' + 'Users-'),
+                    ('the folder form inside another, macos', '-private-tmp-claude-501-' + '-Users-'),
+                    ('the folder form inside another, linux', '-tmp-claude-1000-' + '-home-'),
+                    ('a relative path', '../../..' + home),
+                    ('a relative path, one folder up', '..' + home),
+                    ('an editor link, linux', 'vscode://file' + home),
+                    ('a drive behind a share', slash * 2 + 'server' + slash + 'c$' + slash + 'Users' + slash),
+                    ('a linux home behind a share', slash * 2 + 'wsl$' + slash + 'Ubuntu' + slash + 'home' + slash),
                     ('after an ellipsis', '...' + home)]:
     one('home path: ' + name, 1, 'p=' + value + 'madeup\n')
 

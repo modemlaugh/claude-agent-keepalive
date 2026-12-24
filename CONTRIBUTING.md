@@ -41,10 +41,11 @@ such as an image or an archive with zero bytes in it, is checked by its name
 only, and the output says how many such files there were.
 
 The check's exceptions, each with its reason, are in `bin/check-private.py`. It
-cannot tell a web route of the form `/home/<word>` from a home folder. To let
-such a text pass, add a line with its reason there: the folder's name to
-`PLACEHOLDERS`, or an address to `ADDRESSES`. A folder's name then passes in
-every path. A name on your list has no exception.
+cannot tell a web route of the form `/home/<word>`, or a word such as
+`nav--home-<word>`, from a home folder. To let such a text pass, add a line with
+its reason there: the folder's name to `PLACEHOLDERS`, or an address to
+`ADDRESSES`. A folder's name then passes in every path. A name on your list has
+no exception.
 
 ## Run the checks
 

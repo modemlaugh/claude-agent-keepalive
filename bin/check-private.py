@@ -17,16 +17,18 @@ PATH = re.compile(
     # macos, also as wsl, git bash or an editor link write it. its capital
     # tells it from a web route.
     r'/' + r'Users/' + NAME
-    # linux. not after a letter or a digit, as in a url, and not in ./ or ../
-    + r'|(?<![A-Za-z0-9])(?<!(?<!\.)\.)(?<!(?<!\.)\.\.)/' + r'home/' + NAME
-    # windows: with a drive, or on a share. backslashes may be escaped.
+    # linux. not after a letter or a digit, as in a url, unless it is an
+    # editor link, and not in ./
+    + r'|(?:(?<![A-Za-z0-9])(?<!(?<!\.)\.)|(?<=://file))/' + r'home/' + NAME
+    # windows: with a drive, or with backslashes, which may be escaped.
     + r'|\b(?i:[a-z]:(?:\\+|/)' + r'Users(?:\\+|/))' + NAME
-    + r'|(?<!\\)\\{2,}[\w.$-]+(?i:\\+' + r'Users\\+)' + NAME
-    # the form that claude code gives to a project's folder. not after a "-",
-    # as in a long option, unless it is the "-" of a windows drive. wsl puts
-    # the drive before it.
-    + r'|(?<![A-Za-z0-9-])(?:[A-Za-z]--' + r'Users|(?:-mnt-[a-z])?-(?:Users|home))-'
-    + '([' + LETTER + '._]+)')
+    + r'|(?i:\\(?:Users|home)\\+)' + NAME
+    # the form that claude code gives to a project's folder, which has a "-"
+    # for each separator. a long option begins with "--home" or "--users" too:
+    # so "home" needs a letter or a digit before its two "-", and "users" in
+    # lower case needs the letter of a drive.
+    + r'|(?:-Users|(?<![A-Za-z0-9])[A-Za-z]--(?i:users)'
+    + r'|(?:(?<![A-Za-z0-9-])|(?<=[A-Za-z0-9]-))-home)-([' + LETTER + '._]+)')
 # the part before the "@" is bounded, so that a long line stays quick. it
 # leaves out the punctuation that markdown and code put round an address.
 EMAIL = re.compile('[' + LETTER + r'.%+-]{1,64}@[^\W_]+'
@@ -104,8 +106,10 @@ def diff_adds(old, new):
         elif number and line.startswith(b'+'):
             added.add(number)
             number += 1
-        elif number and line.startswith(b' '):
-            number += 1  # context, which a setting can add despite -U0
+        elif number and line[:1] in (b' ', b''):
+            # context, which a setting can add despite -U0. another setting
+            # takes the space off a blank line.
+            number += 1
     return added
 
 
