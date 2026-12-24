@@ -1087,8 +1087,9 @@ can be after the tick that sees the new `lastRequest.at`. The sums hold every
 request of the helper so far, and go on when it is woken for another run, also
 when its row left the list in between and came back with a new start time. So
 the plugin does not need to know which run a wait is of: what came after a wait
-is always the difference of two readings of the same sums. They start over only
-with a new session id (The end of the session).
+is always the difference of two readings of the same sums. They start over with
+a new session id (The end of the session), and in a new process, where the
+plugin's state starts anew too.
 
 The **size** of a growth is `S = read + write + input`, and `P` is the prefix of
 the wait's last ping that ran. So:
@@ -1235,9 +1236,11 @@ the list cannot be read, there is no row.
 
 **In `claude -p`** the row of a helper that ran in the foreground is gone when
 its end is heard (measured on both versions; a background helper's row is still
-there). So a wait of such a helper whose return no tick saw is not measured: it
-is `unknown`, and its pings count as cost. So is a wait with no further request,
-which is `none` elsewhere.
+there). So a wait of such a helper is measured only when a tick came between the
+end of the return's answer and the end of the run. A return that is the run's
+last request, however long its answer takes, leaves the wait `unknown`, and its
+pings count as cost. So is a wait with no further request, which is `none`
+elsewhere.
 
 A run can also end while the list goes on naming the helper, for example when
 it waits for background work. Its last request then waits on, and the pings go
