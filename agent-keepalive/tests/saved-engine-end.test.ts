@@ -4,6 +4,7 @@ import { describe, expect, test } from 'claude-code/testing'
 import type { Engine } from 'claude-code/testing'
 import type { AgentInfo, On, SessionEndInput } from 'claude-code'
 import type { CoreState } from '../types'
+import { forgetSums } from '../hooks/core'
 import {
   LONG, OPUS, PLUGIN, SECOND, SESSION, T0,
   acrossReload, answer, at, callsOf, claimByNewCopy, coreState, endSession, logLines, logOf, row, session, startAgain,
@@ -220,6 +221,18 @@ describe('the `return` line', () => {
     return w
   }, async ($, on, kept) => {
     const { w } = await start($, on, { kept })
+    w.agents = [helper(WHOLE, { at: T0 + 331 * SECOND })]
+    await at(w, 340 * SECOND)
+    expect(returns(w).map(one => [one.kept, one.pings])).toEqual([['whole', 1]])
+  })
+
+  acrossReload('a wait whose sums were just forgotten goes on after a reload', { timeoutMs: LONG }, async ($, on, kept) => {
+    const { w } = await pinged($, on, { kept })
+    claimByNewCopy(w, forgetSums)
+    return w
+  }, async ($, on, kept) => {
+    const { w } = await start($, on, { kept })
+    await at(w, 285 * SECOND)
     w.agents = [helper(WHOLE, { at: T0 + 331 * SECOND })]
     await at(w, 340 * SECOND)
     expect(returns(w).map(one => [one.kept, one.pings])).toEqual([['whole', 1]])

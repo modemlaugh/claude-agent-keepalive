@@ -446,8 +446,9 @@ function openWait(state: CoreState, h: HelperState, row: AgentView, now: number)
   waits[id] = strip<WaitState>({ id, helper: h.id, gen: h.gen, model: h.model, ttl: h.ttl, first: h.first, ran: 0, spent: 0, base: baselineOf(state, row, h.gen, h.model), seenAt: now })
 }
 
-/** what a tick's list says of each wait: its sums before the return and after it */
-function readWaits(state: CoreState, now: number, rows: ReadonlyMap<string, AgentView>): void {
+/** what a tick's list says of each wait: its sums before the return and after it. `since`: from when the plugin hears
+ * the end of each run */
+function readWaits(state: CoreState, now: number, since: number, rows: ReadonlyMap<string, AgentView>): void {
   for (const w of waitsOf(state)) {
     const row = rows.get(w.helper)
     if (row === undefined || isEnded(row.status)) {
@@ -482,9 +483,14 @@ function readWaits(state: CoreState, now: number, rows: ReadonlyMap<string, Agen
     }
     w.after = row.sums
     if (hasItselfOnly(w)) {
-      // the waiting request's response ended only now: what comes on top of it is the return
-      w.base = { ...w.after!, tokens: 0 }
-      delete w.after
+      if (w.gen < since) {
+        // the plugin can have missed the end of this request's run, and then this can be a small return
+        w.done = true
+      } else {
+        // the waiting request's response ended only now: what comes on top of it is the return
+        w.base = { ...w.after!, tokens: 0 }
+        delete w.after
+      }
     }
     strip(w)
   }
@@ -590,9 +596,11 @@ export function endWaits(state: CoreState, at: number): Logged {
   return { state: s, logs }
 }
 
-/** the session changed within the process: the list's sums start over, so those read before say nothing */
+/** the sums read so far say nothing any more: the session changed within the process, so the list's start over, or the
+ * plugin missed the end of a run. what it hears counts again from the next tick on */
 export function forgetSums(state: CoreState): CoreState {
   const s = copyOf(state)
+  s.since = null
   for (const h of Object.values(s.helpers)) delete h.first
   for (const w of waitsOf(s)) {
     const wait = s.waits![w.id]!
@@ -690,10 +698,14 @@ function startGeneration(
 
 export function tick(state: CoreState, input: TickInput): TickOutput {
   const { now, agents, config } = input
-  const s = copyOf(state)
+  // a new copy ticks at most two ticks after the one it replaced, and a little later under load. after a longer
+  // pause the plugin was off, and heard no end of a run
+  const wasOff = input.firstTick === true && state.lastTickAt !== undefined && now - state.lastTickAt > 3 * config.tickMs
+  const s = wasOff ? forgetSums(state) : copyOf(state)
   if (input.project !== undefined) s.project = input.project
-  // the plugin saw the start of each helper that started after this, and so each of its runs
-  s.since ??= now - config.tickMs
+  // the plugin hears the end of each run after this. so it saw each run of a helper that started later
+  const since = s.since === undefined ? now - config.tickMs : s.since ?? now
+  s.since = since
   const closedLogs: LogRecord[] = []
   const calibrateLogs: LogRecord[] = []
   const deadlineLogs: LogRecord[] = []
@@ -768,7 +780,7 @@ export function tick(state: CoreState, input: TickInput): TickOutput {
     if (h === undefined && own(firstSeen, id) === undefined) firstSeen[id] = input.firstTick ? null : s.project ?? null
     if (request !== undefined) {
       if (h === undefined) {
-        const first = row.startTime !== undefined && row.startTime >= s.since && own(s.ended ?? {}, id) === undefined ? true : undefined
+        const first = row.startTime !== undefined && row.startTime >= since && own(s.ended ?? {}, id) === undefined ? true : undefined
         h = s.helpers[id] = startGeneration(row, request, undefined, firstSeen[id] ?? undefined, first)
         delete firstSeen[id]
       } else if (request.at !== h.gen) {
@@ -807,7 +819,7 @@ export function tick(state: CoreState, input: TickInput): TickOutput {
   }
 
   // the books of the waits: before the launches, which begin new ones from this reading
-  readWaits(s, now, rows)
+  readWaits(s, now, since, rows)
 
   // 4. the due pings launch: the back-off first, then a slot. the helpers refused in this generation
   // come last, so that they keep no slot from another one; then nearest latest first, then by id

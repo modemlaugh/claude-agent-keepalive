@@ -217,8 +217,9 @@ export type CoreState = {
   waits?: Record<string, WaitState>
   /** when each helper's last run ended, by helper id */
   ended?: Record<string, number>
-  /** a helper that started before this time can have run before the plugin saw it */
-  since?: number
+  /** the plugin hears the end of each run after this time: an earlier one can have been missed. `null`: from the next
+   * tick on */
+  since?: number | null
 }
 
 /** A ping the wiring is to send. */

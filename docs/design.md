@@ -885,8 +885,9 @@ The types of a ping:
   pings; calibration; backoffUntil; backoffMs; lastTickAt?; pingsOff?; waits?;
   ended?; since? }`. `helpers` is keyed by helper id, `pings` by ping id,
   `waits` by `<helper id>@<gen>`. `pingsOff` is the session's switch: only
-  `true` means off. `ended` is when each helper's last run ended. `since` is one
-  tick before the state's first tick. A state without the last three gives
+  `true` means off. `ended` is when each helper's last run ended. `since` is the
+  time from which the plugin hears the end of each run (What the pings saved,
+  "Ends that the plugin did not hear"). A state without the last three gives
   `unknown`, not an error, and `v` stays 2.
 - `WaitState`: a wait with a ping (What the pings saved).
 
@@ -1109,7 +1110,9 @@ the wait's last ping that ran. So:
 Once the run that made the waiting request has ended, its answer has ended too,
 so any growth of at least `0.9 * P` holds the return. (The next run can leave
 out what the former one thought, and then its prompt is smaller than the
-`tokenCount`.)
+`tokenCount`.) When the plugin can have missed the end of that run, a growth no
+larger than the `tokenCount` can be either, and the wait is `unknown` (Ends that
+the plugin did not hear).
 
 **Other models.** A web tool asks another model for its summary. The list counts
 that as an entry of its own, and the counts of the run do not have it. A helper
@@ -1232,7 +1235,8 @@ has. What they are set against:
 A helper is in its first run when it started after `since`, so the plugin saw
 all of its runs, and no run of it has ended (`CoreState.ended`). The returns
 that a tick sees are the difference of two readings of the list, and need
-neither.
+neither, but for one that is no larger than the waiting request (Ends that the
+plugin did not hear).
 
 A run can also end while the list goes on naming the helper, for example when
 it waits for background work. Its last request then waits on, and the pings go
@@ -1252,10 +1256,30 @@ the second. So a wait that ended just within the lifetime can count as one that
 outlasted it, by at most the time between two ticks.
 
 A helper that leaves the list, or is listed as ended, and whose end was not
-heard by the next tick: `unknown`. When the session id changes (`/clear`, a
-resume), the list's sums start over. The plugin then drops the sums that it
-read before: a return that it had not measured is `unknown`, and so is the end
-of a helper's first run.
+heard by the next tick: `unknown`.
+
+### Ends that the plugin did not hear
+
+`since` is the time from which the plugin hears the end of each run. In a new
+state it is one tick before the first tick, which is when the plugin started.
+What is older than `since` is judged with care, since a run can have ended
+unheard:
+
+- A helper that started before it is not taken to be in its first run.
+- A wait whose request was made before it, with no end of that run heard: a
+  growth no larger than the `tokenCount` is not taken for the waiting request.
+  It can be a return that is smaller. The wait is `unknown`.
+
+`since` starts over, at the next tick, when the sums read so far say nothing any
+more (`forgetSums`). They are dropped then: a return that was not measured yet
+is `unknown`, and so is the end of a helper's first run. That is so:
+
+- When the session id changes (`/clear`, a resume): the list's sums start over.
+- At a new copy's first tick, more than three ticks after the last one of the
+  copy before it. A reload takes about two. After a longer pause the plugin was
+  turned off and on again, and heard nothing in between.
+- When a session ends for good with a pinged wait still on, for the case that
+  it goes on all the same.
 
 ### The end of the session
 
