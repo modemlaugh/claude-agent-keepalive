@@ -603,6 +603,8 @@ function forgetFirst(state: CoreState): CoreState {
 /** the plugin can have missed the end of a run: a run that ends later need not be the next one after a wait */
 export function forgetEnds(state: CoreState): CoreState {
   const s = forgetFirst(state)
+  // a state that never ticked is seconds old, or from a version that kept no `since`: its first tick sets it
+  if (state.since === undefined) delete s.since
   // that a run of each of these ended stays known
   for (const id of Object.keys(s.ended ?? {})) s.ended![id] = 0
   return s

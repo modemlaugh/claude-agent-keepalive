@@ -637,10 +637,11 @@ describe('which run a wait is of', () => {
     expect(one(returns(t.logs)).kept).toBe('whole')
   })
 
-  test('the same before the first tick: a helper that started by then is not in its first run', () => {
-    for (const forget of [forgetSums, forgetEnds]) {
-      expect([run(fresh(), T0), run(copy(forget(fresh())), T0)]).toEqual(['whole', 'unknown'])
-    }
+  test('after a /clear before the first tick, a helper that started by then is not in its first run', () => {
+    expect([run(fresh(), T0), run(copy(forgetSums(fresh())), T0)]).toEqual(['whole', 'unknown'])
+  })
+  test('a state that never ticked has missed no end, and is left as it is', () => {
+    expect(forgetEnds(fresh())).toEqual(fresh())
   })
 })
 
