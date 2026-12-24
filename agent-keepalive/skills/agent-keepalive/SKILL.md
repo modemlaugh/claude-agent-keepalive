@@ -1,8 +1,8 @@
 ---
 name: agent-keepalive
-description: An audit of the prompt cache settings, from the numbers in this computer's session logs, and a reminder to run it.
+description: An audit of the prompt cache settings, from the numbers in this computer's session logs, a reminder to run it, and the pings off or on for one session.
 disable-model-invocation: true
-argument-hint: "optimize [days] | reminder [days|on|off]"
+argument-hint: "optimize [days] | reminder [days|on|off] | off | on"
 ---
 The user typed `/agent-keepalive`. The words after it: $ARGUMENTS
 
@@ -10,7 +10,8 @@ The user typed `/agent-keepalive`. The words after it: $ARGUMENTS
 
 - The first word is exactly `optimize`: follow the steps below.
 - The first word is exactly `reminder`: the plugin answers this itself, so it is not at work in this session. Say so, and that it needs Claude Code 2.1.339 or later, or `/reload-plugins` after an update. Call no tool. Stop.
-- No word, or any other first word: name the two commands. `/agent-keepalive optimize [days]` finds where the prompt cache wastes tokens, and what would mend it. `/agent-keepalive reminder` says when the plugin reminds the user to do that; a number of days, `on` or `off` after it changes that. Call no tool. Stop.
+- The first word is exactly `off` or `on`: the plugin answers this itself, so it is not at work in this session. Say so, that nothing was changed, and that it needs Claude Code 2.1.339 or later, or `/reload-plugins` after an update. Call no tool. Stop.
+- No word, or any other first word: name the commands. `/agent-keepalive optimize [days]` finds where the prompt cache wastes tokens, and what would mend it. `/agent-keepalive reminder` says when the plugin reminds the user to do that; a number of days, `on` or `off` after it changes that. `/agent-keepalive off` stops the pings for this session, and `/agent-keepalive on` allows them again. Call no tool. Stop.
 
 The second word after `optimize` is the number of days. With none, leave `days` out. If it is not a whole number from 1 to 365, say that range and stop.
 
@@ -48,7 +49,7 @@ Read the file of numbers with a script, not whole. A long history has more than 
 Ask of each kind of run:
 
 - **Do its waits cost it?** Many lost waits on the shorter lifetime are waste. So is a longer lifetime for runs that never wait.
-- **Do the pings run?** Lost waits of helpers on five minutes are a reason to look, and no proof. When "with pings" is clearly below "as it was", the pings would have helped and did not run: some runs load no plugins. When it is not, the waits were too long for them.
+- **Do the pings run?** Lost waits of helpers on five minutes are a reason to look, and no proof. When "with pings" is clearly below "as it was", the pings would have helped and did not run: some runs load no plugins, and the user may have turned the pings off for a session (`/agent-keepalive off`). When it is not, the waits were too long for them.
 - **Who gets worse?** Look at each agent type and each folder before you advise one value for all. A sum can hide a loser. Set the value at the level that fits: everything, one project, one agent type, or what starts the runs.
 - **Does it still run?** Name a folder or an agent type for a change only if it was used on many days ("Days" in the report, `days` in the file), and also in the last days of the window. One that stopped gets no change: say when it last ran.
 - **Would it have helped?** Cut the window in two halves by its dates, the same two for every group. A run that reaches over the cut belongs to the newer half. Form the advice on the older half, and price it on the newer half. Give it only if it saves there too: a group with no runs in the newer half gets no change.
