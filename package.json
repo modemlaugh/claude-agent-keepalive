@@ -9,7 +9,7 @@
     "validate": "claude plugin validate agent-keepalive"
   },
   "devDependencies": {
-    "@anthropic-ai/claude-code": "2.1.341",
+    "@anthropic-ai/claude-code": "2.1.351",
     "typescript": "7.0.2"
   }
 }
