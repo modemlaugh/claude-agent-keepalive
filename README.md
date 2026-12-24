@@ -170,7 +170,11 @@ For version 0.4.0, the automated tests ran on Claude Code 2.1.341, and the
 install and the update from 0.3.0 passed on 2.1.358. The audit was tested
 live on 2.1.357 with Sonnet 5.6, and the reminder on 2.1.357 and 2.1.339.
 
-The pings did not change in 0.4.0. They were last tested live on 2.1.355 with
+The [live check](CONTRIBUTING.md#the-live-check) of the pings came after 0.4.0.
+It last passed on 2.1.358 with Sonnet 5.6 and on 2.1.339 with Sonnet 5.5, with
+the code that follows 0.4.0, not with the release.
+
+The pings did not change in 0.4.0. Before it, they were tested on 2.1.355 with
 Sonnet 5.6, with a helper that waited ten minutes in the foreground after a
 large last message. Before that, on 2.1.354 with Opus 5.6 and Sonnet 5.6,
 helpers of an agent type with limited tools and a helper with every tool stayed
