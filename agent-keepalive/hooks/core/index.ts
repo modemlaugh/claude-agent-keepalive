@@ -525,7 +525,8 @@ function closeWaits(state: CoreState, at: number, logs: LogRecord[], held = wait
 }
 
 /** a helper's run ended. `row` is the helper's in the list then: its sums hold every request of the helper so far, the
- * run's last one too. undefined when the list has none, as in `claude -p` */
+ * run's last one too. undefined when the list has none, as for a
+ * foreground helper of `claude -p` */
 export function helperEnded(state: CoreState, input: { helperId: string; row?: AgentView; at: number }): Logged {
   const { helperId, row, at } = input
   const s = copyOf(state)

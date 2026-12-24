@@ -1233,10 +1233,11 @@ nothing comes after it, and each wait of the helper that is still open is over:
 A return that a tick has measured stays as it was, whatever the row says. When
 the list cannot be read, there is no row.
 
-**In `claude -p`** the row of a finished helper is gone when its end is heard
-(measured on both versions). So a wait whose return no tick saw is not measured
-there: it is `unknown`, and its pings count as cost. So is a wait with no
-further request, which is `none` in the interactive program.
+**In `claude -p`** the row of a helper that ran in the foreground is gone when
+its end is heard (measured on both versions; a background helper's row is still
+there). So a wait of such a helper whose return no tick saw is not measured: it
+is `unknown`, and its pings count as cost. So is a wait with no further request,
+which is `none` elsewhere.
 
 A run can also end while the list goes on naming the helper, for example when
 it waits for background work. Its last request then waits on, and the pings go
