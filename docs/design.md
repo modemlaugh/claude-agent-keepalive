@@ -1272,10 +1272,12 @@ All hooks on `session.end` share one short bound with the engine's own work, by
 default 1.5 seconds (`next.budget`). So the plugin begins at once, beside the
 rest of the chain, and waits only for the write of these lines, and of each
 other line that is not written yet: a ping's, say, or the `return` line of a
-wait that closed just before (the quit itself can end a helper's run). With no
-line to write it makes no call. It also saves its state, and does not wait for
-that: when the session goes on all the same, a later line has only the later
-pings.
+wait that closed just before (the quit itself can end a helper's run). When a
+wait is still on and a session start still runs in the same copy, it waits for
+that start first, which puts the state that it reads in place of the copy's own.
+With no line to write it makes no call. It also saves its state, and does not
+wait for that: when the session goes on all the same, a later line has only the
+later pings.
 
 What stays without a cost:
 
