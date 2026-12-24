@@ -198,6 +198,15 @@ describe('the waiting request is not its own return', () => {
     }
   })
 
+  test('both in one growth, after a ping that read a part: what the waiting request read is not taken for a kept part', () => {
+    const half = usage({ read: 20_000, write: 0, input: 19_943 })
+    const a = launched()
+    const c = measure(a.state, a.id, L + 1_000, half)
+    // the waiting request read 20,000 and wrote the rest. the return read 9,000: the cache was lost
+    const line = one(returns(see(c.state, N + 5_000, [row(N, { sums: plus(plus(BASE, 20_000, 19_891), 9_000, 31_100) })]).logs))
+    expect([line.kept, line.keptTokens, line.read]).toEqual(['unknown', undefined, 29_000])
+  })
+
   test('it alone is there when a further request begins: `unknown`', () => {
     const a = see(pinged().state, N, [row(N, { sums: SELF })])
     expect(one(returns(see(a.state, N + 5_000, [row(N + 3_000, { sums: SELF })]).logs))).toEqual(expect.objectContaining({ nextAt: N, kept: 'unknown' }))
@@ -312,9 +321,9 @@ describe('a session that ends for good', () => {
     expect([line.kept, line.read, line.keptTokens]).toEqual(['unknown', undefined, undefined])
   })
 
-  test('a state with no wait is left as it is', () => {
+  test('a state with no wait gives no line, and stays but for what is known of first runs', () => {
     const e = endWaits(fresh(), AT)
-    expect([e.logs, e.state]).toEqual([[], fresh()])
+    expect([e.logs, e.state]).toEqual([[], { ...fresh(), since: null }])
   })
 })
 
@@ -547,7 +556,7 @@ describe('a next request that is smaller', () => {
     const last = [row(T0 + 7_000, { sums: BASE })]
     const ended = end(see(fresh(), T0 + 5_000, [waiting]).state, BASE, T0 + 8_000)
     expect(small(parked(see(ended.state, T0 + 10_000, last).state, last, T0 + 7_000))).toEqual([['unknown', undefined]])
-    expect(end(fresh(), BASE).state.ended).toBeUndefined()
+    expect({ ...end(fresh(), BASE).state.ended }).toEqual({ [ID]: 0 })
   })
 })
 
@@ -561,6 +570,26 @@ describe('which run a wait is of', () => {
     const c = measure(b.state, b.id, at + DUE + 1_000, PING)
     // the helper is stopped while it waits: its run's counts are the waiting request itself
     expect(one(returns(end(c.state, { read: 39_855, write: 197, input: 2 }).logs)).kept).toBe('unknown')
+  })
+
+  /** a helper with one ping, first seen at `at`, and the end of that run with a whole read in its counts */
+  const run = (state: CoreState, at: number, startTime = T0) => {
+    const agents = [row(at, { sums: BASE, startTime })]
+    const b = launchOne(see(state, at + 5_000, agents).state, at + DUE, agents)
+    const c = measure(b.state, b.id, at + DUE + 1_000, PING)
+    return one(returns(end(c.state, WHOLE, at + 330_000, at + 325_000).logs)).kept
+  }
+  test('a first run whose last request nothing showed: the next run is not taken for the first', () => {
+    const before = see(fresh(), T0, []).state
+    expect(run(before, T0 + 10_000)).toBe('whole')
+    // its only request came and went between two ticks, and the list at its end did not name it
+    expect(run(end(before, BASE, T0 + 3_000).state, T0 + 10_000)).toBe('unknown')
+  })
+  test('the same for a helper that ended before ends could be missed, also with a new start time', () => {
+    const ended = end(see(fresh(), T0 + 5_000, [waiting]).state, BASE, T0 + 6_000, T0).state
+    const known = see(copy(forgetEnds(ended)), T0 + 10_000, []).state
+    expect({ ...known.ended }).toEqual({ [ID]: 0 })
+    expect(run(known, T0 + 20_000, T0 + 19_000)).toBe('unknown')
   })
 
   const PARKED = [row(T0, { sums: BASE, status: 'waiting' })]
@@ -608,8 +637,10 @@ describe('which run a wait is of', () => {
     expect(one(returns(t.logs)).kept).toBe('whole')
   })
 
-  test('a state that never ticked is left as it is', () => {
-    expect([forgetEnds(fresh()), forgetSums(fresh())]).toEqual([fresh(), fresh()])
+  test('the same before the first tick: a helper that started by then is not in its first run', () => {
+    for (const forget of [forgetSums, forgetEnds]) {
+      expect([run(fresh(), T0), run(copy(forget(fresh())), T0)]).toEqual(['whole', 'unknown'])
+    }
   })
 })
 

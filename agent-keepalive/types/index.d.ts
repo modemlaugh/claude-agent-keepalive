@@ -217,7 +217,7 @@ export type CoreState = {
   pingsOff?: boolean
   /** the waits with a ping that have no `return` line yet, by wait id */
   waits?: Record<string, WaitState>
-  /** the time of the last request of each helper's last run that ended, by helper id */
+  /** the time of the last request of each helper's last run that ended, by helper id. 0 when it is not known */
   ended?: Record<string, number>
   /** the plugin hears of each run of a helper that started after this time. `null`: the next tick sets it */
   since?: number | null

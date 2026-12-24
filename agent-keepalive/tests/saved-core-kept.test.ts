@@ -105,10 +105,15 @@ describe('the rule for `kept`, when one request holds the prefix: it goes by wha
     expect(keptOf(ALL, sums(99_500, 80_500, 0))).toEqual(UNKNOWN)
   })
 
-  test('so does one that read less than the prefix: a second request would have read it', () => {
-    expect(keptOf(HALF, sums(50_000, 200_000))).toEqual(part(50_000))
-    expect(keptOf(ALL, sums(89_999, 100_000))).toEqual(LOST)
-    expect(keptOf(ALL, sums(90_000, 100_000))).toEqual(UNKNOWN)
+  test('a larger one that read a part can begin with the waiting request, and hold a lost return: no part is sure', () => {
+    expect(keptOf(HALF, sums(50_000, 129_999, 0))).toEqual(part(50_000))
+    expect(keptOf(HALF, sums(50_000, 130_000, 0))).toEqual(UNKNOWN)
+    expect(keptOf(ping(20_209, 0, 22_516), sums(20_209, 70_000))).toEqual(UNKNOWN)
+  })
+
+  test('and one that read less than any ping did is lost, however large it is', () => {
+    expect([keptOf(HALF, sums(44_999, 200_000)), keptOf(HALF, sums(45_000, 200_000))]).toEqual([LOST, UNKNOWN])
+    expect([keptOf(ALL, sums(89_999, 100_000)), keptOf(ALL, sums(90_000, 100_000))]).toEqual([LOST, UNKNOWN])
   })
 })
 

@@ -1141,7 +1141,7 @@ back of the prefix lies between `low` and `high`:
 
 | The growth | `low` | `high` |
 |---|---|---|
-| `S < 2 * least`, or `R < least` | `R` | `R` |
+| `S < 2 * least` | `R` | `R` |
 | else | `S / floor(S / least) - W`, at least 0 | `R - least` when `R > P`, else `R` |
 
 `low` is at most `P`.
@@ -1166,22 +1166,23 @@ more requests. A prompt only grows, a later request reads what the one before it
 sent, and nothing that was in the cache is written again.
 
 - Each request holds the prefix, so it is at least `least` large. A growth under
-  twice that holds one request. So does one that read less than `least`, since a
-  second request would have read the prefix. What one request read is known.
+  twice that holds one request, and what it read is known.
 - With more, `floor(S / least)` is the most requests that the growth can hold.
   `S` divided by it is at most their mean size, and so at most the size of the
-  last one. All of the last prompt that the return did not read back was written
-  since, and is in `W`. So the return read at least the rest: `low`.
+  last one. Take any request of the growth. All of the last prompt that it did
+  not read back was written by it or since, and is in `W`. So it read at least
+  the rest: `low`.
 - A return reads no more than `P`. When more was read, a second request took at
   least `least` of it. The rest is the most that the return can have read:
   `high`.
 
 A large new result, for example of the tool that the helper waited for, makes
-`W` large. It takes nothing from `R`, so a wait whose growth holds one request
-is still judged rightly. With more requests the numbers can fail to tell, and
-the wait is `unknown`.
+`W` large. It takes nothing from `R`, so a growth under twice `least` is still
+judged rightly. In a larger one the numbers can fail to tell, and the wait is
+`unknown`. So a part that was kept is `unknown` when the new result is about as
+large as the prompt.
 
-The cases measured on 2.1.339 and 2.1.358, worked by hand, and three made-up
+The cases measured on 2.1.339 and 2.1.358, worked by hand, and four made-up
 ones. The ping's prefix is the helper's prompt and the ping's own prompt, about
 50 tokens. "No ping" means that `P` is the helper's prompt.
 
@@ -1190,6 +1191,7 @@ ones. The ping's prefix is the helper's prompt and the ping's own prompt, about
 | Kept by a ping | 39,943 | 39,855 | 199 | 39,855 | 39,855 | `whole` | 39,855 |
 | The ping did not read the last message | 42,725 | 20,209 | 23,716 | 20,209 | 20,209 | `part` | 20,209 |
 | The same, the other version | 43,807 | 22,000 | 21,916 | 22,000 | 22,000 | `part` | 22,000 |
+| Made up: a part kept, and a large new result | 42,725 | 20,209 | 70,002 | 0 | 20,209 | `unknown` | |
 | No ping, past the lifetime | 40,846 | 9,570 | 34,245 | 9,570 | 9,570 | `lost` | |
 | The same, another run | 39,863 | 8,640 | 31,383 | 8,640 | 8,640 | `lost` | |
 | No ping, 20 s wait | 67,163 | 67,161 | 130 | 67,161 | 67,161 | `whole` | 67,161 |
@@ -1212,7 +1214,9 @@ What the rule does not cover:
   and what the waiting request read counts as if it had been read after the
   return. If it had read only a part of its prompt, a kept cache can read as
   `lost`. This needs an answer that takes longer than the wait for a ping, and
-  both ends within one tick.
+  both ends within one tick. The same holds one request later: the return's own
+  answer takes that long, the pings keep only a part for the request after it,
+  and the plugin reads nothing between the two, as during a reload.
 - A request to another model between two readings, with the helper back on its
   first model after it, is not seen.
 
@@ -1263,19 +1267,20 @@ time of an end.
 
 - **The last request of a run.** When a run ends, the list still names the
   helper's last request. `CoreState.ended` keeps its time, as the name of that
-  request (when the list names none, the last one that a tick saw). A wait is one
-  after the run ended when its request is that very one.
+  request (when the list names none, the last one that a tick saw, and 0 when
+  there is none either). A wait is one after the run ended when its request is
+  that very one.
 - **The first run.** A helper is in its first run when it started after `since`
-  and no run of it has ended. `since` is one tick before the state's first tick,
+  and has no entry in `ended`. `since` is one tick before the state's first tick,
   which is when the plugin started: it hears of each run from there on.
 
 Both hold only while the plugin hears each end. A new copy of the plugin that
 takes over a state (a reload, or the plugin turned off and on again) can have
-missed one. So it forgets as it takes the state over (`forgetEnds`): `ended` is
-dropped, no helper known by then counts as in its first run, and `since` is the
-time of the next tick. The sums before the return stay, for they come from the
-list: a return that a tick sees is measured all the same. A session start that
-comes again in the same copy forgets nothing.
+missed one. So it forgets as it takes the state over (`forgetEnds`): each entry
+of `ended` becomes 0, and `since` is the time of the next tick, so no helper
+that started before it counts as in its first run. The sums before the return
+stay, for they come from the list: a return that a tick sees is measured all the
+same. A session start that comes again in the same copy forgets nothing.
 
 The same is forgotten when a run ends and the core cannot be told of it: the
 clock does not answer, or the end names no helper (An unknown runtime).
@@ -1283,8 +1288,8 @@ clock does not answer, or the end names no helper (An unknown runtime).
 When the session id changes (`/clear`, a resume), the list's sums start over
 (`forgetSums`). The sums before the return are dropped, and read anew when the
 wait is still on: a return that was not measured yet is `unknown`. No helper
-known by then counts as in its first run, since the counts of its run and the
-list's sums have another start. `ended` stays.
+that started before the next tick counts as in its first run, since the counts
+of its run and the list's sums have another start. `ended` stays.
 
 ### The end of the session
 

@@ -387,10 +387,11 @@ export function keptOf(
 ): { kept: 'whole' | 'part' | 'lost' | 'unknown'; keptTokens?: number } {
   const { prefix, pingRead, isPart } = ping
   const { read, write, input } = growth
-  // at most so many requests can hold the prefix, and after the first each reads it
+  // at most so many requests can hold the prefix, and after the return each reads it
   const count = Math.floor((sizeOf(growth) * 10) / (prefix * 9))
-  const isOne = count < 2 || !isMostOf(read, prefix)
-  // the last prompt is no smaller than the mean one, and all of it that was not read back was written since
+  const isOne = count < 2
+  // the last prompt is no smaller than the mean one, and all of it that a request before it did not read back was
+  // written by that request or since
   const low = Math.min(prefix, isOne ? read : Math.max(0, sizeOf(growth) / count - write - input))
   // more than the prefix was read, so a second request took at least nine tenths of it
   const high = !isOne && read > prefix ? read - (prefix * 9) / 10 : read
@@ -571,10 +572,10 @@ export function helperEnded(
     delete w.first
     strip(w)
   }
-  // the run's last request, not the time: a later run's requests are other ones, whatever the clock does. a last
-  // request that neither the list nor a tick showed is not known, and no wait is taken for one after this run
-  const last = listAt ?? helper?.gen
-  if (last !== undefined) (s.ended ??= Object.create(null) as Record<string, number>)[helperId] = last
+  // the run's last request, not the time: a later run's requests are other ones, whatever the clock does. 0 for one
+  // that neither the list nor a tick showed: a run ended, and no wait is taken for one after it
+  const ended = (s.ended ??= Object.create(null) as Record<string, number>)
+  ended[helperId] = listAt ?? helper?.gen ?? 0
   const logs: LogRecord[] = []
   closeWaits(s, at, logs)
   return { state: s, logs }
@@ -593,8 +594,7 @@ export function endWaits(state: CoreState, at: number): Logged {
 /** no helper that started before the next tick is taken to be in its first run */
 function forgetFirst(state: CoreState): CoreState {
   const s = copyOf(state)
-  // a state that never ticked has no helper yet
-  if (s.since !== undefined) s.since = null
+  s.since = null
   for (const h of Object.values(s.helpers)) delete h.first
   for (const w of waitsOf(s)) delete w.first
   return s
@@ -603,7 +603,8 @@ function forgetFirst(state: CoreState): CoreState {
 /** the plugin can have missed the end of a run: a run that ends later need not be the next one after a wait */
 export function forgetEnds(state: CoreState): CoreState {
   const s = forgetFirst(state)
-  delete s.ended
+  // that a run of each of these ended stays known
+  for (const id of Object.keys(s.ended ?? {})) s.ended![id] = 0
   return s
 }
 
