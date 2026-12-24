@@ -28,6 +28,7 @@ import type {
   TickOutput,
   Logged,
   Sums,
+  Baseline,
   Kept,
   WaitState,
 } from '../../types'
@@ -57,6 +58,7 @@ export type {
   TickOutput,
   Logged,
   Sums,
+  Baseline,
   Kept,
   WaitState,
 }
@@ -338,14 +340,20 @@ function largeWrite(usage: Usage): boolean {
 // ---------------------------------------------------------------------------
 // waits and what became of them (docs/design.md, "What the pings saved")
 
-/** the input counts of a helper's requests, added up over the models that answered. undefined when the list gives
- * none, or one that cannot be read: half a sum would pass for a smaller growth */
-export function sumsOf(entries: unknown): Sums | undefined {
-  if (!Array.isArray(entries) || entries.length === 0) return undefined
-  const sums = { read: 0, write: 0, input: 0 }
+/** the input counts of the requests to `model`, the one that the helper's own go to: a web tool asks another one for
+ * its summary. undefined when the list gives none, or one that cannot be read or names no model: half a sum would
+ * pass for a smaller growth */
+export function sumsOf(entries: unknown, model: string | undefined): Sums | undefined {
+  if (!Array.isArray(entries) || entries.length === 0 || model === undefined) return undefined
+  const sums: Sums = { read: 0, write: 0, input: 0 }
   for (const entry of entries) {
     const counts = countsOf(entry)
-    if (counts === undefined) return undefined
+    if (counts === undefined || typeof entry.model !== 'string') return undefined
+    if (entry.model !== model) {
+      // a helper's own request always uses the cache, so one that does not is a tool's
+      if (counts.cache_read_input_tokens + counts.cache_creation_input_tokens > 0) sums.hasOthers = true
+      continue
+    }
     sums.read += counts.cache_read_input_tokens
     sums.write += counts.cache_creation_input_tokens
     sums.input += counts.input_tokens
@@ -355,19 +363,41 @@ export function sumsOf(entries: unknown): Sums | undefined {
 
 const growthOf = (from: Sums, to: Sums): Sums => ({ read: to.read - from.read, write: to.write - from.write, input: to.input - from.input })
 
-/** a request after the wait holds the whole prefix again, so a smaller growth does not have it yet: the list takes a
- * request in only when its response ended, and other requests of the helper can come first */
-export function holdsReturn(prefix: number, growth: Sums): boolean {
-  const { read, write, input } = growth
-  return read >= 0 && write >= 0 && input >= 0 && (read + write + input) * 10 >= prefix * 9
+const sizeOf = (growth: Sums): number => growth.read + growth.write + growth.input
+/** n >= 0.9 * of */
+const isMostOf = (n: number, of: number): boolean => n * 10 >= of * 9
+
+/** a request of the helper holds the whole prefix again: a smaller growth has none in it, only other requests that the
+ * list counts */
+const holdsPrefix = (prefix: number, growth: Sums): boolean =>
+  prefix > 0 && growth.read >= 0 && growth.write >= 0 && growth.input >= 0 && isMostOf(sizeOf(growth), prefix)
+
+/** a return holds the waiting request, the answer to it (`tokens` are the two) and something new. a growth that is not
+ * larger is the waiting request itself: the list takes a request in only when its response ended */
+export function holdsReturn(prefix: number, tokens: number, growth: Sums): boolean {
+  return holdsPrefix(prefix, growth) && sizeOf(growth) > tokens
 }
 
-/** what was written again shows in the writes and the uncached input, however many requests the growth holds: each
- * one more only takes from what counts as kept */
-export function keptOf(ping: { prefix: number; pingRead: number; isPart: boolean }, growth: Sums): 'whole' | 'part' | 'lost' {
-  const kept = ping.prefix - growth.write - growth.input
-  if (kept * 10 >= ping.prefix * 9) return 'whole'
-  return ping.isPart && kept * 10 >= ping.pingRead * 9 ? 'part' : 'lost'
+/** what the first request of a growth read back of the prefix lies between `low` and `high`. a prompt only grows, a
+ * later request reads all that the one before it sent, and nothing that was in the cache is written again
+ * (docs/design.md, "What became of the cache"). `keptTokens`: what was surely kept */
+export function keptOf(
+  ping: { prefix: number; pingRead: number; isPart: boolean },
+  growth: Sums,
+): { kept: 'whole' | 'part' | 'lost' | 'unknown'; keptTokens?: number } {
+  const { prefix, pingRead, isPart } = ping
+  const { read, write, input } = growth
+  // at most so many requests can hold the prefix, and after the first each reads it
+  const count = Math.floor((sizeOf(growth) * 10) / (prefix * 9))
+  const isOne = count < 2 || !isMostOf(read, prefix)
+  // the last prompt is no smaller than the mean one, and all of it that was not read back was written since
+  const low = Math.min(prefix, isOne ? read : Math.max(0, sizeOf(growth) / count - write - input))
+  // more than the prefix was read, so a second request took at least nine tenths of it
+  const high = !isOne && read > prefix ? read - (prefix * 9) / 10 : read
+  if (isMostOf(low, prefix)) return { kept: 'whole', keptTokens: Math.floor(low) }
+  if (isPart && isMostOf(low, pingRead)) return { kept: 'part', keptTokens: Math.floor(Math.min(low, pingRead)) }
+  const isLost = !isMostOf(high, prefix) && !(isPart && isMostOf(high, pingRead))
+  return { kept: isLost ? 'lost' : 'unknown' }
 }
 
 /** a list request shows only once the API begins to answer it: up to this long after it was sent (seen: 9 seconds) */
@@ -376,16 +406,44 @@ export const SHOWN_LATE_MS = 10_000
 const waitId = (helper: string, gen: number): string => `${helper}@${gen}`
 const waitsOf = (state: CoreState): WaitState[] =>
   Object.values(state.waits ?? {}).sort((a, b) => byString(a.helper, b.helper) || a.gen - b.gen)
+/** what the wait's sums grew by, once a ping measured the prefix */
+const growthIn = (w: WaitState): Sums | undefined =>
+  w.prefix !== undefined && w.base !== undefined && w.after !== undefined ? growthOf(w.base, w.after) : undefined
 /** whether the wait's sums have its return in them */
-const hasReturn = (w: WaitState): boolean =>
-  w.prefix !== undefined && w.base !== undefined && w.after !== undefined && holdsReturn(w.prefix, growthOf(w.base, w.after))
+const hasReturn = (w: WaitState): boolean => {
+  const growth = growthIn(w)
+  return growth !== undefined && holdsReturn(w.prefix!, w.base!.tokens, growth)
+}
+/** whether the waiting request itself is all that they took in */
+const hasItselfOnly = (w: WaitState): boolean => {
+  const growth = growthIn(w)
+  return growth !== undefined && holdsPrefix(w.prefix!, growth) && sizeOf(growth) <= w.base!.tokens
+}
+/** whether nothing at all came after the wait's sums */
+const hasNothing = (w: WaitState): boolean => {
+  const growth = growthIn(w)
+  return growth !== undefined && growth.read === 0 && growth.write === 0 && growth.input === 0
+}
+
+/** whether the run that made this request has ended: then its response has too, and the list's sums have it */
+const isRunOver = (state: CoreState, helperId: string, gen: number): boolean => {
+  const at = state.ended === undefined ? undefined : own(state.ended, helperId)
+  return at !== undefined && gen <= at
+}
+
+/** the sums of a helper that waits, for the model whose cache the pings keep. without `tokenCount` its own request
+ * could pass for its return */
+function baselineOf(state: CoreState, row: AgentView, gen: number, model: string | undefined): Baseline | undefined {
+  if (row.sums === undefined || row.tokenCount === undefined || row.lastRequest?.model !== model) return undefined
+  return { ...row.sums, tokens: isRunOver(state, row.id, gen) ? 0 : row.tokenCount }
+}
 
 /** a generation's wait begins at its first launch: a ping that never ran leaves no line */
 function openWait(state: CoreState, h: HelperState, row: AgentView, now: number): void {
   const waits = (state.waits ??= Object.create(null) as Record<string, WaitState>)
   const id = waitId(h.id, h.gen)
   if (own(waits, id) !== undefined) return
-  waits[id] = strip<WaitState>({ id, helper: h.id, gen: h.gen, model: h.model, ttl: h.ttl, first: h.first, ran: 0, spent: 0, base: row.sums, seenAt: now })
+  waits[id] = strip<WaitState>({ id, helper: h.id, gen: h.gen, model: h.model, ttl: h.ttl, first: h.first, ran: 0, spent: 0, base: baselineOf(state, row, h.gen, h.model), seenAt: now })
 }
 
 /** what a tick's list says of each wait: its sums before the return and after it */
@@ -404,7 +462,7 @@ function readWaits(state: CoreState, now: number, rows: ReadonlyMap<string, Agen
     if (request === undefined || w.done) continue
     if (request.at === w.gen && !w.over) {
       // while the helper waits, no reading has the next request in it
-      w.base = row.sums
+      w.base = baselineOf(state, row, w.gen, w.model)
       w.seenAt = now
       strip(w)
       continue
@@ -416,28 +474,38 @@ function readWaits(state: CoreState, now: number, rows: ReadonlyMap<string, Agen
       // a later request began, so the return's response ended: the sums have it
       w.done = true
     }
-    if (!hasReturn(w)) {
-      w.after = row.sums
-      strip(w)
+    if (hasReturn(w)) continue
+    if (request.model !== w.model) {
+      // from here the sums are another model's, and so is the cache
+      w.done = true
+      continue
     }
+    w.after = row.sums
+    if (hasItselfOnly(w)) {
+      // the waiting request's response ended only now: what comes on top of it is the return
+      w.base = { ...w.after!, tokens: 0 }
+      delete w.after
+    }
+    strip(w)
   }
 }
 
-/** the `return` line of each wait that is over, has its counts and has no ping in flight. the line waits for the ping,
- * whose cost and prefix belong to it */
-function closeWaits(state: CoreState, at: number, logs: LogRecord[]): void {
-  const inFlight = new Set(Object.values(state.pings).map(p => waitId(p.helperId, p.gen)))
+/** the waits with a ping in flight. their lines wait for it: its cost and its prefix belong to them */
+const waitsInFlight = (state: CoreState): Set<string> => new Set(Object.values(state.pings).map(p => waitId(p.helperId, p.gen)))
+
+/** the `return` line of each wait that is over and has its counts, but for those `held` */
+function closeWaits(state: CoreState, at: number, logs: LogRecord[], held = waitsInFlight(state)): void {
   for (const w of waitsOf(state)) {
-    if (!w.over || inFlight.has(w.id)) continue
+    if (!w.over || held.has(w.id)) continue
     if (w.ran > 0) {
       // more readings cannot help without the sums before the return
-      if (!w.isLast && !w.done && !hasReturn(w) && w.base !== undefined) continue
-      const growth = !w.isLast && hasReturn(w) ? growthOf(w.base!, w.after!) : undefined
-      const kept: Kept = w.isLast
-        ? 'none'
-        : growth === undefined
-          ? 'unknown'
-          : keptOf({ prefix: w.prefix!, pingRead: w.pingRead!, isPart: w.isPart === true }, growth)
+      if (!w.done && !hasReturn(w) && w.base !== undefined) continue
+      const growth = hasReturn(w) ? growthIn(w) : undefined
+      const isNone = w.isLast === true && (hasNothing(w) || hasItselfOnly(w))
+      const { kept, keptTokens }: { kept: Kept; keptTokens?: number } =
+        growth !== undefined
+          ? keptOf({ prefix: w.prefix!, pingRead: w.pingRead!, isPart: w.isPart === true }, growth)
+          : { kept: isNone ? 'none' : 'unknown' }
       logs.push(
         strip<LogRecord>({
           v: 1,
@@ -448,7 +516,7 @@ function closeWaits(state: CoreState, at: number, logs: LogRecord[]): void {
           gen: w.gen,
           model: w.model,
           ttl: w.ttl,
-          nextAt: w.nextAt,
+          nextAt: isNone ? undefined : w.nextAt,
           pings: w.ran,
           spent: w.spent,
           prefix: w.prefix,
@@ -456,6 +524,7 @@ function closeWaits(state: CoreState, at: number, logs: LogRecord[]): void {
           write: growth?.write,
           input: growth?.input,
           kept,
+          keptTokens,
         }),
       )
     }
@@ -463,52 +532,61 @@ function closeWaits(state: CoreState, at: number, logs: LogRecord[]): void {
   }
 }
 
-/** a helper's run ended. `sums` are the counts of that run, `listAt` its last request's time when the list still gave
- * one. the list never takes in a helper's last request, so only these counts can */
+/** a helper's run ended. `sums` are the counts of that run, `model` the one that its last request went to, `listAt`
+ * that request's time when the list still gave one. the list never takes in a helper's last request, so only these
+ * counts can */
 export function helperEnded(
   state: CoreState,
-  input: { helperId: string; sums?: Sums; at: number; listAt?: number; config: Config },
+  input: { helperId: string; sums?: Sums; model?: string; at: number; listAt?: number; config: Config },
 ): Logged {
-  const { helperId, sums, at, listAt } = input
+  const { helperId, model, at, listAt } = input
   const s = copyOf(state)
-  const ended = (s.ended ??= Object.create(null) as Record<string, number>)
-  const before = own(ended, helperId)
-  ended[helperId] = at
   const helper = own(s.helpers, helperId)
   // from here the list's sums hold this run, and a later one's counts would not
   if (helper !== undefined) delete helper.first
   for (const w of waitsOf(s)) {
     if (w.helper !== helperId || w.done) continue
     // a wait whose request an earlier run made: this run is all that came after it, so its counts are the growth
-    const isAfterRun = before !== undefined && w.gen <= before
+    const isAfterRun = isRunOver(s, helperId, w.gen)
+    // another model has a cache of its own
+    const sums = model === w.model ? input.sums : undefined
     if (isAfterRun && sums !== undefined && !hasReturn(w)) {
-      w.base = { read: 0, write: 0, input: 0 }
+      w.base = { read: 0, write: 0, input: 0, tokens: 0 }
       delete w.after
     }
     // the sums with this run in them, as the list would have them: the run's counts, after such a wait and in a
-    // first run
-    const total = isAfterRun || w.first ? sums : undefined
+    // first run. a run counts its requests to every model, so not when the list's sums can lack some of them
+    const total = isAfterRun || (w.first && w.base?.hasOthers !== true) ? sums : undefined
     if (!w.over) {
-      const growth = total !== undefined && w.base !== undefined ? growthOf(w.base, total) : undefined
-      const moved = listAt !== undefined && listAt !== w.gen
-      if (growth !== undefined && !moved && growth.read === 0 && growth.write === 0 && growth.input === 0) {
-        w.isLast = true
-      } else {
-        // with no time from the list: it showed the old request when last read, so the next one was sent no
-        // earlier than that, less the time a request takes to show
-        w.nextAt = moved ? listAt : growth === undefined ? undefined : Math.max(w.gen, w.seenAt - SHOWN_LATE_MS)
-        w.after = total
-      }
       w.over = true
-    } else if (total !== undefined && !hasReturn(w)) {
-      w.after = total
+      if (listAt !== undefined && listAt !== w.gen) {
+        w.nextAt = listAt
+      } else {
+        w.isLast = true
+        // with no time from the list: it showed the old request when last read, so a next one was sent no
+        // earlier than that, less the time a request takes to show
+        if (total !== undefined && w.base !== undefined) w.nextAt = Math.max(w.gen, w.seenAt - SHOWN_LATE_MS)
+      }
     }
+    if (total !== undefined && !hasReturn(w)) w.after = total
     w.done = true
     delete w.first
     strip(w)
   }
+  const ended = (s.ended ??= Object.create(null) as Record<string, number>)
+  ended[helperId] = at
   const logs: LogRecord[] = []
   closeWaits(s, at, logs)
+  return { state: s, logs }
+}
+
+/** the session ends for good: what becomes of the waits that are still on will not be seen, nor what a ping in flight
+ * costs. what the pings that ran cost is known */
+export function endWaits(state: CoreState, at: number): Logged {
+  const s = forgetSums(state)
+  for (const w of waitsOf(s)) w.over = w.done = true
+  const logs: LogRecord[] = []
+  closeWaits(s, at, logs, new Set())
   return { state: s, logs }
 }
 

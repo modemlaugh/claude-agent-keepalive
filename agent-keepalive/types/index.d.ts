@@ -31,12 +31,23 @@ export type AgentView = {
   pendingTool?: PendingTool
   /** when the helper started, epoch milliseconds */
   startTime?: number
-  /** the input of the helper's own requests so far, added up; absent when the list does not say */
+  /** the input of its requests to the model of `lastRequest` so far, added up; absent when the list does not say */
   sums?: Sums
+  /** the size of its latest request, with the answer to it so far; absent when the list does not say */
+  tokenCount?: number
 }
 
-/** Input tokens of a helper's own requests: read from the cache, written to it, and neither. */
-export type Sums = { read: number; write: number; input: number }
+/** Input tokens of a helper's requests to one model: read from the cache, written to it, and neither. */
+export type Sums = {
+  read: number
+  write: number
+  input: number
+  /** requests to another model used the cache too: they can be the helper's own, from before a change of model */
+  hasOthers?: true
+}
+
+/** The helper's sums before a return. A growth from them of no more than `tokens` is the waiting request itself. */
+export type Baseline = Sums & { tokens: number }
 
 /** What became of the cache of a wait that had a ping (docs/design.md, "What the pings saved"). */
 export type Kept = 'whole' | 'part' | 'lost' | 'none' | 'unknown'
@@ -60,7 +71,7 @@ export type WaitState = {
   pingRead?: number
   isPart?: true
   /** the helper's sums before the return, and when they were read */
-  base?: Sums
+  base?: Baseline
   seenAt: number
   /** the sums with the return in them */
   after?: Sums
@@ -70,7 +81,7 @@ export type WaitState = {
   over?: true
   /** no later reading can add to the sums: the line is written now */
   done?: true
-  /** the helper ended with no further request */
+  /** the helper ended, and the list had shown no further request */
   isLast?: true
   /** the last tick did not list the helper */
   gone?: true
@@ -250,6 +261,7 @@ export type LogRecord = {
   nextAt?: number
   pings?: number
   kept?: Kept
+  keptTokens?: number
 }
 
 export type TickInput = { firstTick?: boolean; project?: string; now: number; agents: readonly AgentView[]; config: Config }

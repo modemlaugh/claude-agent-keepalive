@@ -57,7 +57,7 @@ Ask of each kind of run:
 - **Which one is it?** A name in the report can be cleaned or cut, and two can look the same. Offer a change for a folder or an agent only when you found that very folder or agent file.
 - **Is it worth it?** Compare the saving with the cost of all runs together. A small one is not worth a setting.
 
-The choices are: this plugin's pings, on or off, for helpers; five minutes or one hour, for everything, for one project or for one agent type; a variable where a run is started; no change. The pings have no setting of their own. They run for helpers on five minutes where this plugin is loaded. One hour for helpers ends them, and so does turning the plugin off. Headless runs follow the setting of the main conversation, not that of the helpers. Look at every level: managed settings, environment variables, the user's and the project's settings, agent files, and what starts headless and cloud runs.
+The choices are: this plugin's pings, on or off, for helpers; five minutes or one hour, for everything, for one project or for one agent type; a variable where a run is started; no change. The pings have no setting of their own. They run for helpers on five minutes where this plugin is loaded. One hour for helpers ends them, and so does turning the plugin off. `/agent-keepalive off` ends them for one session. Headless runs follow the setting of the main conversation, not that of the helpers. Look at every level: managed settings, environment variables, the user's and the project's settings, agent files, and what starts headless and cloud runs.
 
 With too few runs to judge, say so and advise nothing.
 

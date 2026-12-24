@@ -84,15 +84,16 @@ Saved: about 2.3 million tokens. The pings cost about 190,000.
 ```
 
 The numbers are measured, not guessed. After each wait that it pinged, the
-plugin looks at how much the helper had to write to its cache again, and logs
-it. The command reads only the plugin's own logs, never a session log.
+plugin looks at how much of its cache the helper read back, and logs it. The
+command reads only the plugin's own logs, never a session log.
 
 - Tokens are counted as input tokens at API prices. The usage limits of a
   subscription can count the cache in another way.
 - Only a wait that lasted longer than the cache saves anything. The cost counts
   the pings of shorter waits and of lost ones too.
-- What cannot be measured is not counted as saved. A kept cache can read as
-  lost, for example when the helper's next request adds a large tool result.
+- A wait that could not be measured is never counted as saved, but its pings
+  count as cost. That happens when the token counts cannot tell what the helper
+  read back, or when you quit Claude Code while it waits.
 - The saving can be somewhat too high: the plugin takes it that without the
   pings the whole cache would have been written again, but the part that your
   other sessions keep warm (tools and system prompt) would not.

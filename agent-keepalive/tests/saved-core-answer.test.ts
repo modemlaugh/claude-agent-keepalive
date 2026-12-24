@@ -15,13 +15,14 @@ const common = (event: string, helper: string, gen: number, more: More) => ({ v:
 /** a ping that ran */
 const ping = (helper: string, cost = 2_000, read = 40_000, more: More = {}, gen = G) =>
   common('ping', helper, gen, { at: gen + 280_000, cost, read, write: 0, input: 88, prefix: read + 88, outcome: 'reused', ...more })
-/** a `return` line: by default a long wait whose cache was kept whole, K = 39,801 */
+/** a `return` line: by default a long wait whose cache was kept whole, 39,801 tokens of it */
 const back = (helper: string, kept = 'whole', more: More = {}, gen = G) => {
   const counts = kept === 'none' || kept === 'unknown' ? {} : { read: 39_855, write: 197, input: 2 }
+  const tokens = kept === 'whole' || kept === 'part' ? { keptTokens: 39_801 } : {}
   const nextAt = kept === 'none' ? {} : { nextAt: gen + 330_000 }
-  return common('return', helper, gen, { pings: 1, spent: 2_000, prefix: 40_000, ...counts, ...nextAt, kept, ...more })
+  return common('return', helper, gen, { pings: 1, spent: 2_000, prefix: 40_000, ...counts, ...tokens, ...nextAt, kept, ...more })
 }
-const wait = (helper: string, kept = 'whole', more: More = {}, cost = 2_000, gen = G) => [ping(helper, cost, 40_000, {}, gen), back(helper, kept, more, gen)]
+const wait = (helper: string, kept = 'whole', more: More = {}, cost = 2_000, gen = G) => [ping(helper, cost, 40_000, {}, gen), back(helper, kept, { spent: cost, ...more }, gen)]
 
 const file = (...lines: unknown[]) => lines.map(one => (typeof one === 'string' ? one : JSON.stringify(one))).join('\n') + '\n'
 const logs = (...lines: unknown[]): Logs => ({ texts: lines.length > 0 ? [file(...lines)] : [], unread: 0 })
@@ -76,21 +77,17 @@ describe('the sums', () => {
     expect(sessionPart(logs(...wait('a', 'whole', { model: 'claude-haiku-4-5' })))).toContain('Saved: about 46,000 tokens.')
   })
 
-  test('a wait kept in part saves no more than the last ping that ran read', () => {
-    // K = 40000 - 199 = 39801, the last ping read 20000: 1.2 * 20000
-    const lines = logs(ping('a', 2_000, 39_000), ping('a', 1_000, 20_000, { at: G + 290_000 }), back('a', 'part', { pings: 2 }))
-    expect(sessionPart(lines)).toContain('Saved: about 24,000 tokens. The pings cost about 3,000.')
+  test('the saving goes by the tokens that the line says were kept', () => {
+    // 1.2 * 20000, whatever the growth and the prefix are
+    expect(sessionPart(logs(...wait('a', 'part', { keptTokens: 20_000 }, 3_000)))).toContain('Saved: about 24,000 tokens. The pings cost about 3,000.')
+    expect(sessionPart(logs(...wait('a', 'whole', { keptTokens: 0 })))).toContain('Saved: nothing.')
   })
 
-  test('what is kept is never more than the prefix, and never below nothing', () => {
-    expect(sessionPart(logs(...wait('a', 'whole', { write: -500_000 })))).toContain('Saved: about 48,000 tokens.')
-    expect(sessionPart(logs(...wait('a', 'whole', { write: 500_000 })))).toContain('Saved: nothing.')
-  })
-
-  test('every ping of a wait with a `return` line is cost: a late one too, a failed one not', () => {
-    const failed = common('ping', 'a', G, { outcome: 'failed', reason: 'deadline' })
-    const lines = logs(ping('a', 2_000), ping('a', 3_000, 40_000, { superseded: true }), failed, back('a'))
-    expect(sessionPart(lines)).toContain('The pings cost about 5,000.')
+  test('the cost is that of the `return` line: no number needs a `ping` line', () => {
+    const line = back('a', 'whole', { pings: 3, spent: 5_000 })
+    const said = 'This session:\nThe pings kept the cache for 1 of 1 wait longer than 5 minutes.\nSaved: about 48,000 tokens. The pings cost about 5,000.'
+    expect(sessionPart(logs(line))).toBe(said)
+    expect(sessionPart(logs(ping('a', 700), line, ping('a', 900, 40_000, { superseded: true })))).toBe(said)
   })
 
   test('the pings of a helper that never came back are cost', () => {
@@ -100,7 +97,7 @@ describe('the sums', () => {
   })
 
   test('large numbers, to two figures', () => {
-    const many = Array.from({ length: 9 }, (_, i) => wait(`h${i}`, i === 8 ? 'lost' : 'whole', { prefix: 240_000 }, 21_000)).flat()
+    const many = Array.from({ length: 9 }, (_, i) => wait(`h${i}`, i === 8 ? 'lost' : 'whole', i === 8 ? {} : { keptTokens: 239_801 }, 21_000)).flat()
     // 8 * 1.2 * 239801 = 2302090; 9 * 21000
     expect(sessionPart(logs(...many))).toBe(
       'This session:\nThe pings kept the cache for 8 of 9 waits longer than 5 minutes.\n' + 'Saved: about 2.3 million tokens. The pings cost about 190,000.',
@@ -108,7 +105,15 @@ describe('the sums', () => {
   })
 
   test('a million that rounding makes reads as a million, and a small number stays itself', () => {
-    expect(sessionPart(logs(...wait('a', 'whole', { prefix: 833_100 }, 96)))).toContain('Saved: about 1 million tokens. The pings cost about 96.')
+    expect(sessionPart(logs(...wait('a', 'whole', { keptTokens: 832_901 }, 96)))).toContain('Saved: about 1 million tokens. The pings cost about 96.')
+  })
+
+  test('a thousand million and more is said in billions', () => {
+    const saved = (keptTokens: number) => sessionPart(logs(...wait('a', 'whole', { keptTokens })))
+    // 1.2 times each
+    expect(saved(820_000_000)).toContain('Saved: about 980 million tokens.')
+    expect(saved(830_000_000)).toContain('Saved: about 1 billion tokens.')
+    expect(saved(2_400_000_000)).toContain('Saved: about 2.9 billion tokens.')
   })
 
   test('the words say plainly when the pings cost more than they saved', () => {
@@ -139,18 +144,26 @@ describe('the sums', () => {
     )
   })
 
-  test('a `return` line that is there twice counts once', () => {
-    const lines = logs(...wait('a'), back('a', 'unknown'))
-    expect(sessionPart(lines)).toContain('Saved: about 48,000 tokens. The pings cost about 2,000.')
-    expect(sessionPart(lines)).not.toContain('could not be measured')
+  test('a wait with two lines counts once, by the one that measured it, and costs what both say', () => {
+    const measured = back('a', 'whole', { spent: 3_000 })
+    for (const other of ['none', 'unknown']) {
+      const first = back('a', other, { spent: 1_000, at: G + 300_000 })
+      for (const lines of [logs(first, measured), logs(measured, first)]) {
+        expect(sessionPart(lines)).toBe(
+          'This session:\nThe pings kept the cache for 1 of 1 wait longer than 5 minutes.\nSaved: about 48,000 tokens. The pings cost about 4,000.',
+        )
+      }
+    }
+    expect(sessionPart(logs(back('a', 'unknown'), back('a', 'none')))).toContain('The pings cost about 4,000')
   })
 })
 
 describe('the two windows', () => {
-  test('a wait that began in another session’s file is counted in the 30 days, and not in the session', () => {
+  test('a wait that began in another session’s file is counted where its `return` line is', () => {
     const before = file(ping('a'))
     const after = file(back('a'))
-    expect(sessionPart({ texts: [after], unread: 0 })).toBe('This session:\nNo pings yet.')
+    expect(sessionPart({ texts: [after], unread: 0 })).toContain('for 1 of 1 wait longer than 5 minutes.\nSaved: about 48,000 tokens. The pings cost about 2,000.')
+    expect(sessionPart({ texts: [before], unread: 0 })).toContain('Pings were sent, and no wait that had one is measured yet.')
     expect(monthPart({ texts: [before, after], unread: 0 })).toContain('for 1 of 1 wait longer than 5 minutes.')
   })
 
@@ -172,7 +185,13 @@ describe('what is not known', () => {
 
   test('a log with no ping', () => {
     const lines = logs({ v: 1, at: NOW, event: 'calibrate', session: 's' })
-    expect(answer(lines)).toBe('This session:\nNo pings yet.\n\nLast 30 days on this computer:\nNo pings yet.')
+    expect(answer(lines)).toBe('This session:\nNo ping has run yet.\n\nLast 30 days on this computer:\nNo ping has run yet.')
+  })
+
+  test('a log whose pings all failed: none ran', () => {
+    const failed = common('ping', 'a', G, { outcome: 'failed', reason: 'api-error' })
+    expect(sessionPart(logs(failed))).toBe('This session:\nNo ping has run yet.')
+    expect(sessionPart(logs(failed, 'not a line'))).toBe(`This session:\nNo ping that ran is in what could be read.\n${GAP}`)
   })
 
   test('pings, and no wait measured yet', () => {
@@ -182,22 +201,53 @@ describe('what is not known', () => {
     )
   })
 
-  test('pings of an older version count as no cost, and the answer says from which day it measures', () => {
+  test('pings of an older version count as no cost, and the answer says when the first measured wait was', () => {
     const older = ping('old', 1_000_000, 40_000, {}, G - 3 * DAY)
     expect(sessionPart(logs(older, ...wait('a')))).toBe(
       'This session:\nThe pings kept the cache for 1 of 1 wait longer than 5 minutes.\n' +
         'Saved: about 48,000 tokens. The pings cost about 2,000.\n' +
-        'Waits are measured since 2026-12-24 (UTC): earlier pings are not counted.',
+        'The first measured wait is from 2026-12-24 (UTC).',
     )
   })
 
   test('no day is named when no ping came before the first `return` line', () => {
-    expect(sessionPart(logs(...wait('a'), ping('waiting-now', 5_000, 40_000, { at: G + 500_000 })))).not.toContain('since')
+    expect(sessionPart(logs(...wait('a'), ping('waiting-now', 5_000, 40_000, { at: G + 500_000 })))).not.toContain('first measured')
   })
 
   test('a ping of the same day whose wait is still on says nothing about the measuring', () => {
     const other = ping('still-waiting', 5_000, 40_000, { at: G })
-    expect(sessionPart(logs(other, ...wait('a')))).not.toContain('since')
+    expect(sessionPart(logs(other, ...wait('a')))).not.toContain('first measured')
+  })
+
+  test('nor does a wait that was pinged on one day and measured on the next', () => {
+    expect(sessionPart(logs(ping('a', 2_000, 40_000, { at: G - DAY }), back('a')))).not.toContain('first measured')
+  })
+
+  test('a failed ping from an earlier day says nothing about the measuring', () => {
+    const failed = common('ping', 'old', G - 3 * DAY, { outcome: 'failed', reason: 'api-error' })
+    expect(sessionPart(logs(failed, ...wait('a')))).not.toContain('first measured')
+  })
+
+  test('a wait that could not be measured is not the first measured one', () => {
+    const older = ping('old', 1_000, 40_000, {}, G - 5 * DAY)
+    const unknown = wait('b', 'unknown', {}, 2_000, G - 3 * DAY)
+    expect(sessionPart(logs(older, ...unknown, ...wait('a')))).toContain('The first measured wait is from 2026-12-24 (UTC).')
+    expect(sessionPart(logs(older, ...unknown))).not.toContain('first measured')
+  })
+
+  test('a ping of 0.1.x whose counts were not known is a ping that ran, and no gap', () => {
+    const old = common('ping', 'old', G, { outcome: 'unknown', cost: 0 })
+    expect(sessionPart(logs(old))).toBe('This session:\nPings were sent, and no wait that had one is measured yet. What they saved is not known.')
+    expect(sessionPart(logs(old, ...wait('a')))).not.toContain(GAP)
+  })
+
+  test('a line whose time no date can hold is a damaged line', () => {
+    const older = ping('old', 1_000, 40_000, {}, G - 5 * DAY)
+    for (const at of [8.64e15 + 1, -8.64e15 - 1, 1e300]) {
+      expect(sessionPart(logs(older, back('b', 'whole', { at })))).toContain(GAP)
+      expect(sessionPart(logs(...wait('a'), ping('b', 1, 1, { at })))).toContain(`The pings cost about 2,000.\n${GAP}`)
+    }
+    expect(sessionPart(logs(...wait('a', 'whole', { at: 8.64e15 })))).not.toContain(GAP)
   })
 
   test('a log that cannot be read', () => {
@@ -212,10 +262,10 @@ describe('what is not known', () => {
   })
 
   test('lines that do not parse, or lack what they must hold, are gaps', () => {
-    for (const line of ['{"v":1,', '[1]', 'null', { ...back('b'), kept: 'maybe' }, { ...back('b'), pings: 'x' }, { ...ping('b'), cost: -1 }, { ...back('b'), write: undefined }, { v: 2, at: 1, event: 'ping' }]) {
+    for (const line of ['{"v":1,', '[1]', 'null', { ...back('b'), kept: 'maybe' }, { ...back('b'), pings: 'x' }, { ...back('b'), pings: 0 }, { ...ping('b'), cost: -1 }, { ...back('b'), keptTokens: undefined }, { ...back('b', 'part'), keptTokens: -1 }, { ...back('b'), spent: undefined }, { ...back('b', 'none'), spent: -1 }, { v: 2, at: 1, event: 'ping' }]) {
       expect(sessionPart(logs(...wait('a'), line)), JSON.stringify(line)).toContain(`The pings cost about 2,000.\n${GAP}`)
     }
-    expect(sessionPart(logs('not a line'))).toBe(`This session:\nNo pings in what could be read.\n${GAP}`)
+    expect(sessionPart(logs('not a line'))).toBe(`This session:\nNo ping that ran is in what could be read.\n${GAP}`)
   })
 
   test('other lines are no gap', () => {

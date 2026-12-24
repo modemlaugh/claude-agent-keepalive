@@ -476,13 +476,14 @@ Each line is a `LogRecord`:
 | `requestAt`, `delayMs` | `ping`, when the call resolved in time | the ping's start, and its start minus its launch time |
 | `latenessMs` | `ping` | the tick's lateness at launch |
 | `read`, `write`, `input`, `output` | `ping`, when it ran | the result's token counts |
-| `read`, `write`, `input` | `return`, when `kept` is `whole`, `part` or `lost` | the growth of the helper's sums over the return (What the pings saved) |
+| `read`, `write`, `input` | `return`, when the return was measured (always when `kept` is `whole`, `part` or `lost`) | the growth of the helper's sums over the return (What the pings saved) |
 | `cost` | `ping`, when it ran | weighted tokens |
 | `prefix` | `ping` when it ran, `return` | `P` (on a `return` line, that of the wait's last ping that ran) |
 | `spent` | `ping`, `stop`, `return` | the generation's spend so far (on a `ping` line, only while the ping's generation is its helper's current one). On a `return` line, the cost of every ping of the wait that ran, late ones too |
 | `nextAt` | `return`, when there was a further request | that request's time (What the pings saved, "The end of a helper") |
 | `pings` | `return` | how many pings of the wait ran |
 | `kept` | `return` | `whole`, `part`, `lost`, `none` or `unknown` |
+| `keptTokens` | `return`, when `kept` is `whole` or `part` | how many tokens of the prefix were surely read back |
 | `outcome` | `ping` | the outcome |
 | `superseded` | `ping` | `true` for a ping of an older generation |
 | `reason` | `stop`, `skip`, `calibrate`, failed `ping` | a fixed code (below) |
@@ -499,7 +500,8 @@ pings).
 A `stop` or `skip` line is written once per helper, generation and reason. A
 `ping` line is written once per ping that was not refused, when its outcome is
 known: at its result, at its deadline, or when a reload closes it. A `return`
-line is written once for each wait with a ping that ran (What the pings saved).
+line is written once for each wait with a ping that ran, and in rare cases twice
+(What the pings saved, "The end of a helper").
 
 For the `pending` fields, a hook on `tool.call` notes each agent's tool calls
 while they run: a call's name, and for Bash its time limit and its background
@@ -730,8 +732,8 @@ Only the first that applies is logged on that tick.
   time. With the same session id it resumes the state it wrote, with the pings
   in flight, and their results count. With another id the state is not resumed,
   so the core does not hold those pings, and their results are ignored. A
-  result that comes while the start runs waits for its end, and a tick that
-  began before the start changes nothing.
+  result that comes while the start runs waits for its end, and so does the end
+  of a helper. A tick that began before the start changes nothing.
 - Each row's agent type (`AgentInfo.type`) is passed to the core as
   `AgentView.type`.
 - A log file that cannot be read counts as empty. A write keeps the file's
@@ -829,15 +831,19 @@ returns a new state and leaves its input unchanged.
   below 0. It changes nothing else, and nothing at all for an id that is not in
   flight.
 - `warmCount(state, { now, agents, config }) -> number`: N of the status line.
-- `helperEnded(state, { helperId, sums, at, listAt, config })
+- `helperEnded(state, { helperId, sums, model, at, listAt, config })
   -> { state, logs }`: a helper's run ended (What the pings saved, "The end of
-  a helper"). `sums` are the run's counts, `listAt` the helper's
-  `lastRequest.at` when the list still names it; either may be undefined.
+  a helper"). `sums` are the run's counts, `model` the one that its last request
+  went to, `listAt` the helper's `lastRequest.at` when the list still names it;
+  each may be undefined.
+- `endWaits(state, at) -> { state, logs }`: the session ends for good (What the
+  pings saved, "The end of the session").
 - `forgetSums(state) -> CoreState`: the session id changed, so the sums read
   before say nothing.
-- `sumsOf(entries) -> Sums | undefined`,
-  `holdsReturn(prefix, growth) -> boolean`,
-  `keptOf({ prefix, pingRead, isPart }, growth) -> 'whole' | 'part' | 'lost'`
+- `sumsOf(entries, model) -> Sums | undefined`,
+  `holdsReturn(prefix, tokenCount, growth) -> boolean`,
+  `keptOf({ prefix, pingRead, isPart }, growth) -> { kept, keptTokens? }`, with
+  `kept` one of `whole`, `part`, `lost` and `unknown`,
   and `SHOWN_LATE_MS` (10000): the rules of "What the pings saved".
 - `classify(usage) -> Outcome`, `readPrice(model) -> number`,
   `weightedCost(usage, model) -> number`: helpers the rules above use. A
@@ -868,8 +874,9 @@ The types of a ping:
   `StopReason`, `SkipReason`, `CalibrateReason` and `FailReason` are the reason
   codes of The log.
 - `AgentView = { id; type?; status; kind; model?; lastRequest?; pendingTool?;
-  startTime?; sums? }`, with `lastRequest = { at; model; cacheTtl? }` and
-  `sums = { read; write; input }`, the list's `usage` added up.
+  startTime?; sums?; tokenCount? }`, with `lastRequest = { at; model; cacheTtl? }`
+  and `sums = { read; write; input; hasOthers? }`, from the list's `usage`.
+  `hasOthers` is `true` when another model's entry read or wrote a cache.
 - `HelperState = { id; type?; project?; gen; base; model?; ttl?; spent; prefix?;
   pings; mark?; warm; logged; first? }`. `first` is `true` while the helper is
   in its first run and started after `since`.
@@ -1073,63 +1080,133 @@ also a superseded one, and counts it.
 
 ### The sums
 
-`$.agent.list()` gives each helper `usage`, the token counts of its own
-requests. The plugin adds up what they read from the cache, what they wrote to
-it and their uncached input. Its own pings are not in them. A request is in them
-only once its response has ended, which can be after the tick that sees the new
-`lastRequest.at`, and a helper's last request never is, since its row goes
-first. So:
+`$.agent.list()` gives each helper `usage`, the token counts of its requests,
+with one entry for each model that answered. The plugin takes the entry of the
+model that the helper's own requests go to (`lastRequest.model`): what it read
+from the cache, what it wrote to it, and its uncached input. The plugin's own
+pings are not in it. A request is in it only once its response has ended, which
+can be after the tick that sees the new `lastRequest.at`, and a helper's last
+request never is, since its row goes first.
 
-- the sums **before** the return are those of the last reading that still had
-  the old `lastRequest.at`;
-- a later reading **holds the return** when the growth since then holds the
-  prefix again: `read + write + input >= 0.9 * P`, and no count below 0, with
-  `P` the prefix of the wait's last ping that ran. The core waits for such a
-  reading. When a further request begins first, the reading at that tick is the
-  last one taken.
+The **size** of a growth is `S = read + write + input`, and `P` is the prefix of
+the wait's last ping that ran. So:
+
+- The sums **before** the return are those of the last reading that still had
+  the old `lastRequest.at`. The row's `tokenCount` is kept with them: the size
+  of the waiting request and of the answer to it so far.
+- A growth of less than `0.9 * P`, or with a count below 0, holds no request of
+  the helper's loop. The core waits for a later reading.
+- A growth of at least that, and no larger than the `tokenCount`, is the
+  **waiting request itself**: the answer to it took so long that the sums before
+  the return lacked it. The core takes the new sums as those before the return,
+  and waits on.
+- A larger growth **holds the return**, which repeats the waiting request and
+  its answer and adds to them.
+- When a further request begins first, the reading at that tick is the last one
+  taken.
+
+Once the run that made the waiting request has ended, its answer has ended too,
+so any growth of at least `0.9 * P` holds the return. (The next run can leave
+out what the former one thought, and then its prompt is smaller than the
+`tokenCount`.)
+
+**Other models.** A web tool asks another model for its summary. The list counts
+that as an entry of its own, and the counts of the run do not have it. A helper
+can also change its own model, for example when Claude Code falls back to
+another one. Each model has its own cache, and the pings keep the one of the
+waiting request's model. So:
+
+- The sums before the return and after it are always those of the waiting
+  request's model. When the list shows a next request to another model before
+  the return is measured, the wait is `unknown`.
+- At the end of a run, its counts hold its requests to every model, and name the
+  model of the last. When that is another one, or none, the wait is `unknown`.
+  They are set against the list's sums only when no other model's entry read or
+  wrote a cache. A helper that the plugin pings has a cache lifetime, so its own
+  requests always do one or the other, and an entry with neither is a tool's. An
+  entry with either can be the helper's own, from before a change of model:
+  `unknown`.
+- An entry that names no model, or a row with no `lastRequest`, gives no sums,
+  and neither does a row with no `tokenCount`: `unknown`.
 
 ### What became of the cache
 
-`G` is the growth, `again = write + input` of it, and `K = P - again`.
+`R` is the read of the growth, `W` its write and input together, so `S = R + W`,
+and `least = 0.9 * P`. What the first request of the growth, the return, read
+back of the prefix lies between `low` and `high`:
+
+| The growth | `low` | `high` |
+|---|---|---|
+| `S < 2 * least`, or `R < least` | `R` | `R` |
+| else | `S / floor(S / least) - W`, at least 0 | `R - least` when `R > P`, else `R` |
+
+`low` is at most `P`.
 
 | `kept` | When |
 |---|---|
-| `whole` | `K >= 0.9 * P` |
-| `part` | else, the last ping was `partly` with no write, and `K >= 0.9 * its read` |
-| `lost` | else |
-| `none` | the helper ended with no further request |
-| `unknown` | the growth could not be measured |
+| `whole` | `low >= least` |
+| `part` | else, the last ping was `partly` with no write, and `low >= 0.9 * its read` |
+| `lost` | else, `high < least`, and after such a ping also `high < 0.9 * its read` |
+| `none` | the helper's run ended with no further request |
+| `unknown` | else, or the growth could not be measured |
 
-The rule goes by what was written again, not by what was read. The plugin reads
-every 5 seconds, so one growth can hold two or more requests: each one more
-adds to the writes, and only makes `K` smaller. New content that the helper
-wrote makes `K` smaller too. So the rule can say too little, for example `lost`
-for a kept cache when a tool's result is more than a tenth of the prompt. An
-`unknown` wait is never counted as saved.
+`keptTokens` is what was surely kept: `low` in whole tokens, and for `part` at
+most what the ping read. An `unknown` wait is never counted as saved.
 
-The cases measured on 2.1.339 and 2.1.358, worked by hand. The ping's prefix is
-the helper's prompt and the ping's own prompt, about 50 tokens. "No ping" means
-that `P` is the helper's prompt.
+Why this holds. The plugin reads every 5 seconds, so one growth can hold two or
+more requests. A prompt only grows, a later request reads what the one before it
+sent, and nothing that was in the cache is written again.
 
-| Case | `P` | Read at the return | Written | Input | `K` | `kept` |
-|---|---|---|---|---|---|---|
-| Kept by a ping | 39,943 | 39,855 | 197 | 2 | 39,744 | `whole` |
-| The ping did not read the last message | 42,725 | 20,209 | 23,714 | 2 | 19,009 | `part` |
-| The same, the other version | 43,807 | 22,000 | 21,914 | 2 | 21,891 | `part` |
-| No ping, past the lifetime | 40,846 | 9,570 | 34,243 | 2 | 6,601 | `lost` |
-| The same, another run | 39,863 | 8,640 | 31,381 | 2 | 8,480 | `lost` |
-| No ping, 20 s wait | 67,163 | 67,161 | 128 | 2 | 67,033 | `whole` |
-| The same, the other version | 43,792 | 43,790 | 120 | 2 | 43,670 | `whole` |
+- Each request holds the prefix, so it is at least `least` large. A growth under
+  twice that holds one request. So does one that read less than `least`, since a
+  second request would have read the prefix. What one request read is known.
+- With more, `floor(S / least)` is the most requests that the growth can hold.
+  `S` divided by it is at most their mean size, and so at most the size of the
+  last one. All of the last prompt that the return did not read back was written
+  since, and is in `W`. So the return read at least the rest: `low`.
+- A return reads no more than `P`. When more was read, a second request took at
+  least `least` of it. The rest is the most that the return can have read:
+  `high`.
 
-In each of them `K` is at most what the return read, and the answer is the right
-one. With a second request in the same growth, each stays right or says less.
+A large new result, for example of the tool that the helper waited for, makes
+`W` large. It takes nothing from `R`, so a wait whose growth holds one request
+is still judged rightly. With more requests the numbers can fail to tell, and
+the wait is `unknown`.
+
+The cases measured on 2.1.339 and 2.1.358, worked by hand, and three made-up
+ones. The ping's prefix is the helper's prompt and the ping's own prompt, about
+50 tokens. "No ping" means that `P` is the helper's prompt.
+
+| Case | `P` | `R` | `W` | `low` | `high` | `kept` | `keptTokens` |
+|---|---|---|---|---|---|---|---|
+| Kept by a ping | 39,943 | 39,855 | 199 | 39,855 | 39,855 | `whole` | 39,855 |
+| The ping did not read the last message | 42,725 | 20,209 | 23,716 | 20,209 | 20,209 | `part` | 20,209 |
+| The same, the other version | 43,807 | 22,000 | 21,916 | 22,000 | 22,000 | `part` | 22,000 |
+| No ping, past the lifetime | 40,846 | 9,570 | 34,245 | 9,570 | 9,570 | `lost` | |
+| The same, another run | 39,863 | 8,640 | 31,383 | 8,640 | 8,640 | `lost` | |
+| No ping, 20 s wait | 67,163 | 67,161 | 130 | 67,161 | 67,161 | `whole` | 67,161 |
+| The same, the other version | 43,792 | 43,790 | 122 | 43,790 | 43,790 | `whole` | 43,790 |
+| Made up: a large new result | 100,000 | 99,500 | 15,002 | 99,500 | 99,500 | `whole` | 99,500 |
+| Made up: the same, and a small second request | 100,000 | 214,000 | 15,304 | 99,348 | 124,000 | `whole` | 99,348 |
+| Made up: the same, and a second large result | 100,000 | 214,000 | 40,004 | 86,998 | 124,000 | `unknown` | |
 
 What the rule does not cover:
 
 - Claude Code counts other requests in a helper's `usage` too: compactions,
-  summaries and auto mode's checks. What they wrote counts as written again.
-- `K` can pass what the return read by the tokens of the ping's own prompt, when
-  the helper added fewer new tokens than that.
+  summaries, retries, a web tool's and auto mode's checks. Those to another
+  model are left out (The sums). Those to the helper's own model still count.
+  Most make the answer say less, or `unknown`. One case can say too much: at the
+  end of a run, such a request from before the wait is in the list's sums and
+  can be missing from the run's counts. The growth is then too small, and one
+  that holds two requests can pass for one.
+- The answer to the waiting request can end after the last reading before the
+  return, and the return's too before the next one. Then the growth holds both,
+  and what the waiting request read counts as if it had been read after the
+  return. If it had read only a part of its prompt, a kept cache can read as
+  `lost`. This needs an answer that takes longer than the wait for a ping, and
+  both ends within one tick.
+- A request to another model between two readings, with the helper back on its
+  first model after it, is not seen.
 
 ### The end of a helper
 
@@ -1145,8 +1222,9 @@ has. What they are set against:
   waits, for example for background work. This run is all that came after the
   wait, so its counts are the growth.
 - **Else, in the helper's first run**: the list's sums are this run's, so the
-  run's counts less the sums before the return are the growth. When all three
-  are 0 and the list names no newer request, there was none: `none`.
+  run's counts less the sums before the return are the growth. When the list
+  names no newer request, and all three are 0 or the growth is the waiting
+  request itself (The sums), there was none: `none`.
 - **Else**, for a wait inside a later run of a woken helper, and for a helper
   that the plugin did not see start: `unknown`.
 
@@ -1155,12 +1233,22 @@ all of its runs, and no run of it has ended (`CoreState.ended`). The returns
 that a tick sees are the difference of two readings of the list, and need
 neither.
 
+A run can also end while the list goes on naming the helper, for example when
+it waits for background work. Its last request then waits on, and the pings go
+on. When a ping ran before the run's end, that wait has two `return` lines, the
+first of them `none`. So has a wait whose helper left the list for two ticks
+and came back with the same last request. Each line has the pings that no
+earlier line had, so the wait costs what its lines say together.
+
 `nextAt` is the new `lastRequest.at` when a tick saw it, or when the list still
 names the helper at its end. Else it is the time of the last reading that had
 the old one, less 10 seconds: a request shows in the list only when the API
 begins to answer it, seen up to 9 seconds after it was sent. So such a
 `nextAt` is earlier than the true one, and a wait that passed the cache
-lifetime by a few seconds can count as one that did not.
+lifetime by a few seconds can count as one that did not. When a tick sees the
+second request after the wait and saw none before it, `nextAt` is the time of
+the second. So a wait that ended just within the lifetime can count as one that
+outlasted it, by at most the time between two ticks.
 
 A helper that leaves the list, or is listed as ended, and whose end was not
 heard by the next tick: `unknown`. When the session id changes (`/clear`, a
@@ -1168,25 +1256,51 @@ resume), the list's sums start over. The plugin then drops the sums that it
 read before: a return that it had not measured is `unknown`, and so is the end
 of a helper's first run.
 
+### The end of the session
+
+On a `session.end` that is neither a `/clear` nor a resume (Claude Code quits,
+restarts or logs out, or the plugin is turned off), what becomes of the waits
+that are still on will not be seen. Each one with a ping that ran gets its
+`return` line, `unknown`, with what its pings cost.
+
+All hooks on `session.end` share one short bound with the engine's own work, by
+default 1.5 seconds (`next.budget`). So the plugin begins at once, beside the
+rest of the chain, and waits only for the write of these lines. With no such
+wait it makes no call. It also saves its state, and does not wait for that: when
+the session goes on all the same, a later line has only the later pings.
+
+What stays without a cost:
+
+- A ping still in flight then: the line does not wait for it, and what it cost
+  is not known.
+- The waits of a session that crashed or was killed, or whose line did not get
+  written within the bound: no line.
+
 ### The saving and the cost
 
 A wait that outlasted the cache lifetime (`nextAt >= gen + ttlMs`) and has a
 measured `kept` is a **long wait**. A long wait with `kept` `whole` or `part`
-was saved by the pings. Its saving is `(1.25 - p) * K` weighted tokens: the
-write that did not happen, less the read that did. `K` is at most `P`, and
-for `part` at most what the last ping read. `p` is the read price of the
-helper's model. A wait that ended within the lifetime saved nothing.
+was saved by the pings. Its saving is `(1.25 - p) * keptTokens` weighted tokens:
+the write that did not happen, less the read that did. `p` is the read price of
+the helper's model. A wait that ended within the lifetime saved nothing.
 
-The **cost** is the sum of `cost` over the `ping` lines of every wait that has a
-`return` line: short waits, lost ones, unknown ones and those of helpers that
-never came back. A wait without its line has no saving, so its pings are not in
-the cost either. So the pings in the logs of an older version, which has no
-`return` lines, do not count.
+The **cost** is the sum of `spent` over the `return` lines: those of short
+waits, lost ones, unknown ones and those of helpers that never came back. No
+number needs a `ping` line. A wait without its line has no saving, and its pings
+are not in the cost either. So the pings in the logs of an older version, which
+has no `return` lines, do not count.
+
+A wait with two lines counts once, by the line that has its return, and costs
+what both say (The end of a helper). One case counts some pings twice: a line
+was written, the save of the state before it failed, and the plugin was then
+reloaded. The new copy finds the wait still open, and its line has those pings
+again.
 
 One limit goes the other way. The saving takes it that without the pings all of
-`K` would have been written again. The tools and the system prompt, which other
-sessions keep warm, would have been read: a lost cache read 8,640 and 9,570 of
-about 40,000 tokens. So the saving can be too high by that part of the prompt.
+`keptTokens` would have been written again. The tools and the system prompt,
+which other sessions keep warm, would have been read: a lost cache read 8,640
+and 9,570 of about 40,000 tokens. So the saving can be too high by that part of
+the prompt.
 
 ### What the user sees
 
@@ -1214,7 +1328,8 @@ for example:
     Counted as input tokens at API prices.
 
 Each part is its heading and the lines under it. Numbers are rounded to two
-figures. The last line is there when a part names a number. In a part:
+figures, and said in millions or billions from there on. A failed ping counts
+nowhere. The last line is there when a part names a number. In a part:
 
 | When | What it says |
 |---|---|
@@ -1223,17 +1338,18 @@ figures. The last line is there when a part names a number. In a part:
 | no wait was long | `No wait longer than 5 minutes has been measured.` |
 | no wait with a line could be measured | how many could not, `Saved: not known.`, and the cost |
 | some could not | a line: how many, and that their pings count as cost only |
-| an uncounted ping is from a day before the first `return` line's | a line: the day from which waits are measured (UTC) |
-| pings, and no wait with a line | no number: pings were sent, and no wait that had one is measured yet |
+| a ping ran on a day before the first measured wait's, and its wait has no line | a line: `The first measured wait is from <day> (UTC).` That ping can be from an older version, or of a wait that is still on |
+| pings that ran, and no wait with a line | no number: pings were sent, and no wait that had one is measured yet |
 | no log file | `There is no log, so there is nothing to count.` |
-| a log, and no pings in it | `No pings yet.` |
+| a log, and no ping in it that ran | `No ping has run yet.`, or when some of the log is missing `No ping that ran is in what could be read.` |
 | the part's files cannot be read | no number: the log could not be read |
 | some of it is missing | a line, `SAVED_TEXTS.GAP` |
 
 Something is missing when a file cannot be read (also one over the engine's
-4 MiB limit), when a file is at its 5,000 lines, and when a line does not parse
-or lacks what its event must hold. With no data folder the whole answer is
-`SAVED_TEXTS.NO_LOG`, and when the folder or the clock cannot be read,
+4 MiB limit), when a file is at its 5,000 lines, and when a line does not parse,
+has a time that no `Date` can hold, or lacks what its event must hold. A `ping`
+line of 0.1.x without counts lacks nothing. With no data folder the whole answer
+is `SAVED_TEXTS.NO_LOG`, and when the folder or the clock cannot be read,
 `SAVED_TEXTS.NOT_READ`.
 
 ### Which logs, and privacy
@@ -1244,10 +1360,9 @@ It needs no OK, and sends nothing anywhere. It waits for the log lines that
 this copy has still to write, and for no ping.
 
 The first part reads the current session's file. The second takes the `return`
-lines of the last 30 days, from the files written in that time, and their `ping`
-lines from any of them. A wait whose `ping` lines are not all there is left out:
-after a `/clear` they can be in the former session's file, which only the second
-part reads. A `return` line that is there twice counts once.
+lines of the last 30 days, from the files written in that time. A wait that goes
+on over a `/clear` counts in the session that has its `return` line, with all
+its pings.
 
 ### The interface of `saved`
 
@@ -1265,7 +1380,7 @@ part reads. A `return` line that is there twice counts once.
 
 `hooks/saved.ts` has `savedReport($, folder, path)`, which reads the files with
 `$.fs.exists`, `$.fs.list` and `$.fs.read`. `hooks/register.ts` has the hooks on
-`command.run` and `turn.complete`.
+`command.run`, `turn.complete` and `session.end`.
 
 ## The optimize command
 
@@ -1403,7 +1518,7 @@ It must hold:
   headless and cloud runs;
 - that the pings have no setting of their own: they run for helpers on five minutes
   where the plugin is loaded, one hour for helpers ends them, and so does turning
-  the plugin off;
+  the plugin off. `/agent-keepalive off` ends them for one session;
 - the options: this plugin's pings, on or off, for helpers; five minutes or one
   hour, for everything, for one project or for one agent type; a variable where a
   run is started; no change;

@@ -18,12 +18,14 @@ import type {
   Register,
   StateSetResult,
   Timer,
+  TurnUsage,
 } from 'claude-code'
 import {
   DEFAULT_CONFIG,
   MIN_VERSION,
   PING_PROMPT,
   discardUnsent,
+  endWaits,
   forgetSums,
   helperEnded,
   initialState,
@@ -36,7 +38,7 @@ import {
   tick,
   warmCount,
 } from './core'
-import type { AgentView, Calibration, CoreState, HelperState, PingState, Launch, LogRecord, PendingTool, PingResult, Sums, WaitState } from './core'
+import type { AgentView, Calibration, CoreState, HelperState, PingState, Launch, LogRecord, PendingTool, PingResult, Sums, Baseline, WaitState } from './core'
 import { LOG_LINES, SAVED_TEXTS, savedFormOf } from './core/saved'
 import { SWITCH_TEXTS, switchFormOf, switchText } from './core/session-switch'
 import { commandTyped, promptSubmitted, sessionOver, toolFailed, toolRun } from './optimize'
@@ -248,13 +250,14 @@ const pingFields: Fields<PingState> = {
   model: optional(isString), ttl: optional(isTtl),
 }
 const isFlag: Check = optional(value => value === true)
-const sumFields: Fields<Sums> = { read: isNumber, write: isNumber, input: isNumber }
-const isSums: Check = optional(value => hasFields(value, sumFields))
+const sumFields: Fields<Sums> = { read: isNumber, write: isNumber, input: isNumber, hasOthers: isFlag }
+const baselineFields: Fields<Baseline> = { ...sumFields, tokens: isNumber }
 const waitFields: Fields<WaitState> = {
   id: isString, helper: isString, gen: isNumber, model: optional(isString), ttl: optional(isTtl),
   first: isFlag, ran: isNumber, spent: isNumber,
   prefix: optional(isNumber), pingRead: optional(isNumber), isPart: isFlag,
-  base: isSums, seenAt: isNumber, after: isSums, nextAt: optional(isNumber),
+  base: optional(value => hasFields(value, baselineFields)), seenAt: isNumber,
+  after: optional(value => hasFields(value, sumFields)), nextAt: optional(isNumber),
   over: isFlag, done: isFlag, isLast: isFlag, gone: isFlag,
 }
 // the core reads a malformed `firstSeen`, `unsharedMarked` or
@@ -297,8 +300,12 @@ async function removeOldLogs($: EngineInterface, folder: string) {
 const sessionEnded: Hook<'session.end'> = async ($, e, next) => {
   // each end takes back the OK to read the session logs.
   sessionOver()
+  const isGoingOn = e.reason === 'clear' || e.reason === 'resume'
+  // beside the rest of the end, which shares one short bound with it.
+  const lines = isGoingOn ? undefined : lastLines($)
   const result = await next(e)
-  if (e.reason === 'clear' || e.reason === 'resume') {
+  await lines
+  if (isGoingOn) {
     isSessionChanging = true
     try {
       await followSession($)
@@ -307,6 +314,24 @@ const sessionEnded: Hook<'session.end'> = async ($, e, next) => {
     }
   }
   return result
+}
+
+// the session ends for good: the waits that are still on get their lines now. an
+// exit stays fast: nothing is waited for but the lines, and with none there is no
+// call at all. the state is saved for a session that goes on all the same.
+async function lastLines($: EngineInterface) {
+  if (core === null || isReplaced || !Object.values(core.waits ?? {}).some(one => one.ran > 0)) return
+  try {
+    const at = await $.clock.now()
+    await starting
+    if (core === null || isReplaced) return
+    const out = endWaits(core, at)
+    core = out.state
+    void save($)
+    await writeLog($, out.logs)
+  } catch {
+    // the clock did not answer: these waits stay without a line, as after a crash.
+  }
 }
 
 // compares $.session.id() with the state's session. on a difference: the
@@ -394,8 +419,10 @@ function viewOf(info: AgentInfo): AgentView {
   const tool = toolsInProgress.get(info.id)?.at(-1)
   if (tool !== undefined) view.pendingTool = { ...tool }
   if (Number.isFinite(info.startTime)) view.startTime = info.startTime
-  const sums = sumsOf(info.usage)
+  const sums = sumsOf(info.usage, info.lastRequest?.model)
   if (sums !== undefined) view.sums = sums
+  // 0 before its first reading.
+  if (info.tokenCount > 0) view.tokenCount = info.tokenCount
   return view
 }
 
@@ -496,11 +523,11 @@ function pendingOf(input: Record<string, unknown>): PendingTool {
 const turnCompleted: Hook<'turn.complete'> = async ($, e, next) => {
   const agentId = e.agentId
   if (agentId === undefined) return next(e)
-  void helperDone($, agentId, sumsOf([e.usage]))
+  void helperDone($, agentId, e.usage)
   return next(e)
 }
 
-async function helperDone($: EngineInterface, helperId: string, run: Sums | undefined) {
+async function helperDone($: EngineInterface, helperId: string, run: TurnUsage | undefined) {
   try {
     await starting
     if (core === null || isReplaced) return
@@ -510,8 +537,10 @@ async function helperDone($: EngineInterface, helperId: string, run: Sums | unde
     const at = await $.clock.now()
     // a /clear since the last tick: the line goes to the new id's log.
     if (isSessionChanging) await followSession($).catch(() => undefined)
+    // a session start can have begun during these waits: it puts the state it reads in place of `core`.
+    await starting
     if (core === null || isReplaced) return
-    const out = helperEnded(core, { helperId, sums: run, at, listAt, config: CONFIG })
+    const out = helperEnded(core, { helperId, sums: sumsOf([run], run?.model), model: run?.model, at, listAt, config: CONFIG })
     core = out.state
     await commit($, out.logs)
   } catch {

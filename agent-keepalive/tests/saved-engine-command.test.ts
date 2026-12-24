@@ -33,11 +33,11 @@ async function start($: Engine, on: On, options: Options = {}) {
   return { w, passed }
 }
 
-/** a wait's ping and `return` lines: K = 39,801, saved 47,761 at the read price 0.05 */
+/** a wait's ping and `return` lines: 39,801 kept, saved 47,761 at the read price 0.05 */
 function waitLines(helper: string, gen: number, cost: number): string {
   const common = { v: 1, session: 's', helper, gen, model: OPUS, ttl: '5m' }
   const ping = { ...common, at: gen + 280 * SECOND, event: 'ping', cost, read: 39_855 }
-  const back = { ...common, at: gen + 335 * SECOND, event: 'return', nextAt: gen + 330 * SECOND, pings: 1, spent: cost, prefix: 40_000, read: 39_855, write: 197, input: 2, kept: 'whole' }
+  const back = { ...common, at: gen + 335 * SECOND, event: 'return', nextAt: gen + 330 * SECOND, pings: 1, spent: cost, prefix: 40_000, read: 39_855, write: 197, input: 2, kept: 'whole', keptTokens: 39_801 }
   return `${JSON.stringify(ping)}\n${JSON.stringify(back)}\n`
 }
 
@@ -72,7 +72,7 @@ describe('the answer', () => {
 
   test('counts a wait that the plugin pinged and measured itself', { timeoutMs: LONG }, async ($, on) => {
     const sums = { input_tokens: 10, output_tokens: 5, cache_read_input_tokens: 100_000, cache_creation_input_tokens: 40_000 }
-    const helper = (at: number): AgentInfo => ({ ...row('helper-a', { at }), startTime: T0, usage: [{ model: OPUS, ...sums }] })
+    const helper = (at: number): AgentInfo => ({ ...row('helper-a', { at }), startTime: T0, tokenCount: 99_900, usage: [{ model: OPUS, ...sums }] })
     const { w } = await start($, on, { agents: [helper(T0)] })
     await at(w, 330 * SECOND)
     expect(callsOf(w, 'helper-a')).toHaveLength(1)
@@ -81,8 +81,22 @@ describe('the answer', () => {
       answer: '', durationMs: 1, isAborted: false, turnId: 't', reason: 'answer', agentId: 'helper-a',
       usage: { model: OPUS, input_tokens: 12, output_tokens: 9, cache_read_input_tokens: 199_500, cache_creation_input_tokens: 40_400 },
     } as Parameters<Engine['turn']['complete']>[0])
-    // K = 100,000 - 402 = 99,598: 119,518 at the read price 0.05; the ping's cost 6,125
+    // 99,500 kept: 119,400 at the read price 0.05; the ping's cost 6,125
     expect(await textOf($)).toContain(PART('This session', 1, '120,000', '6,100'))
+  })
+
+  test('counts a wait that went on over a /clear in the new session, with all its pings', { timeoutMs: LONG }, async ($, on) => {
+    const usage = (read: number, write: number) => [{ model: OPUS, input_tokens: 10, output_tokens: 5, cache_read_input_tokens: read, cache_creation_input_tokens: write }]
+    const helper = (at: number, read: number, write: number): AgentInfo => ({ ...row('helper-a', { at }), startTime: T0, tokenCount: 99_900, usage: usage(read, write) })
+    const { w } = await start($, on, { agents: [helper(T0, 100_000, 40_000)] })
+    await at(w, 275 * SECOND)
+    await endSession($, w, 'clear', 'session-2')
+    await at(w, 600 * SECOND)
+    expect(callsOf(w, 'helper-a')).toHaveLength(2)
+    w.agents = [helper(T0 + 601 * SECOND, 199_500, 40_402)]
+    await at(w, 620 * SECOND)
+    // the first ping's line is in the former session's log: its cost is on the `return` line
+    expect(await textOf($)).toContain(PART('This session', 1, '120,000', '12,000'))
   })
 
   test('reads the plugin’s log folder and nothing else', async ($, on) => {
