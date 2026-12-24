@@ -87,6 +87,12 @@ describe('off keeps the books', () => {
     expect([out.logs.map(one => one.reason), out.launches, out.state.pingsOff]).toEqual([['reload'], [], true])
   })
 
+  test('a late tick records its lateness', () => {
+    const before = tickAt(off(fresh()), T0, [helper('a', T0)]).state
+    const out = tickAt(before, T0 + DEFAULT_CONFIG.tickMs + 7_000, [helper('a', T0)])
+    expect(out.state.calibration.lateness).toEqual([7_000])
+  })
+
   test('the result of a ping that was sent counts as before', () => {
     const run = launched()
     const out = measure(off(run.state), run.id, AT + 1000, REUSED)

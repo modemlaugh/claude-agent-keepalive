@@ -877,10 +877,15 @@ build was released).
 
 `/agent-keepalive off` stops the pings of this session: from then on the
 session starts no new ping. `/agent-keepalive on` allows them again. Both
-answer at once, with no model call.
+answer with no model call, and at once when no turn runs. Typed while Claude
+works, the command is answered when that turn ends, as the engine does for a
+skill's command, so a helper that Claude waits for in the foreground keeps its
+pings until then.
 
-"This session" is the engine's session id (`$.session.id()`), not the life of a
-terminal.
+"This session" is the engine's session id (`$.session.id()`) within one Claude
+Code process. `/clear` ends the choice, and so does quitting Claude Code. A
+session that is resumed in a new process has the pings on: the state is written
+with no `lasts`, so a resume does not bring it back.
 
 ### What the user sees
 
@@ -890,7 +895,8 @@ space, and the first one must be exactly `off` or `on`, in lower case. The hook
 on `command.run` then answers by itself, without `next`:
 `{ text, isTextDisplayOnly: true }`. So the skill does not run, no request is
 made, and the text is in no later request. It needs no person at the prompt. It
-does not wait for a ping in flight.
+does not wait for a ping in flight. The answer says what holds when it is given,
+so it can be the answer of the other word (The command, step 6).
 
 | Typed | Before | Answer | Name |
 |---|---|---|---|
@@ -936,7 +942,7 @@ no key in `$.store` and no setting.
 | `session.start` again, the same id | as before, by the saved state |
 | `/compact`, which keeps the id | as before |
 | `/clear`, or an in-process resume to another id | on |
-| a new process that resumes the same id | off only when the engine gives back the session's state (not checked) |
+| a new process, also one that resumes the same id | on |
 | a state that is not resumed at the start | on |
 
 The wiring sees a new id at `session.end`, at a tick, or at the command itself
@@ -973,14 +979,15 @@ until the helper's next request.
 
 In a copy that works, and for `off` or `on` alone:
 
-1. Wait for the session's start, and take a new session id, as a tick does.
-   When the id cannot be read, the state's id stands. With no state:
-   `NOT_READY`.
+1. Wait for the session's start, and take a new session id, as a tick does. A
+   start that begins while the id is read is waited for too. When the id cannot
+   be read, the state's id stands. With no state: `NOT_READY`.
 2. `off`: turn the switch off in this copy at once, before any write, so that no
-   call begins from here. Ask for a new drawing. Save the state, also when it
-   was off already. When the write fails, the answer is `OFF_NOT_SAVED`: this
-   copy stays off, and each later save writes the choice again, as does another
-   `off`.
+   call begins from here. Queue the save of the state, also when it was off
+   already, and only then ask for a new drawing: a session start that comes from
+   here on lets this write land, and reads the choice. When the write fails,
+   the answer is `OFF_NOT_SAVED`: this copy stays off, and each later save
+   writes the choice again, as does another `off`.
 3. `on` when on: `ALREADY_ON`, with no write.
 4. `on` when off: write the state with the switch on, in turn with the other
    writes of the state. Only when that write landed are the pings on in this
@@ -988,6 +995,12 @@ In a copy that works, and for `off` or `on` alone:
    the write runs wins over it.
 5. A write that shows that another copy holds the state replaces this copy
    (Edge cases, "The wiring"): it passes the command on, and claims nothing.
+6. The waits of these steps can change the choice. So before the answer, the
+   command waits and reads the id once more, as in step 1, and looks at the
+   switch. When the pings are on after an `off` (a new session or a repeated
+   start undid it), the answer is `ON`. When they are off after an `on` whose
+   write did not fail (a later `off` overtook it), the answer is `OFF`. A
+   failed write is said only while the pings are off.
 
 ### The interface of the switch
 
@@ -998,8 +1011,10 @@ imports `COMMANDS` from `optimize.ts`.
 - `SwitchForm = 'off' | 'on' | 'forms'`, and
   `switchFormOf(command: string, args: string) -> SwitchForm | null`: null when
   it is not the switch's command.
-- `switchText(to: 'off' | 'on', wasOff: boolean, isSaved: boolean) -> string`:
-  the answer.
+- `switchText(to: 'off' | 'on', wasOff: boolean, isSaved: boolean,
+  isOff: boolean = to === 'off' || !isSaved) -> string`: the answer. `isOff` is
+  what holds when the answer is given. Without it, what holds is what the word
+  and the write say.
 
 The core of the pings reads `CoreState.pingsOff` in `tick` and `warmCount`, and
 has `discardUnsent` (The frozen interface). `hooks/register.ts` has the wiring:
@@ -1148,7 +1163,8 @@ It must hold:
 - to check that the pings run where they are expected. Lost waits of helpers on
   five minutes are a reason to look, and no proof. When the cost with pings is
   clearly below the cost as it was, the pings would have helped and did not run:
-  some runs load no plugins. When it is not, the waits were too long for them;
+  some runs load no plugins, and the user can turn the pings off for a session.
+  When it is not, the waits were too long for them;
 - to look at agent types and folders apart before advising one value for all: a
   sum can hide that some of them get worse;
 - to test an advice on later runs before giving it: cut the window in two halves by

@@ -62,4 +62,23 @@ describe('the answers of the switch', () => {
       SWITCH_TEXTS.ON_NOT_SAVED,
     ])
   })
+
+  test('by what holds when the answer is given, where that is not what was typed', () => {
+    expect([
+      // an `off` that was undone
+      switchText('off', false, true, false),
+      switchText('off', true, false, false),
+      // an `on` that a later `off` overtook
+      switchText('on', true, true, true),
+      switchText('on', false, true, true),
+      // an `on` whose write failed, in a session that has the pings on all the same
+      switchText('on', true, false, false),
+    ]).toEqual([
+      SWITCH_TEXTS.ON,
+      SWITCH_TEXTS.ON,
+      SWITCH_TEXTS.OFF,
+      SWITCH_TEXTS.OFF,
+      SWITCH_TEXTS.ON,
+    ])
+  })
 })

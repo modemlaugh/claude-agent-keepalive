@@ -59,14 +59,17 @@ leaves the helper alone until its next request.
 | `/agent-keepalive off` | this session starts no new ping |
 | `/agent-keepalive on` | pings are allowed again |
 
-Both answer at once and cost no tokens. A ping that was already sent runs to
-its end, and its cost is logged. While the pings are off, the status line shows
-no ♨️.
+Both cost no tokens, and answer at once when Claude is not working. Typed while
+Claude works, a command is answered when that turn ends, so a helper that Claude
+waits for in the foreground keeps its pings until then. A ping that was already
+sent runs to its end, and its cost is logged. While the pings are off, the
+status line shows no ♨️.
 
-The choice is for one session. It holds over a `/compact` and a
-`/reload-plugins`. After a `/clear`, or a resume of another session, the pings
-are on. A helper whose cache expired while the pings were off gets none until
-its next request.
+The choice lasts as long as the session runs in this Claude Code process. It
+holds over a `/compact` and a `/reload-plugins`. After a `/clear`, or a resume
+of another session, the pings are on. They are also on after you quit Claude
+Code, even when you resume the same session. A helper whose cache expired while
+the pings were off gets none until its next request.
 
 ## An audit of your cache settings
 

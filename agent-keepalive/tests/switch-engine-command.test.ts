@@ -137,6 +137,16 @@ describe('a write that fails', () => {
   })
 })
 
+describe('the host cleared the state', () => {
+  test('`on` is saved on the version that stands', async ($, on) => {
+    const { w } = await start($, on, { agents: [row('helper-a')] })
+    await type($, 'off')
+    for (const key of [...w.state.keys()]) w.state.set(key, { value: undefined, version: 50 })
+    expect(await type($, 'on')).toEqual(shown(SWITCH_TEXTS.ON))
+    expect(state(w).pingsOff).toBeUndefined()
+  })
+})
+
 describe('the mark', () => {
   test('goes at `off` with one new drawing, and comes back at `on` while the cache is still warm', { timeoutMs: LONG }, async ($, on) => {
     const { w } = await start($, on, { helpersAfterFirstTick: true, agents: [row('helper-a')] })

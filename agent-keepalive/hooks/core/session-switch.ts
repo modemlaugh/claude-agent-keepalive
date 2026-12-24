@@ -28,11 +28,11 @@ export function switchFormOf(command: string, args: string): SwitchForm | null {
   return words.length === 1 ? word : 'forms'
 }
 
-export function switchText(to: 'off' | 'on', wasOff: boolean, isSaved: boolean): string {
-  if (to === 'off') {
-    if (!isSaved) return SWITCH_TEXTS.OFF_NOT_SAVED
-    return wasOff ? SWITCH_TEXTS.ALREADY_OFF : SWITCH_TEXTS.OFF
-  }
-  if (!isSaved) return SWITCH_TEXTS.ON_NOT_SAVED
-  return wasOff ? SWITCH_TEXTS.ON : SWITCH_TEXTS.ALREADY_ON
+/** the answer. `isOff`: what holds when it is given, which is not always what was typed */
+export function switchText(to: 'off' | 'on', wasOff: boolean, isSaved: boolean, isOff = to === 'off' || !isSaved): string {
+  // on, also after an `off`: a new session or a repeated session start undid it
+  if (!isOff) return to === 'on' && !wasOff ? SWITCH_TEXTS.ALREADY_ON : SWITCH_TEXTS.ON
+  if (!isSaved) return to === 'off' ? SWITCH_TEXTS.OFF_NOT_SAVED : SWITCH_TEXTS.ON_NOT_SAVED
+  // off, also after an `on`: a later `off` overtook it
+  return to === 'off' && wasOff ? SWITCH_TEXTS.ALREADY_OFF : SWITCH_TEXTS.OFF
 }

@@ -651,7 +651,7 @@ async function switchAnswer($: EngineInterface, e: CommandRunInput): Promise<Com
   if (form === 'forms') return shown(SWITCH_TEXTS.FORMS)
   // the session id first: right after a /clear the state still has the former
   // one, and the next tick would drop the choice with it.
-  await followSession($).catch(() => undefined)
+  await catchUp($)
   if (isReplaced) return null
   if (core === null) return shown(SWITCH_TEXTS.NOT_READY)
   const wasOff = core.pingsOff === true
@@ -660,13 +660,23 @@ async function switchAnswer($: EngineInterface, e: CommandRunInput): Promise<Com
     // off before the write: no call begins from here, also when the write fails.
     offsTyped++
     core = { ...core, pingsOff: true }
+    // queued before any wait: a session start that comes from here on lets this write land, and reads the choice.
+    const saved = save($)
     await redraw($)
-    isSaved = await save($)
+    isSaved = await saved
   } else if (wasOff) {
     isSaved = await save($, offsTyped)
     await redraw($)
   }
-  return isReplaced ? null : shown(switchText(form, wasOff, isSaved))
+  // the waits above can change the choice: a new session, a repeated session start, a later `off`.
+  await catchUp($)
+  return isReplaced ? null : shown(switchText(form, wasOff, isSaved, core?.pingsOff === true))
+}
+
+// takes a new session id, and waits for a session start that runs: one can begin while the id is read.
+async function catchUp($: EngineInterface) {
+  await followSession($).catch(() => undefined)
+  await starting
 }
 
 // the mark goes or comes with the choice, not only at the next tick.
