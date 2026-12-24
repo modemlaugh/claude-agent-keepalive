@@ -480,7 +480,7 @@ Each line is a `LogRecord`:
 | `cost` | `ping`, when it ran | weighted tokens |
 | `prefix` | `ping` when it ran, `return` | `P` (on a `return` line, that of the wait's last ping that ran) |
 | `spent` | `ping`, `stop`, `return` | the generation's spend so far (on a `ping` line, only while the ping's generation is its helper's current one). On a `return` line, the cost of every ping of the wait that ran, late ones too |
-| `nextAt` | `return`, when there was a further request | that request's time (What the pings saved, "The end of a helper") |
+| `nextAt` | `return`, when the list showed a further request | that request's time (What the pings saved, "The end of a helper") |
 | `pings` | `return` | how many pings of the wait ran |
 | `kept` | `return` | `whole`, `part`, `lost`, `none` or `unknown` |
 | `keptTokens` | `return`, when `kept` is `whole` or `part` | how many tokens of the prefix were surely read back |
@@ -832,22 +832,18 @@ returns a new state and leaves its input unchanged.
   below 0. It changes nothing else, and nothing at all for an id that is not in
   flight.
 - `warmCount(state, { now, agents, config }) -> number`: N of the status line.
-- `helperEnded(state, { helperId, sums, model, at, listAt, config })
-  -> { state, logs }`: a helper's run ended (What the pings saved, "The end of
-  a helper"). `sums` are the run's counts, `model` the one that its last request
-  went to, `listAt` the helper's `lastRequest.at` when the list still names it;
-  each may be undefined.
+- `helperEnded(state, { helperId, row, at }) -> { state, logs }`: a helper's run
+  ended (What the pings saved, "The end of a helper"). `row` is the helper's
+  `AgentView` at that moment, undefined when the list has none.
 - `endWaits(state, at) -> { state, logs }`: the session ends for good (What the
   pings saved, "The end of the session").
 - `forgetSums(state) -> CoreState`: the session id changed, so the sums read
-  before it say nothing. `forgetEnds(state) -> CoreState`: a new copy of the
-  plugin takes the state over, and can have missed the end of a run (What the
-  pings saved, "Which run a wait is of").
+  before it say nothing.
 - `sumsOf(entries, model) -> Sums | undefined`,
   `holdsReturn(prefix, tokenCount, growth) -> boolean`,
   `keptOf({ prefix, pingRead, isPart }, growth) -> { kept, keptTokens? }`, with
-  `kept` one of `whole`, `part`, `lost` and `unknown`,
-  and `SHOWN_LATE_MS` (10000): the rules of "What the pings saved".
+  `kept` one of `whole`, `part`, `lost` and `unknown`: the rules of "What the
+  pings saved".
 - `classify(usage) -> Outcome`, `readPrice(model) -> number`,
   `weightedCost(usage, model) -> number`: helpers the rules above use. A
   `model` that is undefined has the read price of any other model, 0.1.
@@ -877,20 +873,18 @@ The types of a ping:
   `StopReason`, `SkipReason`, `CalibrateReason` and `FailReason` are the reason
   codes of The log.
 - `AgentView = { id; type?; status; kind; model?; lastRequest?; pendingTool?;
-  startTime?; sums?; tokenCount? }`, with `lastRequest = { at; model; cacheTtl? }`
-  and `sums = { read; write; input; hasOthers? }`, from the list's `usage`.
-  `hasOthers` is `true` when another model's entry read or wrote a cache.
+  sums?; tokenCount? }`, with `lastRequest = { at; model; cacheTtl? }` and
+  `sums = { read; write; input }`, from the list's `usage`.
 - `HelperState = { id; type?; project?; gen; base; model?; ttl?; spent; prefix?;
-  pings; mark?; warm; logged; first? }`. `first` is `true` while the helper is
-  in its first run and started after `since`.
+  pings; mark?; warm; logged }`.
 - `CoreState = { v: 2; session; project?; firstSeen?; unsharedMarked?; helpers;
   pings; calibration; backoffUntil; backoffMs; lastTickAt?; pingsOff?; waits?;
-  ended?; since? }`. `helpers` is keyed by helper id, `pings` by ping id,
-  `waits` by `<helper id>@<gen>`. `pingsOff` is the session's switch: only
-  `true` means off. `ended` is the time of the last request of each helper's last
-  run that ended. `since` is the time from which the plugin hears of each run of a
-  helper (What the pings saved, "Which run a wait is of"). A state without the last three gives
-  `unknown`, not an error, and `v` stays 2.
+  ended? }`. `helpers` is keyed by helper id, `pings` by ping id, `waits` by
+  `<helper id>@<gen>`. `pingsOff` is the session's switch: only `true` means
+  off. `ended` has, by helper id, the time of the last request that the list
+  named when a run of the helper ended (What the pings saved, "The end of a
+  helper"). A state without the last two gives `unknown`, not an error, and `v`
+  stays 2.
 - `WaitState`: a wait with a ping (What the pings saved).
 
 The types for unshared agent types:
@@ -1089,8 +1083,12 @@ with one entry for each model that answered. The plugin takes the entry of the
 model that the helper's own requests go to (`lastRequest.model`): what it read
 from the cache, what it wrote to it, and its uncached input. The plugin's own
 pings are not in it. A request is in it only once its response has ended, which
-can be after the tick that sees the new `lastRequest.at`, and a helper's last
-request never is, since its row goes first.
+can be after the tick that sees the new `lastRequest.at`. The sums hold every
+request of the helper so far, and go on when it is woken for another run, also
+when its row left the list in between and came back with a new start time. So
+the plugin does not need to know which run a wait is of: what came after a wait
+is always the difference of two readings of the same sums. They start over only
+with a new session id (The end of the session).
 
 The **size** of a growth is `S = read + write + input`, and `P` is the prefix of
 the wait's last ping that ran. So:
@@ -1112,23 +1110,20 @@ the wait's last ping that ran. So:
 
 When the waiting request was the last one of a run that ended, its answer ended
 too, and the sums before the return have it. Then any growth of at least
-`0.9 * P` holds the return.
+`0.9 * P` holds the return. `CoreState.ended` tells it: at the end of a run it
+keeps the time of the last request that the list names then, and the rule holds
+for a wait whose request is that very one. After an end that was not heard, the
+wait has its `tokenCount`, as in the middle of a run. The answer can then be
+`unknown`, and not a wrong one.
 
 **Other models.** A web tool asks another model for its summary. The list counts
-that as an entry of its own, and the counts of the run do not have it. A helper
-can also change its own model, for example when Claude Code falls back to
-another one. Each model has its own cache, and the pings keep the one of the
-waiting request's model. So:
+that as an entry of its own. A helper can also change its own model, for example
+when Claude Code falls back to another one. Each model has its own cache, and
+the pings keep the one of the waiting request's model. So:
 
 - The sums before the return and after it are always those of the waiting
   request's model. When the list shows a next request to another model before
-  the return is measured, the wait is `unknown`.
-- At the end of a run, its counts hold its requests to every model, and name the
-  model of the last. When that is another one, or none, the wait is `unknown`.
-  They are set against the list's sums only when no other model's entry read or
-  wrote a cache. A helper that the plugin pings has a cache lifetime, so its own
-  requests always do one or the other, and an entry with neither is a tool's. An
-  entry with either can be the helper's own, from before a change of model:
+  the return is measured, at a tick or at the end of a run, the wait is
   `unknown`.
 - An entry that names no model, or a row with no `lastRequest`, gives no sums,
   and neither does a row with no `tokenCount`: `unknown`.
@@ -1151,7 +1146,7 @@ back of the prefix lies between `low` and `high`:
 | `whole` | `low >= least` |
 | `part` | else, the last ping was `partly` with no write, and `low >= 0.9 * its read` |
 | `lost` | else, `high < least`, and after such a ping also `high < 0.9 * its read` |
-| `none` | the helper's run ended with no further request |
+| `none` | the helper's run ended, and the list and its sums show no further request |
 | `unknown` | else, or the growth could not be measured |
 
 A marked wait is never `lost`: it is `unknown` then. What was not read can be the
@@ -1205,10 +1200,7 @@ What the rule does not cover:
 - Claude Code counts other requests in a helper's `usage` too: compactions,
   summaries, retries, a web tool's and auto mode's checks. Those to another
   model are left out (The sums). Those to the helper's own model still count.
-  Most make the answer say less, or `unknown`. One case can say too much: at the
-  end of a run, such a request from before the wait is in the list's sums and
-  can be missing from the run's counts. The growth is then too small, and one
-  that holds two requests can pass for one.
+  Most make the answer say less, or `unknown`.
 - The answer to the waiting request can end after the last reading before the
   return, and the return's too before the next one. Then the growth holds both,
   and what the waiting request read counts as if it had been read after the
@@ -1223,22 +1215,28 @@ What the rule does not cover:
 ### The end of a helper
 
 A hook on `turn.complete` hears the end of each run of a helper. For the main
-loop it returns `next(e)` first. For a helper it reads `agentId` and `usage`,
-and nothing else of the event, passes it on unchanged and waits for nothing of
-the plugin's.
+loop it returns `next(e)` first. For a helper it reads `agentId` and nothing
+else of the event, passes it on unchanged and waits for nothing of the plugin's.
 
-`usage` is the counts of that run, its last request too, which the list never
-has. What they are set against:
+The plugin then reads the list once more, before anything else, since the
+helper's next run can begin. In the interactive program the helper's row is
+still there (measured on 2.1.339 and 2.1.358): `lastRequest` is the run's last
+request, and the sums hold that one too. So the row is read as at a tick, but
+nothing comes after it, and each wait of the helper that is still open is over:
 
-- **A wait whose request was the last one of the run before**: the helper ended
-  its turn and waits, for example for background work. This run is all that came
-  after the wait, so its counts are the growth.
-- **Else, in the helper's first run**: the list's sums are this run's, so the
-  run's counts less the sums before the return are the growth. When the list
-  names no newer request, and all three are 0 or the growth is the waiting
-  request itself (The sums), there was none: `none`.
-- **Else**, for a wait inside a later run of a woken helper, and for a helper
-  that the plugin did not see start: `unknown`.
+| The row | The wait |
+|---|---|
+| names the waiting request | no request came after it: `none` when the sums did not grow, or grew by that request alone (The sums), else `unknown` |
+| names another request | the growth up to these sums is judged, as at a tick |
+| is not there, or has no `lastRequest` | `unknown` |
+
+A return that a tick has measured stays as it was, whatever the row says. When
+the list cannot be read, there is no row.
+
+**In `claude -p`** the row of a finished helper is gone when its end is heard
+(measured on both versions). So a wait whose return no tick saw is not measured
+there: it is `unknown`, and its pings count as cost. So is a wait with no
+further request, which is `none` in the interactive program.
 
 A run can also end while the list goes on naming the helper, for example when
 it waits for background work. Its last request then waits on, and the pings go
@@ -1247,50 +1245,23 @@ first of them `none`. So has a wait whose helper left the list for two ticks
 and came back with the same last request. Each line has the pings that no
 earlier line had, so the wait costs what its lines say together.
 
-`nextAt` is the new `lastRequest.at` when a tick saw it, or when the list still
-names the helper at its end. Else it is the time of the last reading that had
-the old one, less 10 seconds: a request shows in the list only when the API
-begins to answer it, seen up to 9 seconds after it was sent. So such a
-`nextAt` is earlier than the true one, and a wait that passed the cache
-lifetime by a few seconds can count as one that did not. When a tick sees the
-second request after the wait and saw none before it, `nextAt` is the time of
-the second. So a wait that ended just within the lifetime can count as one that
-outlasted it, by at most the time between two ticks.
+`nextAt` is the new `lastRequest.at`, as a tick or the row at the end shows it.
+A wait that is `unknown` because no further request was seen has none. When a
+tick or the end shows the second request after the wait and no tick saw the
+first, `nextAt` is the time of the second. So a wait that ended just within the
+lifetime can count as one that outlasted it, by at most the time between two
+readings.
 
 A helper that leaves the list, or is listed as ended, and whose end was not
 heard by the next tick: `unknown`.
 
-### Which run a wait is of
-
-Two things decide what a run's counts are set against, and neither compares the
-time of an end.
-
-- **The last request of a run.** When a run ends, the list still names the
-  helper's last request. `CoreState.ended` keeps its time, as the name of that
-  request (when the list names none, the last one that a tick saw, and 0 when
-  there is none either). A wait is one after the run ended when its request is
-  that very one.
-- **The first run.** A helper is in its first run when it started after `since`
-  and has no entry in `ended`. `since` is one tick before the state's first tick,
-  which is when the plugin started: it hears of each run from there on.
-
-Both hold only while the plugin hears each end. A new copy of the plugin that
-takes over a state (a reload, or the plugin turned off and on again) can have
-missed one. So it forgets as it takes the state over (`forgetEnds`): each entry
-of `ended` becomes 0, and `since` is the time of the next tick, so no helper
-that started before it counts as in its first run. The sums before the return
-stay, for they come from the list: a return that a tick sees is measured all the
-same. A session start that comes again in the same copy forgets nothing. A state
-with no `since` yet, because it never ticked or is an older version's, gets it as
-a new one does: one tick before the next tick, which is when this copy started.
-
-When the session id changes (`/clear`, a resume), the list's sums start over
-(`forgetSums`). The sums before the return are dropped, and read anew when the
-wait is still on: a return that was not measured yet is `unknown`. No helper
-that started before the next tick counts as in its first run, since the counts
-of its run and the list's sums have another start. `ended` stays.
-
 ### The end of the session
+
+When the session id changes within the program (`/clear`, a resume), the list's
+sums start over. The sums before each return are dropped (`forgetSums`), and
+read anew at the next tick when the wait is still on. A return that was not
+measured yet is `unknown`. A new copy of the plugin (a reload) goes on with the
+state as it stands.
 
 On a `session.end` that is neither a `/clear` nor a resume (Claude Code quits,
 restarts or logs out, or the plugin is turned off), what becomes of the waits

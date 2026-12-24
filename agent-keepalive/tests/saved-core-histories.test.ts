@@ -2,7 +2,7 @@
 // clock that goes back and lists that fail, near the moments that matter. docs/design.md, "What the pings saved": a wait
 // whose cache was lost is never counted as kept. the sizes and the times lie in the ranges that were measured.
 import { expect, test } from 'claude-code/testing'
-import { DEFAULT_CONFIG as config, forgetEnds, forgetSums, helperEnded, initialState, pingSettled, sumsOf, tick } from '../hooks/core'
+import { DEFAULT_CONFIG as config, forgetSums, helperEnded, initialState, pingSettled, sumsOf, tick } from '../hooks/core'
 import type { AgentView, CoreState, Kept, LogRecord, PingResult, Usage } from '../hooks/core'
 import { MODEL, T0 } from './core-fixtures'
 
@@ -56,7 +56,7 @@ function play(seed: number): Said[] {
     rows: often(0.4, 30, 100), // no last request at the end of a run
     off: often(0.8, 50, 100),
     fault: (['reload', 'clear', 'clock', undefined] as const)[r.in(0, 3)],
-    isNewStart: r.is(0.3),
+    isPrint: r.is(0.3), // `claude -p`: the row is gone when a run ends
   }
   const events: { t: number; f: () => void }[] = []
   let now = 0
@@ -72,15 +72,12 @@ function play(seed: number): Said[] {
   let prompt = r.in(12_000, 120_000)
   let runs = r.in(1, 4)
   let inList = NONE
-  let row: { startTime: number; last?: Request } | undefined
-  let start = 0
+  let row: { last?: Request } | undefined
 
   function run() {
     let left = r.is(0.6) ? r.in(1, 2) : r.in(1, 5)
-    let counts = NONE
     runs--
-    if (world.isNewStart || start === 0) start = row?.startTime ?? clock()
-    row ??= { startTime: start }
+    row ??= {}
     const send = () => {
       const level = prompt - r.in(1, 12)
       const read = inCache(level)
@@ -97,7 +94,6 @@ function play(seed: number): Said[] {
       at(shows, () => void (row !== undefined && (row.last = request)))
       at(ends, () => {
         inList = plus(inList, usage)
-        counts = plus(counts, usage)
         prompt += usage.output_tokens + (r.is(0.25) ? r.in(5_000, 90_000) : r.in(20, 3_000))
         if (--left > 0) at(now + (r.is(0.5) ? r.in(20, 3_000) : r.is(0.1) ? r.in(3_000, 60_000) : r.in(280_000, 700_000)), send)
         else at(now + 20, () => end(request))
@@ -106,9 +102,10 @@ function play(seed: number): Said[] {
     const end = (last: Request) => {
       last.isLast = true
       const isKnown = !r.is(world.rows)
+      if (world.isPrint) row = undefined
       if (isHere) {
-        const listAt = isKnown && !r.is(world.lists) ? last.at : undefined
-        keep(helperEnded(state, { helperId: ID, sums: sumsOf([{ ...counts, model: MODEL }], MODEL), model: MODEL, at: clock(), listAt, config }))
+        const [seen] = isKnown && r.is(world.lists) ? [] : agents()
+        keep(helperEnded(state, { helperId: ID, row: seen && !isKnown ? { ...seen, lastRequest: undefined } : seen, at: clock() }))
       }
       if (r.is(0.35)) row = undefined
       if (runs > 0) at(now + (r.is(0.5) ? r.in(200, 8_000) : r.in(280_000, 700_000)), run)
@@ -131,7 +128,7 @@ function play(seed: number): Said[] {
     if (row === undefined) return []
     const answered = last === undefined ? 0 : Math.min(1, Math.max(0, (now - last.shows) / (last.ends - last.shows)))
     return [{
-      id: ID, kind: 'local_agent', type: 'worker', status: 'running', startTime: row.startTime,
+      id: ID, kind: 'local_agent', type: 'worker', status: 'running',
       ...(last === undefined ? {} : {
         lastRequest: { at: last.at, model: MODEL, cacheTtl: '5m' as const },
         tokenCount: last.prompt + Math.floor(last.usage.output_tokens * answered),
@@ -178,7 +175,6 @@ function play(seed: number): Said[] {
       at(now + (r.is(0.7) ? r.in(50, 1_500) : r.in(1_500, 30_000)), () => {
         if (mine !== copy) return
         isHere = true
-        state = forgetEnds(state)
         at(now + config.tickMs, () => ticks(mine))
       })
     },
@@ -228,7 +224,7 @@ test('no lost cache is counted as kept, no more is said than was read back, and 
   expect(wrong.slice(0, 3)).toEqual([])
   // and it does say something
   const count = (kept: Kept) => said.filter(one => one.truth === kept && one.kept === kept).length
-  expect(count('whole')).toBeGreaterThan(250)
-  expect(count('part')).toBeGreaterThan(100)
-  expect(count('lost')).toBeGreaterThan(120)
+  expect(count('whole')).toBeGreaterThan(300)
+  expect(count('part')).toBeGreaterThan(120)
+  expect(count('lost')).toBeGreaterThan(140)
 })

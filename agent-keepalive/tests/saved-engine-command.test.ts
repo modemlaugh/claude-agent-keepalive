@@ -71,15 +71,14 @@ describe('the answer', () => {
   }
 
   test('counts a wait that the plugin pinged and measured itself', { timeoutMs: LONG }, async ($, on) => {
-    const sums = { input_tokens: 10, output_tokens: 5, cache_read_input_tokens: 100_000, cache_creation_input_tokens: 40_000 }
-    const helper = (at: number): AgentInfo => ({ ...row('helper-a', { at }), startTime: T0, tokenCount: 99_900, usage: [{ model: OPUS, ...sums }] })
-    const { w } = await start($, on, { agents: [helper(T0)] })
+    const usage = (read: number, write: number) => [{ model: OPUS, input_tokens: 10, output_tokens: 5, cache_read_input_tokens: read, cache_creation_input_tokens: write }]
+    const helper = (at: number, read: number, write: number): AgentInfo => ({ ...row('helper-a', { at }), tokenCount: 99_900, usage: usage(read, write) })
+    const { w } = await start($, on, { agents: [helper(T0, 100_000, 40_000)] })
     await at(w, 330 * SECOND)
     expect(callsOf(w, 'helper-a')).toHaveLength(1)
-    w.agents = []
+    w.agents = [helper(T0 + 329 * SECOND, 199_500, 40_402)]
     await $.turn.complete({
       answer: '', durationMs: 1, isAborted: false, turnId: 't', reason: 'answer', agentId: 'helper-a',
-      usage: { model: OPUS, input_tokens: 12, output_tokens: 9, cache_read_input_tokens: 199_500, cache_creation_input_tokens: 40_400 },
     } as Parameters<Engine['turn']['complete']>[0])
     // 99,500 kept: 119,400 at the read price 0.05; the ping's cost 6,125
     expect(await textOf($)).toContain(PART('This session', 1, '120,000', '6,100'))
@@ -87,7 +86,7 @@ describe('the answer', () => {
 
   test('counts a wait that went on over a /clear in the new session, with all its pings', { timeoutMs: LONG }, async ($, on) => {
     const usage = (read: number, write: number) => [{ model: OPUS, input_tokens: 10, output_tokens: 5, cache_read_input_tokens: read, cache_creation_input_tokens: write }]
-    const helper = (at: number, read: number, write: number): AgentInfo => ({ ...row('helper-a', { at }), startTime: T0, tokenCount: 99_900, usage: usage(read, write) })
+    const helper = (at: number, read: number, write: number): AgentInfo => ({ ...row('helper-a', { at }), tokenCount: 99_900, usage: usage(read, write) })
     const { w } = await start($, on, { agents: [helper(T0, 100_000, 40_000)] })
     await at(w, 275 * SECOND)
     await endSession($, w, 'clear', 'session-2')

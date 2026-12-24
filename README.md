@@ -93,7 +93,8 @@ command reads only the plugin's own logs, never a session log.
   the pings of shorter waits and of lost ones too.
 - A wait that could not be measured is never counted as saved, but its pings
   count as cost. That happens when the token counts cannot tell what the helper
-  read back, or when you quit Claude Code while it waits.
+  read back, when you quit Claude Code while it waits, or when a helper in
+  `claude -p` finishes within seconds of its wait.
 - The saving can be somewhat too high: the plugin takes it that without the
   pings the whole cache would have been written again, but the part that your
   other sessions keep warm (tools and system prompt) would not.

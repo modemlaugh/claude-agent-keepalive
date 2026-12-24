@@ -6,7 +6,7 @@ import type { AgentInfo, On, SessionEndInput } from 'claude-code'
 import type { CoreState } from '../types'
 import {
   LONG, OPUS, PLUGIN, SECOND, SESSION, T0,
-  acrossReload, answer, at, callsOf, claimByNewCopy, coreState, endSession, logLines, logOf, row, session, startAgain,
+  acrossReload, answer, at, callsOf, claimByNewCopy, coreState, emptyReply, endSession, logLines, logOf, row, session, startAgain, thrown,
 } from './engine-harness'
 import type { Options, World } from './engine-harness'
 
@@ -24,16 +24,17 @@ const counts = ([read, write, input]: Counts) => ({
   cache_creation_input_tokens: write,
 })
 
-/** a helper that started after the session did, with these sums in the list. its waiting request and the answer to
- * it are 99,900 tokens */
-const helper = (sums: Counts, { at: started = T0, startTime = T0, id = 'helper-a' } = {}): AgentInfo => ({
+/** a helper with these sums in the list. it started before the session did. its waiting request and the answer to it
+ * are 99,900 tokens */
+const helper = (sums: Counts, { at: started = T0, id = 'helper-a' } = {}): AgentInfo => ({
   ...row(id, { at: started }),
-  startTime,
   tokenCount: 99_900,
   usage: [{ model: OPUS, ...counts(sums) }],
 })
+/** the same as the list has it when a run of the helper ends */
+const ended = (sums: Counts, more = {}): AgentInfo => ({ ...helper(sums, more), status: 'completed' })
 
-/** the end of a run of `agentId`, the main loop's when there is none */
+/** the end of a run of `agentId`, the main loop's when there is none. `run`: the counts of that run */
 const complete = ($: Engine, agentId: string | undefined, run?: Counts) =>
   $.turn.complete({
     answer: 'the report',
@@ -63,6 +64,26 @@ async function pinged($: Engine, on: On, options: Options = {}) {
   await at(started.w, 275 * SECOND)
   expect(callsOf(started.w, 'helper-a')).toHaveLength(1)
   return started
+}
+
+// a woken helper: its first run, the request that waits, a return that lost its cache, and a quick one that read what
+// the return wrote. the counts of the woken run less the sums before the return would pass for one whole read
+const FIRST: Counts = [8_000, 92_000, 2]
+const WAITING: Counts = [108_000, 92_600, 4]
+const LOST: Counts = [217_000, 186_100, 8]
+const RUN: Counts = [209_000, 94_100, 6]
+
+/** the helper is woken at `from` seconds, with this start time in the list, and gets one ping. what its line says */
+async function woken($: Engine, w: World, from: number, startTime: number) {
+  const seen = (one: AgentInfo): AgentInfo => ({ ...one, startTime, tokenCount: 101_000 })
+  w.agents = [seen(helper(WAITING, { at: T0 + from * SECOND }))]
+  // a later one is refused, so the cache is gone at the return
+  answer(w, 'helper-a', emptyReply(), thrown())
+  await at(w, (from + 590) * SECOND)
+  w.agents = [seen(ended(LOST, { at: T0 + (from + 589) * SECOND }))]
+  await complete($, 'helper-a', RUN)
+  await w.clock.settle()
+  return returns(w).map(one => [one.kept, one.pings])
 }
 
 describe('the event passes on', () => {
@@ -97,11 +118,11 @@ describe('the event passes on', () => {
 })
 
 describe('the `return` line', () => {
-  test('of a last request that no tick saw: the run’s counts and the list’s time', { timeoutMs: LONG }, async ($, on) => {
+  test('of a last request that no tick saw: the list has it at the end', { timeoutMs: LONG }, async ($, on) => {
     const { w } = await pinged($, on)
     await at(w, 330 * SECOND)
-    w.agents = [helper(BASE, { at: T0 + 331 * SECOND })]
-    await complete($, 'helper-a', WHOLE)
+    w.agents = [ended(WHOLE, { at: T0 + 331 * SECOND })]
+    await complete($, 'helper-a')
     await w.clock.settle()
     expect(returns(w)).toEqual([
       {
@@ -112,13 +133,45 @@ describe('the `return` line', () => {
     expect((coreState(w) as CoreState).waits).toEqual({})
   })
 
-  test('of a helper that left the list: the time of the last reading, less the time a request takes to show', { timeoutMs: LONG }, async ($, on) => {
-    const { w } = await pinged($, on)
+  test('of a helper whose row is gone at its end, as in `claude -p`: `unknown`, with the cost of the ping', { timeoutMs: LONG }, async ($, on) => {
+    const { w } = await pinged($, on, { agents: [{ ...helper(BASE), startTime: T0 }] })
     await at(w, 330 * SECOND)
     w.agents = []
     await complete($, 'helper-a', WHOLE)
     await w.clock.settle()
-    expect(returns(w).map(one => [one.nextAt, one.kept])).toEqual([[T0 + 320 * SECOND, 'whole']])
+    expect(returns(w).map(one => [one.kept, one.pings, one.spent, one.nextAt])).toEqual([['unknown', 1, 6125, undefined]])
+  })
+
+  test('takes nothing from the counts of the run, which the event has', { timeoutMs: LONG }, async ($, on) => {
+    const { w } = await pinged($, on)
+    await at(w, 330 * SECOND)
+    // they would pass for a return that read its cache
+    w.agents = [ended([109_000, 131_000, 12], { at: T0 + 329 * SECOND })]
+    await complete($, 'helper-a', WHOLE)
+    await w.clock.settle()
+    expect(returns(w).map(one => [one.kept, one.read, one.write])).toEqual([['lost', 9_000, 91_000]])
+  })
+
+  test('of a helper whose next run begins at once: the list is read before anything else', { timeoutMs: LONG }, async ($, on) => {
+    const { w } = await pinged($, on)
+    await at(w, 330 * SECOND)
+    w.agents = [ended(WHOLE, { at: T0 + 329 * SECOND })]
+    w.onClockNow = () => void (w.agents = [helper([299_500, 40_900, 14], { at: T0 + 330 * SECOND })])
+    await complete($, 'helper-a')
+    await w.clock.settle()
+    expect(returns(w).map(one => [one.kept, one.read, one.nextAt])).toEqual([['whole', 99_500, T0 + 329 * SECOND]])
+    expect((coreState(w) as CoreState).ended).toEqual({ 'helper-a': T0 + 329 * SECOND })
+  })
+
+  test('of a helper that changed its model before the wait: the former model’s requests do not count', { timeoutMs: LONG }, async ($, on) => {
+    const former = { model: 'claude-sonnet-5-6', ...counts([30_000, 50_000, 6]) }
+    const changed = (one: AgentInfo): AgentInfo => ({ ...one, usage: [former, ...one.usage!] })
+    const { w } = await pinged($, on, { agents: [changed(helper(BASE))] })
+    await at(w, 330 * SECOND)
+    w.agents = [changed(ended(WHOLE, { at: T0 + 329 * SECOND }))]
+    await complete($, 'helper-a')
+    await w.clock.settle()
+    expect(returns(w).map(one => [one.kept, one.read])).toEqual([['whole', 99_500]])
   })
 
   test('of a next request that a tick sees', { timeoutMs: LONG }, async ($, on) => {
@@ -141,51 +194,60 @@ describe('the `return` line', () => {
     const { w } = await start($, on)
     await at(w, 400 * SECOND)
     expect(callsOf(w, 'helper-a')).toHaveLength(1)
-    await complete($, 'helper-a', ITSELF)
+    w.agents = [ended(ITSELF)]
+    await complete($, 'helper-a')
     w.agents = []
     await at(w, 420 * SECOND)
     expect(returns(w).map(one => [one.kept, one.pings, one.nextAt, one.read])).toEqual([['none', 1, undefined, undefined]])
   })
 
   test('of a helper that fetched a page: the page’s own request, of another model, does not count', { timeoutMs: LONG }, async ($, on) => {
-    // the list has the summary of the page as an entry of its own, and the run's counts do not have it
-    const fetched: AgentInfo = {
-      ...helper([67_391, 25_222, 8]),
+    // the list has the summary of each page as an entry of its own
+    const fetched = (sums: Counts, input: number, started = T0): AgentInfo => ({
+      ...helper(sums, { at: started }),
       tokenCount: 25_300,
-      usage: [{ model: OPUS, ...counts([67_391, 25_222, 8]) }, { model: 'claude-haiku-5-5', ...counts([0, 0, 253]) }],
-    }
-    const { w } = await start($, on, { agents: [fetched] })
+      usage: [{ model: OPUS, ...counts(sums) }, { model: 'claude-haiku-5-5', ...counts([0, 0, input]) }],
+    })
+    const { w } = await start($, on, { agents: [fetched([67_391, 25_222, 8], 253)] })
     answer(w, 'helper-a', { value: { isAnswered: true, text: 'ok', usage: counts([25_222, 0, 90]) } })
     await at(w, 330 * SECOND)
     expect(callsOf(w, 'helper-a')).toHaveLength(1)
-    w.agents = []
-    await complete($, 'helper-a', [92_613, 25_423, 10])
+    w.agents = [fetched([92_613, 25_423, 10], 30_000, T0 + 329 * SECOND)]
+    await complete($, 'helper-a')
     await w.clock.settle()
     expect(returns(w).map(one => [one.kept, one.read, one.write, one.input, one.keptTokens])).toEqual([['whole', 25_222, 201, 2, 25_222]])
   })
 
-  test('of the `return` of a helper woken again: `unknown`', { timeoutMs: LONG }, async ($, on) => {
-    const { w } = await start($, on, { agents: [helper(BASE, { at: T0 - 60 * SECOND })] })
-    await at(w, 5 * SECOND)
-    await complete($, 'helper-a', BASE)
-    w.agents = [helper(BASE, { at: T0 + 6 * SECOND })]
-    await at(w, 280 * SECOND)
-    expect(callsOf(w, 'helper-a')).toHaveLength(1)
-    await complete($, 'helper-a', WHOLE)
-    await w.clock.settle()
-    expect(returns(w).map(one => one.kept)).toEqual(['unknown'])
-  })
+  // its second run follows at once, or after the row left the list: the sums go on, and the start time is then a new one
+  for (const isGone of [false, true]) {
+    for (const [kept, sums] of [['whole', WHOLE], ['lost', [109_000, 131_000, 12]]] as const) {
+      test(`of a helper woken ${isGone ? 'when its row was gone' : 'at once'}: \`${kept}\``, { timeoutMs: LONG }, async ($, on) => {
+        const { w } = await start($, on, { agents: [helper([0, 40_000, 5], { at: T0 - 60 * SECOND })] })
+        await at(w, 6 * SECOND)
+        w.agents = [ended([0, 40_000, 5], { at: T0 - 60 * SECOND })]
+        await complete($, 'helper-a')
+        if (isGone) w.agents = []
+        await at(w, 16 * SECOND)
+        const startTime = isGone ? T0 + 16 * SECOND : T0
+        w.agents = [{ ...helper(BASE, { at: T0 + 17 * SECOND }), startTime }]
+        await at(w, 330 * SECOND)
+        expect(callsOf(w, 'helper-a')).toHaveLength(1)
+        w.agents = [{ ...ended([...sums], { at: T0 + 329 * SECOND }), startTime }]
+        await complete($, 'helper-a')
+        await w.clock.settle()
+        expect(returns(w).map(one => [one.kept, one.nextAt])).toEqual([[kept, T0 + 329 * SECOND]])
+      })
+    }
+  }
 
-  test('of a helper that ended its turn to wait for background work: the next run’s counts', { timeoutMs: LONG }, async ($, on) => {
-    const parked = [{ ...helper(BASE), status: 'waiting' as const }]
-    const { w } = await start($, on, { agents: parked })
+  test('of a helper that ended its turn to wait for background work: measured at the end of its next run', { timeoutMs: LONG }, async ($, on) => {
+    const { w } = await start($, on)
     await at(w, 8 * SECOND)
-    await complete($, 'helper-a', BASE)
-    await at(w, 280 * SECOND)
-    expect(callsOf(w, 'helper-a')).toHaveLength(1)
+    await complete($, 'helper-a')
     await at(w, 400 * SECOND)
-    w.agents = []
-    await complete($, 'helper-a', [99_500, 400, 2])
+    expect(callsOf(w, 'helper-a')).toHaveLength(1)
+    w.agents = [ended(WHOLE, { at: T0 + 399 * SECOND })]
+    await complete($, 'helper-a')
     await w.clock.settle()
     expect(returns(w).map(one => [one.kept, one.read, one.write])).toEqual([['whole', 99_500, 400]])
   })
@@ -210,7 +272,8 @@ describe('the `return` line', () => {
   test('after a /clear, the sums that started over are not measured', { timeoutMs: LONG }, async ($, on) => {
     const { w } = await pinged($, on)
     await endSession($, w, 'clear', 'session-2')
-    await complete($, 'helper-a', WHOLE)
+    w.agents = [ended(WHOLE, { at: T0 + 276 * SECOND })]
+    await complete($, 'helper-a')
     await w.clock.settle()
     expect(logOf(w, 'session-2').map(one => [one.event, one.kept])).toEqual([['return', 'unknown']])
   })
@@ -225,11 +288,10 @@ describe('the `return` line', () => {
     expect(returns(w).map(one => [one.kept, one.pings])).toEqual([['whole', 1]])
   })
 
-  // the plugin does not hear an end between its two copies. the counts of the run after it are not all that came after
-  // the wait: the return lost its cache, and the woken run has two quick requests. the helper is a fork, whose first
-  // request reads the cache of its parent, so its own sums are small
+  // the plugin does not hear an end between its two copies: the return lost its cache, and the woken run has two quick
+  // requests. the helper is a fork, whose first request reads the cache of its parent, so its own sums are small
   const FORKED: Counts = [99_000, 1_000, 10]
-  for (const [name, seconds] of [['before', 9], ['after', 11]] as const) {
+  for (const [name, seconds] of [['before', 334], ['after', 336]] as const) {
     acrossReload(`a run ends between two copies, and the woken one ends ${name} the new copy’s first tick: not \`whole\``, { timeoutMs: LONG }, async ($, on, kept) => {
       const { w } = await start($, on, { kept, agents: [helper(FORKED)] })
       await at(w, 330 * SECOND)
@@ -238,64 +300,66 @@ describe('the `return` line', () => {
     }, async ($, on, kept) => {
       kept.agents = [helper(FORKED, { at: T0 + 329 * SECOND })]
       const { w } = await start($, on, { kept })
-      await at(w, 333 * SECOND)
-      w.agents = []
-      await at(w, (325 + seconds) * SECOND)
+      await at(w, seconds * SECOND)
+      w.agents = [ended([310_600, 93_600, 32], { at: T0 + 333 * SECOND })]
       await complete($, 'helper-a', [202_600, 1_100, 20])
       await at(w, 350 * SECOND)
       expect(returns(w).map(one => one.kept)).toEqual(['unknown'])
     })
   }
 
-  acrossReload('a parked helper’s next run ends after a reload: another run can lie between, so `unknown`', { timeoutMs: LONG }, async ($, on, kept) => {
-    const { w } = await start($, on, { kept, agents: [{ ...helper(BASE), status: 'waiting' }] })
+  acrossReload('a parked helper’s next run ends after a reload: measured as before it', { timeoutMs: LONG }, async ($, on, kept) => {
+    const { w } = await start($, on, { kept })
     await at(w, 8 * SECOND)
-    await complete($, 'helper-a', BASE)
+    await complete($, 'helper-a')
     await at(w, 280 * SECOND)
     expect(callsOf(w, 'helper-a')).toHaveLength(1)
     return w
   }, async ($, on, kept) => {
     const { w } = await start($, on, { kept })
     await at(w, 290 * SECOND)
-    w.agents = []
-    await complete($, 'helper-a', [99_500, 400, 2])
-    await w.clock.settle()
-    expect(returns(w).map(one => one.kept)).toEqual(['unknown'])
-  })
-
-  test('a start that comes again in this copy forgets nothing: it heard each end', { timeoutMs: LONG }, async ($, on) => {
-    const { w } = await pinged($, on)
-    await startAgain($)
-    await at(w, 330 * SECOND)
-    await complete($, 'helper-a', WHOLE)
+    w.agents = [ended(WHOLE, { at: T0 + 289 * SECOND })]
+    await complete($, 'helper-a')
     await w.clock.settle()
     expect(returns(w).map(one => one.kept)).toEqual(['whole'])
   })
 
-  test('a copy that was replaced and starts again takes over a state that it did not write', { timeoutMs: LONG }, async ($, on) => {
+  test('a start that comes again in this copy changes nothing', { timeoutMs: LONG }, async ($, on) => {
+    const { w } = await pinged($, on)
+    await startAgain($)
+    await at(w, 330 * SECOND)
+    w.agents = [ended(WHOLE, { at: T0 + 329 * SECOND })]
+    await complete($, 'helper-a')
+    await w.clock.settle()
+    expect(returns(w).map(one => one.kept)).toEqual(['whole'])
+  })
+
+  test('a copy that was replaced and starts again goes on with the state that stands', { timeoutMs: LONG }, async ($, on) => {
     const { w } = await pinged($, on)
     claimByNewCopy(w)
     await at(w, 285 * SECOND)
     await startAgain($)
     await at(w, 330 * SECOND)
-    await complete($, 'helper-a', WHOLE)
+    w.agents = [ended(WHOLE, { at: T0 + 329 * SECOND })]
+    await complete($, 'helper-a')
     await w.clock.settle()
-    expect(returns(w).map(one => one.kept)).toEqual(['unknown'])
+    expect(returns(w).map(one => one.kept)).toEqual(['whole'])
   })
 
   test('takes the run’s last request from the list, also when no tick saw it', { timeoutMs: LONG }, async ($, on) => {
     const { w } = await start($, on)
     await at(w, 6 * SECOND)
-    w.agents = [{ ...helper(BASE, { at: T0 + 7 * SECOND }), status: 'waiting' }]
-    await complete($, 'helper-a', BASE)
+    w.agents = [helper(BASE, { at: T0 + 7 * SECOND })]
+    await complete($, 'helper-a')
     await w.clock.settle()
     expect((coreState(w) as CoreState).ended).toEqual({ 'helper-a': T0 + 7 * SECOND })
     await at(w, 330 * SECOND)
     expect(callsOf(w, 'helper-a')).toHaveLength(1)
-    w.agents = []
-    await complete($, 'helper-a', [99_500, 400, 2])
+    // smaller than the waiting request and its answer: a return only because that request is in the sums already
+    w.agents = [ended([190_000, 40_400, 12], { at: T0 + 329 * SECOND })]
+    await complete($, 'helper-a')
     await w.clock.settle()
-    expect(returns(w).map(one => one.kept)).toEqual(['whole'])
+    expect(returns(w).map(one => [one.kept, one.keptTokens])).toEqual([['whole', 90_000]])
   })
 
   test('a ping in flight at the end: the line comes when it is settled', { timeoutMs: LONG }, async ($, on) => {
@@ -446,4 +510,59 @@ describe('the session ends', () => {
     await at(w, 575 * SECOND)
     expect(returns(w).map(one => [one.kept, one.pings, one.spent])).toEqual([['unknown', 1, 6125], ['whole', 1, 6125]])
   })
+})
+
+describe('a helper whose first run ended unseen, and that lost its cache when it was woken: never `whole`', () => {
+  for (const [name, startTime] of [['the first', 10], ['a new', 40]] as const) {
+    acrossReload(`the run ended during a reload, and the list has ${name} start time`, { timeoutMs: LONG }, async ($, on, kept) => {
+      const { w } = await start($, on, { kept, agents: [] })
+      await at(w, 10 * SECOND)
+      w.agents = [{ ...helper(FIRST, { at: T0 + 10 * SECOND }), startTime: T0 + 10 * SECOND }]
+      await at(w, 16 * SECOND)
+      w.agents = []
+      return w
+    }, async ($, on, kept) => {
+      const { w } = await start($, on, { kept, agents: [] })
+      await at(w, 39 * SECOND)
+      expect(await woken($, w, 40, T0 + startTime * SECOND)).toEqual([['lost', 1]])
+    })
+  }
+
+  for (const [name, list] of [['nothing', undefined], ['`null`', null], ['an object', {}], ['one with an empty row', [null]]] as const) {
+    test(`the list was ${name}`, { timeoutMs: LONG }, async ($, on) => {
+      const { w } = await start($, on, { agents: [] })
+      await at(w, 13 * SECOND)
+      // the test's engine maps over the agents: this one answers what the case says
+      w.agents = { map: () => list } as never
+      await complete($, 'helper-a', FIRST)
+      await w.clock.settle()
+      w.agents = []
+      await at(w, 19 * SECOND)
+      expect(await woken($, w, 20, T0 + 10 * SECOND)).toEqual([['lost', 1]])
+    })
+  }
+})
+
+describe('a list that cannot be read at the end of a run', () => {
+  const broken = (rows: unknown) => ({ map: () => rows }) as never
+  const cases: Record<string, (w: World) => void> = {
+    'fails': w => void (w.onList = () => { throw new Error('no list in the test') }),
+    'is no list': w => void (w.agents = broken({})),
+    'has an empty row': w => void (w.agents = broken([null, ended(WHOLE, { at: T0 + 329 * SECOND })])),
+    'has a last request that is `null`': w => void (w.agents = broken([{ ...ended(WHOLE), lastRequest: null }])),
+  }
+  for (const [name, breakList] of Object.entries(cases)) {
+    test(`${name}: \`unknown\` with the cost, and the plugin goes on`, { timeoutMs: LONG }, async ($, on) => {
+      const { w } = await pinged($, on)
+      await at(w, 330 * SECOND)
+      breakList(w)
+      expect(await complete($, 'helper-a', WHOLE)).toEqual(expect.objectContaining({ text: 'from beneath' }))
+      await w.clock.settle()
+      expect(returns(w).map(one => [one.kept, one.pings, one.spent])).toEqual([['unknown', 1, 6125]])
+      w.onList = undefined
+      w.agents = [helper(BASE, { id: 'helper-b', at: T0 + 331 * SECOND })]
+      await at(w, 610 * SECOND)
+      expect(callsOf(w, 'helper-b')).toHaveLength(1)
+    })
+  }
 })

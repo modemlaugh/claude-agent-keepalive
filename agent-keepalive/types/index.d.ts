@@ -29,8 +29,6 @@ export type AgentView = {
     cacheTtl?: Ttl
   }
   pendingTool?: PendingTool
-  /** when the helper started, epoch milliseconds */
-  startTime?: number
   /** the input of its requests to the model of `lastRequest` so far, added up; absent when the list does not say */
   sums?: Sums
   /** the size of its latest request, with the answer to it so far; absent when the list does not say */
@@ -42,8 +40,6 @@ export type Sums = {
   read: number
   write: number
   input: number
-  /** requests to another model used the cache too: they can be the helper's own, from before a change of model */
-  hasOthers?: true
 }
 
 /** The helper's sums before a return. A growth from them of no more than `tokens` is the waiting request itself. */
@@ -61,8 +57,6 @@ export type WaitState = {
   gen: number
   model?: string
   ttl?: Ttl
-  /** the helper's `first` as it was at the launch */
-  first?: true
   /** pings of the generation that ran, and what they cost together */
   ran: number
   spent: number
@@ -70,9 +64,8 @@ export type WaitState = {
   prefix?: number
   pingRead?: number
   isPart?: true
-  /** the helper's sums before the return, and when they were read */
+  /** the helper's sums before the return */
   base?: Baseline
-  seenAt: number
   /** the sums with the return in them */
   after?: Sums
   /** `after` took in a request that can be the waiting one, or a return that is smaller */
@@ -83,7 +76,7 @@ export type WaitState = {
   over?: true
   /** no later reading can add to the sums: the line is written now */
   done?: true
-  /** the helper ended, and the list had shown no further request */
+  /** the helper's run ended, and the list had shown no further request */
   isLast?: true
   /** the last tick did not list the helper */
   gone?: true
@@ -170,8 +163,6 @@ export type HelperState = {
   warm: boolean
   /** the reasons already logged this generation (stop and skip). `refused` here also puts the helper after the others when pings launch */
   logged: string[]
-  /** set while the helper is in its first run and the plugin saw it start: its list sums are that run's */
-  first?: true
 }
 
 /** One ping in flight, from its launch until its call settles. */
@@ -217,10 +208,8 @@ export type CoreState = {
   pingsOff?: boolean
   /** the waits with a ping that have no `return` line yet, by wait id */
   waits?: Record<string, WaitState>
-  /** the time of the last request of each helper's last run that ended, by helper id. 0 when it is not known */
+  /** the last request that the list named when a run of the helper ended, by its time, by helper id */
   ended?: Record<string, number>
-  /** the plugin hears of each run of a helper that started after this time. `null`: the next tick sets it */
-  since?: number | null
 }
 
 /** A ping the wiring is to send. */
