@@ -66,7 +66,12 @@ claude plugin eval ./agent-keepalive --scaffold \
   relies on where Claude Code 2.1.358 keeps that folder: if the three cases
   that call it fail after an update, look there first.
 - `--allow-tools` lets Claude call the plugin's own tool.
+- The first run asks whether you trust the plugin. Where there is no terminal
+  to ask in, add `--trust-plugin`.
 - A case passes when all its checks pass in all three of its runs.
+- A model does not do the same each time: now and then it calls a tool where
+  the skill says to call none (seen in 1 of 34 runs). Run a red case again with
+  `--case <name> --runs 10` before you look for a fault in your change.
 - Results go to `agent-keepalive/evals/results/`, which git ignores.
 
 ## Branches
