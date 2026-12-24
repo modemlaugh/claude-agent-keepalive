@@ -1,23 +1,24 @@
 ---
 name: agent-keepalive
-description: An audit of the prompt cache settings, from the numbers in this computer's session logs, a reminder to run it, and the pings off or on for one session.
+description: An audit of the prompt cache settings, from the numbers in this computer's session logs, a reminder to run it, the pings off or on for one session, and what the pings saved.
 disable-model-invocation: true
-argument-hint: "optimize [days] | reminder [days|on|off] | off | on"
+argument-hint: "optimize [days] | reminder [days|on|off] | off | on | saved"
 ---
 The user typed `/agent-keepalive`. The words after it: $ARGUMENTS
 
 ## Which command
 
-- The first word is exactly `optimize`: follow the steps below.
+Settle this from the words alone, before you call any tool. Where a line below says to call no tool, do not call `ToolSearch` either.
+
+- The first word is exactly `optimize`: check the number of days first. It is the second word. With none, leave `days` out. If it is not a whole number from 1 to 365 written in digits (`0` and `ten` are not), say that range and stop: call no tool, and do not read a number into it. Else follow the steps below.
 - The first word is exactly `reminder`: the plugin answers this itself, so it is not at work in this session. Say so, and that it needs Claude Code 2.1.339 or later, or `/reload-plugins` after an update. Call no tool. Stop.
 - The first word is exactly `off` or `on`: the plugin answers this itself, so it is not at work in this session. Say so, that nothing was changed, and that it needs Claude Code 2.1.339 or later, or `/reload-plugins` after an update. Call no tool. Stop.
-- No word, or any other first word: name the commands. `/agent-keepalive optimize [days]` finds where the prompt cache wastes tokens, and what would mend it. `/agent-keepalive reminder` says when the plugin reminds the user to do that; a number of days, `on` or `off` after it changes that. `/agent-keepalive off` stops the pings for this session, and `/agent-keepalive on` allows them again. Call no tool. Stop.
-
-The second word after `optimize` is the number of days. With none, leave `days` out. If it is not a whole number from 1 to 365, say that range and stop.
+- The first word is exactly `saved`: the plugin answers this itself, so it is not at work in this session. Say so, and that it needs Claude Code 2.1.339 or later, or `/reload-plugins` after an update. Give no number of your own. Call no tool. Stop.
+- No word, or any other first word: name the commands. `/agent-keepalive optimize [days]` finds where the prompt cache wastes tokens, and what would mend it. `/agent-keepalive reminder` says when the plugin reminds the user to do that; a number of days, `on` or `off` after it changes that. `/agent-keepalive off` stops the pings for this session, and `/agent-keepalive on` allows them again. `/agent-keepalive saved` shows what the pings saved and what they cost. Call no tool. Stop.
 
 ## The tool
 
-`mcp__agent-keepalive__optimize`. If it is not in your list of tools, look for it with ToolSearch (`select:mcp__agent-keepalive__optimize`). If it is not there either, tell the user to type the command again, and that the plugin needs Claude Code 2.1.339 or later. Then stop.
+`mcp__agent-keepalive__optimize`. Load it only when a step below calls it, never before the number of days is checked: if it is not in your list of tools then, look for it with ToolSearch (`select:mcp__agent-keepalive__optimize`). If it is not there either, tell the user to type the command again, and that the plugin needs Claude Code 2.1.339 or later. Then stop.
 
 When the tool refuses a call, tell the user why in plain words. Do not work around it.
 
@@ -56,7 +57,7 @@ Ask of each kind of run:
 - **Which one is it?** A name in the report can be cleaned or cut, and two can look the same. Offer a change for a folder or an agent only when you found that very folder or agent file.
 - **Is it worth it?** Compare the saving with the cost of all runs together. A small one is not worth a setting.
 
-The choices are: this plugin's pings, on or off, for helpers; five minutes or one hour, for everything, for one project or for one agent type; a variable where a run is started; no change. The pings have no setting of their own. They run for helpers on five minutes where this plugin is loaded. One hour for helpers ends them, and so does turning the plugin off. Headless runs follow the setting of the main conversation, not that of the helpers. Look at every level: managed settings, environment variables, the user's and the project's settings, agent files, and what starts headless and cloud runs.
+The choices are: this plugin's pings, on or off, for helpers; five minutes or one hour, for everything, for one project or for one agent type; a variable where a run is started; no change. The pings have no setting of their own. They run for helpers on five minutes where this plugin is loaded. One hour for helpers ends them, and so does turning the plugin off. `/agent-keepalive off` ends them for one session. Headless runs follow the setting of the main conversation, not that of the helpers. Look at every level: managed settings, environment variables, the user's and the project's settings, agent files, and what starts headless and cloud runs.
 
 With too few runs to judge, say so and advise nothing.
 

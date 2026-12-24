@@ -71,6 +71,34 @@ of another session, the pings are on. They are also on after you quit Claude
 Code, even when you resume the same session. A helper whose cache expired while
 the pings were off gets none until its next request.
 
+## What the pings saved
+
+`/agent-keepalive saved` tells you what the pings saved and what they cost, in
+this session and in the last 30 days on this computer. It costs no tokens, and
+answers at once when Claude is not working. For example:
+
+```
+This session:
+The pings kept the cache for 8 of 9 waits longer than 5 minutes.
+Saved: about 2.3 million tokens. The pings cost about 190,000.
+```
+
+The numbers are measured, not guessed. After each wait that it pinged, the
+plugin looks at how much of its cache the helper read back, and logs it. The
+command reads only the plugin's own logs, never a session log.
+
+- Tokens are counted as input tokens at API prices. The usage limits of a
+  subscription can count the cache in another way.
+- Only a wait that lasted longer than the cache saves anything. The cost counts
+  the pings of shorter waits and of lost ones too.
+- A wait that could not be measured is never counted as saved, but its pings
+  count as cost. That happens when the token counts cannot tell what the helper
+  read back, or when you quit Claude Code while it waits.
+- The saving can be somewhat too high: the plugin takes it that without the
+  pings the whole cache would have been written again, but the part that your
+  other sessions keep warm (tools and system prompt) would not.
+- Waits are measured from this version on.
+
 ## An audit of your cache settings
 
 `/agent-keepalive optimize` finds where the prompt cache wastes tokens, and what
