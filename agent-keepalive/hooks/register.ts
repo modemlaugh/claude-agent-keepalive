@@ -547,8 +547,9 @@ function pendingOf(input: Record<string, unknown>): PendingTool {
 // plugin's work is not waited for.
 const turnCompleted: Hook<'turn.complete'> = async ($, e, next) => {
   const agentId: unknown = e.agentId
-  if (typeof agentId !== 'string') return next(e)
-  void helperDone($, agentId, e.usage)
+  if (agentId === undefined) return next(e)
+  if (typeof agentId === 'string') void helperDone($, agentId, e.usage)
+  else void endMissed($)
   return next(e)
 }
 
@@ -569,14 +570,18 @@ async function helperDone($: EngineInterface, helperId: string, run: TurnUsage |
     core = out.state
     await commit($, out.logs)
   } catch {
-    // this copy can no longer reach the engine, or the clock did not answer. the
-    // core did not hear of this end: with the sums read so far, the counts of a
-    // later run could pass for a return.
-    await starting
-    if (core === null || isReplaced) return
-    core = forgetSums(core)
-    await save($)
+    // this copy can no longer reach the engine, or the clock did not answer.
+    await endMissed($)
   }
+}
+
+// a run ended, and the core cannot be told of it. with the sums read so far, what
+// comes later could pass for a return that read the cache.
+async function endMissed($: EngineInterface) {
+  await starting
+  if (core === null || isReplaced) return
+  core = forgetSums(core)
+  await save($)
 }
 
 // the list can still name the helper at its end. one that cannot be read gives no time.

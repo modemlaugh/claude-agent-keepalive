@@ -6,6 +6,7 @@ import type { Engine, Plugin } from 'claude-code/testing'
 import type { AgentInfo, On } from 'claude-code'
 import type { Calibration, CoreState } from '../types'
 import { register } from '../hooks/register'
+import { forgetSums } from '../hooks/core'
 import { TEXTS } from '../hooks/core/optimize'
 import { REMINDER_TEXTS } from '../hooks/core/reminder'
 import { SAVED_TEXTS } from '../hooks/core/saved'
@@ -467,6 +468,57 @@ describe('the end of a helper', () => {
     })
   }
 
+  // the end of a first run that the core is not told of. in the next run the
+  // return finds the cache lost, and a quick request reads what it wrote.
+  const sum = (...all: number[][]) => {
+    const [read, write, input] = [0, 1, 2].map(i => all.reduce((n, one) => n + one[i]!, 0)) as [number, number, number]
+    return counts(read, write, input)
+  }
+  const FIRST = [70_000, 34_000, 10]
+  const AGAIN = [70_000, 29_900, 10]
+  const LOST = [8_000, 92_500, 10]
+  const QUICK = [100_500, 500, 10]
+  for (const [name, instead, more] of [
+    ['when the clock fails', DENY, {}],
+    ['that names its helper by a number', undefined, { agentId: 7 }],
+  ] as const) {
+    const firstEnds = async ($: Engine, w: Awaited<ReturnType<typeof faulty>>) => {
+      await at(w, 12 * SECOND)
+      if (instead !== undefined) w.instead.set('clock.now', instead)
+      expect(await runEnds($, w, { usage: sum(FIRST), ...more })).toEqual(expect.objectContaining({ text: 'beneath' }))
+      w.instead.delete('clock.now')
+    }
+    const helper = (seconds: number, ...requests: number[][]) =>
+      counted({ lastRequest: { ...row('helper-a').lastRequest, at: T0 + seconds * SECOND }, tokenCount: 105_000, usage: [sum(...requests)] })
+
+    test(`an end ${name}: a wait that goes on in the list is not \`whole\` when its cache was lost`, { timeoutMs: 20_000 }, async ($, on) => {
+      const w = await faulty($, on, {}, { agents: [helper(0, FIRST)] })
+      await firstEnds($, w)
+      await at(w, 300 * SECOND)
+      expect(callsOf(w, 'helper-a')).toHaveLength(1)
+      // it leaves out what the run before thought: smaller than the size in the list
+      w.agents = [helper(301, FIRST, LOST)]
+      await at(w, 306 * SECOND)
+      w.agents = [helper(307, FIRST, LOST, QUICK)]
+      await at(w, 330 * SECOND)
+      expect(kept(w)).toEqual(['unknown'])
+    })
+
+    test(`an end ${name}: a wait of the helper's next run is not \`whole\` when its cache was lost`, { timeoutMs: 20_000 }, async ($, on) => {
+      const w = await faulty($, on, {}, { agents: [helper(0, FIRST)] })
+      await firstEnds($, w)
+      w.agents = []
+      await at(w, 22 * SECOND)
+      w.agents = [helper(23, FIRST, AGAIN)]
+      await at(w, 300 * SECOND)
+      expect(callsOf(w, 'helper-a')).toHaveLength(1)
+      w.agents = []
+      await runEnds($, w, { usage: sum(AGAIN, LOST, QUICK) })
+      await at(w, 320 * SECOND)
+      expect(kept(w)).toEqual(['unknown'])
+    })
+  }
+
   for (const [name, usage] of [['nothing', undefined], ['a number', 7], ['null', null], ['text', counts('many', 1, 1)]] as const) {
     test(`a run whose counts are ${name}: its wait is not measured`, async ($, on) => {
       const w = await waiting($, on)
@@ -476,11 +528,11 @@ describe('the end of a helper', () => {
   }
 
   for (const [name, agentId] of [['a number', 7], ['null', null], ['an object', { id: 'helper-a' }]] as const) {
-    test(`an agent id that is ${name}: the event passes on, and nothing of it is kept`, async ($, on) => {
+    test(`an agent id that is ${name}: the event passes on, and only the sums read so far are dropped`, async ($, on) => {
       const w = await waiting($, on)
-      const before = w.engineCalls.length
+      const before = coreState(w) as CoreState
       expect(await runEnds($, w, { agentId })).toEqual(expect.objectContaining({ text: 'beneath' }))
-      expect(w.engineCalls.slice(before)).toEqual([])
+      expect(coreState(w)).toEqual({ ...forgetSums(before) })
       expect((coreState(w) as CoreState).ended ?? {}).toEqual({})
     })
   }
