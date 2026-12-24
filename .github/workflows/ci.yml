@@ -72,6 +72,8 @@ jobs:
         run: npm ci
       - name: Run the plugin's tests
         run: npx claude plugin test agent-keepalive
+      - name: Run the live check's tests (no session, no login)
+        run: bin/test-live-check.sh
 
   private-patterns:
     name: private patterns

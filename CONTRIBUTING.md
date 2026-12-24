@@ -57,16 +57,51 @@ pre-commit run --all-files    # all the pre-commit hooks, on every file
 bin/test-typecheck.sh         # declaration and committed-tip regression tests
 bin/test-check-private.sh     # the private pattern tests
 bin/test-pre-push.sh          # the push hook's tests (needs TruffleHog)
+bin/test-live-check.sh        # the live check's tests (no session, no login)
 ```
 
-`bin/typecheck.sh` checks the plugin's hooks, declaration files and tests.
-It needs the engine's type declarations, which exist only
+`bin/typecheck.sh` checks the plugin's hooks, declaration files and tests, and
+the live check's probe. It needs the engine's type declarations, which exist only
 where Claude Code has loaded its plugin-authoring skill in a logged-in
 session, so CI cannot run it. Run it before each push (the push hook does).
 Set `CLAUDE_CODE_TYPES` to the path of `claude-code.d.ts` to use another copy.
 
-CI runs the pre-commit hooks, the plugin and marketplace validators and the
-tests on every pull request, and TruffleHog on every push and pull request.
+CI runs the pre-commit hooks, the plugin and marketplace validators, the
+plugin's tests and the live check's tests on every pull request, and TruffleHog
+on every push and pull request.
+
+## The live check
+
+The pings depend on how Claude Code behaves: a request made from a helper
+reads the helper's cache, and renews it. The tests use a stand-in for Claude
+Code, so they cannot notice when a new version changes that. The live check
+asks real headless sessions with the plugin from your checkout. Run it to check
+a new version of Claude Code. It needs `claude` and `python3`.
+
+```sh
+# the claude on your PATH
+CLAUDE_CONFIG_DIR=<folder with a login> bin/live-check.sh
+# another version
+CLAUDE_CONFIG_DIR=<folder with a login> bin/live-check.sh <claude binary>
+```
+
+To give a folder of its own a login, run `claude auth login` with
+`CLAUDE_CONFIG_DIR` set to it. Only the login of that folder is used: its
+settings, its installed plugins and a key in your environment do not count.
+The sessions are saved in that folder, as other sessions are.
+
+A start takes about 10 minutes and costs at most 5 dollars in API prices. It
+checks that a waiting helper with every tool, and one with a limited list of
+tools, read their cache back after two pings; that without the plugin a helper
+does not; that the pings are small and far enough apart; and that they leave no
+trace in the conversations.
+
+Each check prints `passed`, `failed` or `not measured`, with its numbers. The
+script exits 0 only when every check passed. `not measured` means that the runs
+gave no answer. For example, a helper did not do its steps, the computer slept,
+or a new version gives its numbers in a form that the script does not know. The
+line says why, and the files of the runs are in the folder that the script
+names.
 
 ## Branches
 
