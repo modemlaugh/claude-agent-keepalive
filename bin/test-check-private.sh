@@ -247,6 +247,22 @@ save('x\n', 'x=' + home + 'madeupclient/a')
 want('the place, a listed home name', 1, 'HEAD', lacks=['madeupclient', '/ho...'],
      has=['<private-name>/a'])
 
+# what the output says
+one('no list is said', 0, 'safe\n', has=['no private name list'])
+want('no list in ci is said', 0, '--ci', 'HEAD', has=['CI has no private name list'])
+one('of an address, three letters', 1, mail + '\n', has=['"data":1 email "mad"\n'], lacks=['made'])
+one('of a path, three letters', 1, home + 'madeup/x\n', has=['"data":1 path "/ho"\n'], lacks=['/hom', 'made'])
+repo(); save('safe\n', message='change\n\nby ' + mail)
+want('of an address in a message, three letters', 1, 'HEAD', has=['"<message>":3 email "mad"\n'], lacks=['made'])
+repo(); pathlib.Path('.git/info/private-names').write_text('another\nmadeupclient\n')
+save('for madeupclient\n')
+want('of a listed name, the line of the list', 1, 'HEAD',
+     has=['"data":1 private-name "list line 2"\n'], lacks=['made', 'no private name list'])
+repo(); pathlib.Path('.git/info/private-names').write_text('jane\n'); save('ask jane\n')
+want('a listed name has no exception, though it is a placeholder', 1, 'HEAD', has=['private-name'])
+repo(); pathlib.Path('.git/info/private-names').write_text(known + '\n'); save('by ' + known + '\n')
+want('a listed name has no exception, though its address has one', 1, 'HEAD', has=['private-name'])
+
 # the list and the folder
 repo(); pathlib.Path('.git/info/private-names').write_bytes(b'\xef\xbb\xbfmadeupclient\n')
 save('for madeupclient\n'); want('a list with a byte order mark', 1, 'HEAD')
