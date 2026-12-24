@@ -2658,9 +2658,9 @@ files are in `tests/` too, named without `.test.ts`.
 | `$.ui.invalidate` | The mark waits for the next drawing. missing: `$.ui.invalidate missing: the helper is pinged, and the next drawing has the mark` | The same. engine-status-redraw: `that fails costs no ping and no log line` | The answer is not read. answers: `any value in its place changes nothing: the helper is pinged and warm, and the command goes on`. A promise that rejects is caught. missing: `$.ui.invalidate answers a promise that rejects: the helper is pinged, and nothing is left unhandled` |
 | `$.ui.toast` | No pop-up. missing: `$.ui.toast missing: no pop-up for the reminder or for a failed write, and the helper is pinged` | The engine drops a toast that fails. reminder-engine-start: `a pop-up that fails is no failure of the start, and a waiting helper is still pinged` | The answer is not read. answers: `any value in its place changes nothing: the helper is pinged and warm, and the command goes on`. A promise that rejects is caught. missing: `$.ui.toast answers a promise that rejects, at a failed write: the helper is pinged, and nothing is left unhandled`. answers: `one that rejects on a version that is too old: the start returns, and nothing is left unhandled` |
 
-One event brings a value that the plugin uses, and the same rule holds for it.
-On a Claude Code that raises no `turn.complete` for a helper any more, the ticks
-alone say what became of a wait (What the pings saved).
+The end of a helper's run comes as an event, and the same rule holds for the
+agent id in it. On a Claude Code that raises no `turn.complete` for a helper any
+more, the ticks alone say what became of a wait (What the pings saved).
 
 | Event | Another shape |
 |---|---|
