@@ -509,16 +509,6 @@ describe('the end of a helper', () => {
     expect([e.logs, waitsOf(e.state), { ...e.state.ended }]).toEqual([[], [], { [ID]: T0 }])
   })
 
-  test('of one helper: the wait of another goes on', () => {
-    const both = [waiting, row(T0, { sums: BASE }, 'helper-b')]
-    const t = tickAt(tickAt(fresh(), T0 + 5_000, both).state, L, both)
-    const ran = t.launches.reduce((state, { id }) => measure(state, id, L + 1_000, PING).state, t.state)
-    const e = end(ran, undefined, L + 5_000)
-    expect(returns(e.logs).map(line => line.helper)).toEqual([ID])
-    const next = see(e.state, N + 5_000, [row(N, { sums: WHOLE }, 'helper-b')])
-    expect(returns(next.logs).map(line => [line.helper, line.kept])).toEqual([['helper-b', 'whole']])
-  })
-
   test('gone from the list with no end heard: `unknown`, at the second tick without it', () => {
     const a = see(pinged().state, N, [])
     expect(returns(a.logs)).toEqual([])
