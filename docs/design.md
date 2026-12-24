@@ -1281,8 +1281,8 @@ of `ended` becomes 0, and `since` is the time of the next tick, so no helper
 that started before it counts as in its first run. The sums before the return
 stay, for they come from the list: a return that a tick sees is measured all the
 same. A session start that comes again in the same copy forgets nothing. A state
-with no `since` yet, because it never ticked or is an older version's, gets it at
-the next tick, as a new one does.
+with no `since` yet, because it never ticked or is an older version's, gets it as
+a new one does: one tick before the next tick, which is when this copy started.
 
 When the session id changes (`/clear`, a resume), the list's sums start over
 (`forgetSums`). The sums before the return are dropped, and read anew when the
