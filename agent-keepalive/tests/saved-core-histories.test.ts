@@ -118,8 +118,8 @@ function play(seed: number): Said[] {
 
   // the plugin
   let state: CoreState = initialState('session', undefined, config)
+  let copy = 0
   let isHere = true
-  let isNew = false
   const pings = new Map<number, { prefix: number; read: number; isPart: boolean }>()
   const lines: LogRecord[] = []
   const keep = (out: { state: CoreState; logs: LogRecord[] }) => {
@@ -139,10 +139,12 @@ function play(seed: number): Said[] {
       }),
     }]
   }
-  const ticks = () => {
-    if (isHere && !r.is(world.lists)) {
-      const out = tick(state, { now: clock(), agents: agents(), config, project: 'p', ...(isNew ? { firstTick: true } : {}) })
-      isNew = false
+  /** the ticks of one copy of the plugin: the first comes a tick after the copy did */
+  const ticks = (mine: number, firstTick = true) => {
+    if (mine !== copy) return
+    const isRead = !r.is(world.lists)
+    if (isRead) {
+      const out = tick(state, { now: clock(), agents: agents(), config, project: 'p', ...(firstTick ? { firstTick } : {}) })
       keep(out)
       for (const { id } of out.launches) at(now + r.in(50, 1_500), () => ping(id))
     }
@@ -150,7 +152,7 @@ function play(seed: number): Said[] {
     // while nothing happens, the ticks up to the next thing that does are left out, for speed
     const due = (state.helpers[ID]?.base ?? 0) + state.calibration.pingAfterMs - T0 + behind
     const next = Math.min(...events.map(one => one.t), due > now ? due : Infinity) - 3 * config.tickMs
-    at((next > now + 2 * config.jumpMs ? next : now + config.tickMs) + r.in(0, 50), ticks)
+    at((next > now + 2 * config.jumpMs ? next : now + config.tickMs) + r.in(0, 50), () => ticks(mine, firstTick && !isRead))
   }
   const ping = (id: string) => {
     const gen = state.pings[id]?.gen
@@ -171,10 +173,13 @@ function play(seed: number): Said[] {
   }
   const faults = {
     reload() {
+      const mine = ++copy
       isHere = false
       at(now + (r.is(0.7) ? r.in(50, 1_500) : r.in(1_500, 30_000)), () => {
-        isHere = isNew = true
+        if (mine !== copy) return
+        isHere = true
         state = forgetEnds(state)
+        at(now + config.tickMs, () => ticks(mine))
       })
     },
     clear() {
@@ -185,7 +190,7 @@ function play(seed: number): Said[] {
   }
 
   at(0, run)
-  at(r.in(0, 5_000), ticks)
+  at(r.in(0, config.tickMs), () => ticks(copy))
   while (events.length > 0 && now < 9_000 * SECOND) {
     events.sort((a, b) => a.t - b.t)
     const next = events.shift()!
@@ -208,8 +213,8 @@ function play(seed: number): Said[] {
 // that went on as `none`, more tokens than were read
 const SEEDS = [
   ...Array.from({ length: 1_000 }, (_, i) => i + 1),
-  2_999, 3_650, 7_692, 11_023, 12_290, 14_239, 15_177, 17_625, 17_985, 19_468, 19_472, 21_449, 23_225, 25_602, 25_894, 28_093, 29_906,
-  32_056, 39_154, 39_180, 39_664, 39_998, 40_451, 41_736, 43_106, 43_483, 45_471, 48_809, 50_557, 51_910, 54_421, 54_500, 56_514,
+  2_999, 3_650, 7_692, 11_023, 12_290, 14_239, 15_177, 16_927, 17_625, 17_985, 18_609, 18_744, 19_468, 19_472, 21_449, 23_225, 24_943,
+  25_602, 28_093, 29_906, 32_056, 39_664, 39_998, 40_451, 41_736, 43_106, 45_471, 48_809, 51_611, 51_910, 54_421, 54_500, 56_514,
 ]
 
 test('no lost cache is counted as kept, no more is said than was read back, and a kept one is `lost` only after a long answer', { timeoutMs: 300 * SECOND }, () => {
