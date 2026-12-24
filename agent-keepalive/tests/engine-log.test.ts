@@ -4,7 +4,7 @@
 // shows a toast, and the plugin keeps working.
 import { describe, expect, test } from 'claude-code/testing'
 import { PING_PROMPT } from '../hooks/core'
-import { LOG, LONG, OPUS, REUSED, SECOND, SESSION, T0, answer, answered, apiError, at, callsOf, emptyReply, logLines, release, row, session, thrown, toolCall } from './engine-harness'
+import { DATA, LOG, LONG, OPUS, REUSED, SECOND, SESSION, T0, answer, answered, apiError, at, callsOf, emptyReply, logLines, release, row, session, thrown, toolCall } from './engine-harness'
 
 describe('the log', () => {
   test("a ping line at the ping's result, with the helper's tool call in progress; lines accumulate across pings", { timeoutMs: LONG }, async ($, on) => {
@@ -59,7 +59,28 @@ describe('the log', () => {
     await at(w, 545 * SECOND - 1)
     expect(callsOf(w, 'helper-a').map(one => one.at)).toEqual([1_270_000, 1_540_000])
     expect(w.writes).toEqual([])
-    expect(w.toasts).toHaveLength(1)
+    expect(w.toasts).toEqual(['agent-keepalive could not write its log; it keeps working'])
+  })
+
+  test('at a start, the log files older than 30 days are removed, and nothing else', async ($, on) => {
+    const limit = T0 - 30 * 86_400 * SECOND
+    const entry = (name: string, mtimeMs: number, kind = 'file') => ({ name, kind, size: 4, mtimeMs, isLink: false })
+    const entries = [
+      entry('old.jsonl', limit - SECOND),
+      entry('young.jsonl', limit + SECOND),
+      entry('old.txt', limit - SECOND),
+      entry('folder.jsonl', limit - SECOND, 'dir'),
+    ]
+    const removed: unknown[] = []
+    on('*', (_$, e, next) => {
+      if (next.event === 'fs.list') return { value: entries } as never
+      if (next.event !== 'fs.remove') return next(e)
+      removed.push((e as unknown as { path: string }).path)
+      return { value: undefined } as never
+    })
+    const w = await session($, on)
+    await w.clock.settle()
+    expect(removed).toEqual([`${DATA}/logs/old.jsonl`])
   })
 
   test("no log line, state value or store value holds the ping's prompt or the reply's text", { timeoutMs: LONG }, async ($, on) => {
