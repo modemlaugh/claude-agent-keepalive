@@ -2,7 +2,7 @@
 
 // jobs that test. with the job that plans and the one that reports, a run has 20
 export const MAX_JOBS = 18
-// a test file quicker than this runs in the first stage
+// a test file quicker than this is quick: its stages run before the slow ones
 const QUICK_MS = 2000
 // a job's summary takes 1 MiB
 const SUMMARY_BYTES = 900_000

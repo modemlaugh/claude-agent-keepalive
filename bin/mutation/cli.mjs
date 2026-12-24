@@ -2,6 +2,7 @@
 //   plan    picks the changes, checks the tests pass without one, sizes the run
 //   run     tests one job's share of the changes, one result line for each
 //   report  writes the summary, and fails when the run could not test
+// a plan that fails writes the summary itself: no other step runs after it
 import { execFileSync, spawn } from 'node:child_process'
 import { appendFileSync, cpSync, existsSync, mkdirSync, mkdtempSync, readdirSync, readFileSync, rmSync, writeFileSync } from 'node:fs'
 import { stripTypeScriptTypes } from 'node:module'
