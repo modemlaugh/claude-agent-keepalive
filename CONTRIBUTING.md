@@ -25,6 +25,16 @@ as committed; it refuses the push on a finding or a type error. A commit that re
 secret, or changes other lines of a file that already holds one, is not
 refused.
 
+Before that scan, the push hook looks for private matter in what the push would
+publish: the messages, the authors' and committers' addresses, the added lines
+and the file names of the new commits. It refuses personal paths, email
+addresses, and the names in your own list, one name on each line of
+`$(git rev-parse --git-common-dir)/info/private-names`. The list stays on your
+machine: without one the hook says so and checks no names, and an empty or
+unreadable one refuses the push. CI checks paths and addresses too. The check
+needs Python 3, and it finds patterns only: still read what you push. Its
+exceptions, each with its reason, are in `bin/check-private.py`.
+
 ## Run the checks
 
 ```sh
@@ -33,6 +43,7 @@ npm run validate              # the plugin validator
 bin/typecheck.sh              # the type check
 pre-commit run --all-files    # all the pre-commit hooks, on every file
 bin/test-typecheck.sh         # declaration and committed-tip regression tests
+bin/test-check-private.sh     # the private pattern tests
 bin/test-pre-push.sh          # the push hook's tests (needs TruffleHog)
 ```
 

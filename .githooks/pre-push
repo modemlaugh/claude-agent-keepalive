@@ -169,6 +169,10 @@ while read -r local_ref local_oid remote_ref remote_oid; do
 done <"$work/refs"
 awk '!seen[$1]++' "$work/listed" >"$work/unique"
 
+awk '{ print $1 }' "$work/unique" >"$work/private-commits"
+"$root/bin/check-private.sh" <"$work/private-commits" ||
+  die "private pattern check failed; the push is refused."
+
 # --- the scan ----------------------------------------------------------------
 
 mkdir "$work/new" "$work/meta" "$work/old"

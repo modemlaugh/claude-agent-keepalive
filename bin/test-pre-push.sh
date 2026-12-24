@@ -102,6 +102,7 @@ new_case() {
   git config core.hooksPath "$c/hooks"
   mkdir bin
   printf '#!/bin/sh\nexit 0\n' >bin/typecheck.sh
+  cp "$here/check-private.sh" "$here/check-private.py" bin/
   chmod +x bin/typecheck.sh
   echo base >README
   git add bin/typecheck.sh README
@@ -140,7 +141,12 @@ expect() {
   shift 2
   status=0
   git push "$@" >"$c/push.out" 2>"$c/push.err" || status=$?
-  if [ "$want" = refused ]; then
+  if [ "$want" = private ]; then
+    ok=0
+    if [ "$status" -ne 0 ] && grep -q '^pre-push: private pattern check failed' "$c/push.err"; then
+      ok=1
+    fi
+  elif [ "$want" = refused ]; then
     if [ "$status" -ne 0 ] && grep -q '^pre-push: TruffleHog found a secret' "$c/push.err"; then
       ok=1
     else
@@ -376,6 +382,16 @@ git checkout -q main
 grep -v '^token' config >config.new && mv config.new config
 commit_file config 'remove the token'
 expect passes 'commit that only removes a secret already on the remote' origin main
+
+new_case
+git checkout -q -b pattern
+printf '%s@%s\n' madeup real.invalid >data
+commit_file data 'add pattern'
+expect private 'private pattern on new branch' origin pattern
+git push -q --no-verify origin main:refs/heads/pattern
+expect private 'private pattern on update' origin pattern
+git push -q --no-verify origin pattern
+expect passes 'delete branch with private pattern' origin --delete pattern
 
 echo "test-pre-push: $passed passed, $failed failed"
 [ "$failed" -eq 0 ]

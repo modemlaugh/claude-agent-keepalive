@@ -72,3 +72,24 @@ jobs:
         run: npm ci
       - name: Run the plugin's tests
         run: npx claude plugin test agent-keepalive
+
+  private-patterns:
+    name: private patterns
+    runs-on: ubuntu-latest
+    steps:
+      - name: Check out the repository
+        uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+          fetch-depth: 0
+      - name: Check new commits
+        env:
+          BASE: ${{ github.event.pull_request.base.sha || github.event.before }}
+          TIP: ${{ github.event.pull_request.head.sha || github.sha }}
+        run: |
+          if [ -n "$BASE" ] && git cat-file -e "$BASE^{commit}"; then
+            git rev-list "$BASE..$TIP" > /tmp/private-commits
+          else
+            git rev-list "$TIP" > /tmp/private-commits
+          fi
+          bin/check-private.sh --ci < /tmp/private-commits
