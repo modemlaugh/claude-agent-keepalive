@@ -8,16 +8,16 @@ The user typed `/agent-keepalive`. The words after it: $ARGUMENTS
 
 ## Which command
 
-- The first word is exactly `optimize`: follow the steps below.
+Settle this from the words alone, before you call any tool. Where a line below says to call no tool, do not call `ToolSearch` either.
+
+- The first word is exactly `optimize`: check the number of days first. It is the second word. With none, leave `days` out. If it is not a whole number from 1 to 365 written in digits (`0` and `ten` are not), say that range and stop: call no tool, and do not read a number into it. Else follow the steps below.
 - The first word is exactly `reminder`: the plugin answers this itself, so it is not at work in this session. Say so, and that it needs Claude Code 2.1.339 or later, or `/reload-plugins` after an update. Call no tool. Stop.
 - The first word is exactly `off` or `on`: the plugin answers this itself, so it is not at work in this session. Say so, that nothing was changed, and that it needs Claude Code 2.1.339 or later, or `/reload-plugins` after an update. Call no tool. Stop.
 - No word, or any other first word: name the commands. `/agent-keepalive optimize [days]` finds where the prompt cache wastes tokens, and what would mend it. `/agent-keepalive reminder` says when the plugin reminds the user to do that; a number of days, `on` or `off` after it changes that. `/agent-keepalive off` stops the pings for this session, and `/agent-keepalive on` allows them again. Call no tool. Stop.
 
-The second word after `optimize` is the number of days. With none, leave `days` out. If it is not a whole number from 1 to 365, say that range and stop.
-
 ## The tool
 
-`mcp__agent-keepalive__optimize`. If it is not in your list of tools, look for it with ToolSearch (`select:mcp__agent-keepalive__optimize`). If it is not there either, tell the user to type the command again, and that the plugin needs Claude Code 2.1.339 or later. Then stop.
+`mcp__agent-keepalive__optimize`. Load it only when a step below calls it, never before the number of days is checked: if it is not in your list of tools then, look for it with ToolSearch (`select:mcp__agent-keepalive__optimize`). If it is not there either, tell the user to type the command again, and that the plugin needs Claude Code 2.1.339 or later. Then stop.
 
 When the tool refuses a call, tell the user why in plain words. Do not work around it.
 

@@ -3,3 +3,4 @@
 .claude/state/
 node_modules/
 tmp/
+agent-keepalive/evals/results/
