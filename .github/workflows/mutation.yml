@@ -5,7 +5,13 @@ name: Mutation
 # run. the run fails only when it could not test.
 on:
   pull_request:
-    paths: ["agent-keepalive/hooks/**"]
+    # the tool and its packages too: its tests run in `plan`. with no changed
+    # line under hooks/ there is nothing to test, and the run passes
+    paths:
+      - "agent-keepalive/hooks/**"
+      - "bin/mutation/**"
+      - ".github/workflows/mutation.yml"
+      - "package-lock.json"
   workflow_dispatch:
     inputs:
       part:

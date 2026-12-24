@@ -330,6 +330,14 @@ describe('the summary', () => {
 describe('the workflow', () => {
   const workflow = readFileSync(join(ROOT, '.github', 'workflows', 'mutation.yml'), 'utf8')
 
+  // the tool uses an unstable part of `typescript`, and its tests run in `plan`
+  test('a change of the tool, its workflow or the lock file starts a run too', () => {
+    const on = workflow.slice(workflow.indexOf('  pull_request:'), workflow.indexOf('  workflow_dispatch:'))
+    for (const path of ['agent-keepalive/hooks/**', 'bin/mutation/**', '.github/workflows/mutation.yml', 'package-lock.json']) {
+      assert.ok(on.includes(`"${path}"`), path)
+    }
+  })
+
   test('a job of a pull request has 720 s of work and 17 minutes, and the plan sizes by it', () => {
     assert.match(workflow, /^  BUDGET: \$\{\{ github\.event_name == 'pull_request' && 720 \|\| 3120 \}\}$/m)
     assert.match(workflow, /timeout-minutes: \$\{\{ github\.event_name == 'pull_request' && 17 \|\| 60 \}\}/)
