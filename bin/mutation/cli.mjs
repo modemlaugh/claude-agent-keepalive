@@ -3,7 +3,7 @@
 //   run     tests one job's share of the changes, one result line for each
 //   report  writes the summary, and fails when the run could not test
 import { execFileSync, spawn } from 'node:child_process'
-import { appendFileSync, cpSync, existsSync, mkdtempSync, readdirSync, readFileSync, rmSync, writeFileSync } from 'node:fs'
+import { appendFileSync, cpSync, existsSync, mkdirSync, mkdtempSync, readdirSync, readFileSync, rmSync, writeFileSync } from 'node:fs'
 import { stripTypeScriptTypes } from 'node:module'
 import { tmpdir } from 'node:os'
 import { dirname, join, resolve } from 'node:path'
@@ -46,7 +46,6 @@ const { positionals, values } = parseArgs({
     results: { type: 'string' },
     budget: { type: 'string', default: '600' },
     'min-limit': { type: 'string', default: '30' },
-    workers: { type: 'string', default: '2' },
   },
 })
 const root = resolve(values.root)
@@ -186,38 +185,36 @@ async function run(work) {
       return stages.get(key)
     })
   const queue = mine.map(m => ({ m, stages: stagesOf(m.file) }))
-  const workers = Math.max(1, Math.min(Number(values.workers), queue.length))
 
   // each stage must pass without a change, or no verdict of it means anything
   for (const stage of stages.values()) {
-    const base = await runTests(copyOf(work, join('w0', stage.name), stage.tests), 600_000)
+    stage.dir = copyOf(work, stage.name, stage.tests)
+    const base = await runTests(stage.dir, 600_000)
     const verdict = classify(base)
     if (verdict !== 'passed') {
       throw new Error(`the tests do not pass without a change (${verdict}):\n${tail(base.output)}`)
     }
     stage.limit = Math.max(Number(values['min-limit']) * 1000, 3 * base.ms)
-    for (let w = 1; w < workers; w++) copyOf(work, join(`w${w}`, stage.name), stage.tests)
     console.log(`${stage.tests.length} test files pass without a change in ${base.ms} ms`)
   }
 
-  async function test(worker, { m, stages: list }) {
+  async function test({ m, stages: list }) {
     const source = readFileSync(join(plugin, m.file), 'utf8')
     const changed = applyMutant(source, m)
     // a change that does not parse would look caught: it is a fault of the tool
     stripTypeScriptTypes(changed)
-    for (const stage of list) {
-      const dir = join(work, `w${worker}`, stage.name)
+    for (const { dir, limit } of list) {
       writeFileSync(join(dir, m.file), changed)
       let out
       try {
-        out = await runTests(dir, stage.limit)
+        out = await runTests(dir, limit)
       } finally {
         writeFileSync(join(dir, m.file), source)
       }
       let verdict = classify(out)
       if (verdict === 'broken') {
         // the change ended the runner, unless the runner fails without it too
-        const again = classify(await runTests(dir, stage.limit))
+        const again = classify(await runTests(dir, limit))
         if (again !== 'passed') throw new Error(`the test run broke:\n${tail(out.output)}`)
         verdict = 'caught'
       }
@@ -226,30 +223,25 @@ async function run(work) {
     return 'survived'
   }
 
-  let next = 0
+  // one change at a time: the runner already runs the test files side by side
   let errors = 0
-  await Promise.all(
-    Array.from({ length: workers }, async (_, worker) => {
-      while (next < queue.length) {
-        const item = queue[next++]
-        const { id, file, line, change } = item.m
-        const at = Date.now()
-        let line_
-        if (at >= deadline || errors >= 3) line_ = { id, result: 'not run' }
-        else {
-          try {
-            line_ = { id, result: await test(worker, item) }
-          } catch (error) {
-            errors++
-            line_ = { id, result: 'error', error: `${file} line ${line}: ${error.message}` }
-          }
-        }
-        line_.ms = Date.now() - at
-        record(line_)
-        console.log(`${line_.result}\t${line_.ms} ms\t${file}:${line}\t${change}${line_.error ? `\n${line_.error}` : ''}`)
+  for (const item of queue) {
+    const { id, file, line, change } = item.m
+    const at = Date.now()
+    let entry
+    if (at >= deadline || errors >= 3) entry = { id, result: 'not run' }
+    else {
+      try {
+        entry = { id, result: await test(item) }
+      } catch (error) {
+        errors++
+        entry = { id, result: 'error', error: `${file} line ${line}: ${error.message}` }
       }
-    }),
-  )
+    }
+    entry.ms = Date.now() - at
+    record(entry)
+    console.log(`${entry.result}\t${entry.ms} ms\t${file}:${line}\t${change}${entry.error ? `\n${entry.error}` : ''}`)
+  }
   const seconds = Math.round((Date.now() - from) / 1000)
   record({ done: true, seconds })
   console.log(`${queue.length} changes in ${seconds} s`)
@@ -279,8 +271,9 @@ function report() {
   }
   const { markdown, failures } = summaryOf({ title, mutants, results, finished: seconds.length, shards, errors })
   const took = seconds.length > 0 ? `\n${mutants.length} changes in ${shards} jobs. The longest job took ${Math.max(...seconds)} s.\n` : ''
+  // in the log too: the summary cannot be read from the command line
+  console.log(markdown + took)
   if (process.env.GITHUB_STEP_SUMMARY) appendFileSync(process.env.GITHUB_STEP_SUMMARY, markdown + took)
-  else console.log(markdown + took)
   for (const failure of failures) console.error(failure)
   if (failures.length > 0) process.exitCode = 1
 }
@@ -289,6 +282,7 @@ function report() {
 
 const work = mkdtempSync(join(tmpdir(), 'mutation-'))
 try {
+  if (values.out) mkdirSync(dirname(resolve(values.out)), { recursive: true })
   const command = positionals[0]
   if (command === 'plan') await plan(work)
   else if (command === 'run') await run(work)
