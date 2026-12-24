@@ -283,7 +283,7 @@ const coreFields: Fields<CoreState> = {
   calibration: isCalibration, backoffUntil: isNumber, backoffMs: isNumber,
   lastTickAt: optional(isNumber), project: optional(isString), pingsOff: optional(isBoolean),
   firstSeen: () => true, unsharedMarked: () => true,
-  waits: optional(entriesOf(waitFields)), since: optional(isNumber),
+  waits: optional(entriesOf(waitFields)), since: optional(value => value === null || isNumber(value)),
   ended: optional(value => isObject(value) && Object.values(value).every(isNumber)),
 }
 
