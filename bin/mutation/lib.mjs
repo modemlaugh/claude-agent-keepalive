@@ -1,6 +1,7 @@
 // the decisions of a mutation run, apart from the files and the processes.
 
-export const MAX_JOBS = 20
+// jobs that test. with the job that plans and the one that reports, a run has 20
+export const MAX_JOBS = 18
 // a test file quicker than this runs in the first stage
 const QUICK_MS = 2000
 // a job's summary takes 1 MiB

@@ -236,15 +236,17 @@ describe('which tests first', () => {
 describe('parts and jobs', () => {
   const list = Array.from({ length: 10 }, (_, i) => i)
 
-  test('one job for a small run, never more than 20', () => {
+  // with the job that plans and the one that reports, a run has at most 20
+  test('one job for a small run, never more than 18 that test', () => {
     assert.equal(shardsFor(0, 10, 300), 0)
     assert.equal(shardsFor(1, 10, 300), 1)
     assert.equal(shardsFor(61, 10, 300), 3)
-    assert.equal(shardsFor(100000, 10, 300), 20)
+    assert.equal(shardsFor(100000, 10, 300), 18)
   })
   test('a whole run that does not fit is cut into parts', () => {
     assert.equal(partsFor(100, 10, 3000), 1)
     assert.equal(partsFor(6001, 10, 3000), 2)
+    assert.equal(partsFor(5401, 10, 3000), 2)
   })
   test('the parts and the jobs hold each mutant once', () => {
     assert.deepEqual([1, 2, 3].flatMap(p => partOf(list, p, 3)), list)
