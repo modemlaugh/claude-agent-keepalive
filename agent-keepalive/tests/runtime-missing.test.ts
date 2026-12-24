@@ -560,6 +560,67 @@ test('$.session.id missing after the start: `saved` still answers', async () => 
   expect(await command(w, 'saved')).toContain('Pings were sent, and no wait that had one is measured yet.')
 })
 
+// -- an answer of another shape from the session's state --
+
+// a state that takes a write on the version that stands, alone, and answers it
+// with what `answerOf` makes of the new version, `step` above the old one.
+function stateThatAnswers(w: World, step: number, answerOf: (version: number) => unknown) {
+  const refused: unknown[] = []
+  w.$.state!.set = async (_key: unknown, value: unknown, options?: { ifVersion?: unknown }) => {
+    if (options?.ifVersion !== w.state.version) {
+      refused.push(options?.ifVersion)
+      return { isSet: false, version: w.state.version }
+    }
+    w.state = { value: JSON.parse(JSON.stringify(value)), version: w.state.version + step }
+    return answerOf(w.state.version)
+  }
+  return refused
+}
+
+for (const [name, step, answerOf] of [
+  ['nothing', 1, () => undefined],
+  ['null', 1, () => null],
+  ['no version', 1, () => ({ isSet: true })],
+  ['a version far above the last one', 10, (version: number) => ({ isSet: true, version })],
+] as const) {
+  test(`$.state.set answers ${name}: each write is on the version that stands, and the helper is pinged again`, async () => {
+    const w = world()
+    const refused = stateThatAnswers(w, step, answerOf)
+    await run(w)
+    await tickAt(w, 540_000)
+    expect(refused).toEqual([])
+    expect(w.pings).toEqual(['helper-a', 'helper-a'])
+  })
+}
+
+test('$.state.set answers that it took nothing, and no state stands: `off` says that it was not saved', async () => {
+  const w = world()
+  await run(w)
+  w.$.state!.get = async () => ({ value: undefined, version: 9 })
+  // a write after many refusals is taken, so that a command that does not give up still ends.
+  let writes = 0
+  w.$.state!.set = async () => ({ isSet: ++writes > 20, version: 9 })
+  expect(await command(w, 'off')).toBe(SWITCH_TEXTS.OFF_NOT_SAVED)
+})
+
+// -- an engine that is slow to write: the harness's own answers at once --
+
+test('`saved` typed while a line is being written counts that line', async () => {
+  const w = world()
+  let open = () => {}
+  const opened = new Promise<void>(resolve => (open = resolve))
+  w.$.fs!.write = async (path: string, text: string) => {
+    await opened
+    w.files.set(path, text)
+  }
+  await run(w)
+  expect(w.files.size).toBe(0)
+  const answered = command(w, 'saved')
+  await settle()
+  open()
+  expect(await answered).toContain('Pings were sent, and no wait that had one is measured yet.')
+})
+
 // -- last: a timer that cannot be cancelled stays with the module --
 
 for (const [name, answer] of [['nothing', undefined], ['an object with no cancel', {}]] as const) {
