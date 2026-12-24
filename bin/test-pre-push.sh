@@ -385,6 +385,7 @@ expect passes 'commit that only removes a secret already on the remote' origin m
 
 new_case
 git checkout -q -b pattern
+echo one >one && commit_file one 'one'
 printf '%s@%s\n' madeup real.invalid >data
 commit_file data 'add pattern'
 expect private 'private pattern on new branch' origin pattern
@@ -392,6 +393,22 @@ git push -q --no-verify origin main:refs/heads/pattern
 expect private 'private pattern on update' origin pattern
 git push -q --no-verify origin pattern
 expect passes 'delete branch with private pattern' origin --delete pattern
+
+# Each new commit is checked: a later commit that removes the address does not
+# unpublish it. The same for each ref of one push, whichever git names first.
+new_case
+git checkout -q -b removed
+echo one >one && commit_file one 'one'
+printf '%s@%s\n' madeup real.invalid >data
+commit_file data 'add pattern'
+echo safe >data && commit_file data 'remove pattern'
+expect private 'private pattern added, then removed' origin removed
+git checkout -q -b clean main
+echo two >two && commit_file two 'two'
+expect private 'two refs, the first with a private pattern' origin removed clean
+expect private 'two refs, the second with a private pattern' origin clean removed
+git push -q --no-verify origin main:refs/heads/removed
+expect private 'private pattern added, then removed, on update' origin removed
 
 # An annotated tag over a commit that the remote has: its message and its
 # tagger are published too.
@@ -402,6 +419,9 @@ git tag -a -m 'release' v2 v1
 expect private 'private pattern in a tag under a tag' origin v2
 GIT_COMMITTER_EMAIL=$(printf '%s@%s' madeup real.invalid) git tag -a -m 'release' v3
 expect private "private pattern in a tagger's address" origin v3
+git tag -a -m 'release' v0
+expect private 'two tags, the first with a private pattern' origin v1 v0
+expect private 'two tags, the second with a private pattern' origin v0 v1
 
 # The tag does not read its commit again: the remote has it already.
 new_case

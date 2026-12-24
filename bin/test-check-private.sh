@@ -111,11 +111,11 @@ def save(data, name='data', message='change'):
     git('commit', '-qm', message)
 
 # unlike expect, this asks for the exit status itself: a crash is no finding.
-def want(name, status, *args, has=(), lacks=(), cwd=None, seconds=60, env=None):
+def want(name, status, *args, has=(), lacks=(), cwd=None, seconds=60, env=None, stdin=None):
     global passed
     try:
         r = subprocess.run([check, *args], capture_output=True, text=True,
-                           cwd=cwd, timeout=seconds, env=env)
+                           cwd=cwd, timeout=seconds, env=env, input=stdin)
     except subprocess.TimeoutExpired:
         failed.append(name)
         print('FAIL', name, f'(over {seconds} s)')
@@ -241,7 +241,7 @@ for name, file, part in [
 repo(); pathlib.Path('.git/info/private-names').write_text('madeupsurname\nzelda madeupsurname\n')
 save('x\n', 'notes of zelda madeupsurname')
 want('the place, a listed name inside another', 1, 'HEAD', lacks=['zelda', 'madeupsurname'],
-     has=['<private-name>'])
+     has=['"notes of <private-name>":0 private-name'])
 repo(); pathlib.Path('.git/info/private-names').write_text('madeupclient\n')
 save('x\n', 'x=' + home + 'madeupclient/a')
 want('the place, a listed home name', 1, 'HEAD', lacks=['madeupclient', '/ho...'],
@@ -252,16 +252,27 @@ one('no list is said', 0, 'safe\n', has=['no private name list'])
 want('no list in ci is said', 0, '--ci', 'HEAD', has=['CI has no private name list'])
 one('of an address, three letters', 1, mail + '\n', has=['"data":1 email "mad"\n'], lacks=['made'])
 one('of a path, three letters', 1, home + 'madeup/x\n', has=['"data":1 path "/ho"\n'], lacks=['/hom', 'made'])
+repo(); save('x\n', mail)
+want('of an address in a file name, three letters', 1, 'HEAD', has=['"mad...":0 email "mad"\n'], lacks=['made'])
 repo(); save('safe\n', message='change\n\nby ' + mail)
 want('of an address in a message, three letters', 1, 'HEAD', has=['"<message>":3 email "mad"\n'], lacks=['made'])
 repo(); pathlib.Path('.git/info/private-names').write_text('another\nmadeupclient\n')
 save('for madeupclient\n')
 want('of a listed name, the line of the list', 1, 'HEAD',
      has=['"data":1 private-name "list line 2"\n'], lacks=['made', 'no private name list'])
-repo(); pathlib.Path('.git/info/private-names').write_text('jane\n'); save('ask jane\n')
+repo(); pathlib.Path('.git/info/private-names').write_text('jane\n'); save(home + 'jane/x\n')
 want('a listed name has no exception, though it is a placeholder', 1, 'HEAD', has=['private-name'])
 repo(); pathlib.Path('.git/info/private-names').write_text(known + '\n'); save('by ' + known + '\n')
 want('a listed name has no exception, though its address has one', 1, 'HEAD', has=['private-name'])
+
+# each commit it is given, and the finding names its own
+repo(); save('x ' + mail + '\n'); older = git('rev-parse', 'HEAD')
+save('x\n'); newer = git('rev-parse', 'HEAD')
+place = f'private-check: {older} "data":1 email'
+want('two commits, the second has the finding', 1, newer, older, has=[place])
+want('two commits, the first has the finding', 1, older, newer, has=[place])
+want('two commits on stdin, the second has the finding', 1, stdin=f'{newer}\n{older}\n', has=[place])
+want('two commits on stdin, the first has the finding', 1, stdin=f'{older}\n{newer}\n', has=[place])
 
 # the list and the folder
 repo(); pathlib.Path('.git/info/private-names').write_bytes(b'\xef\xbb\xbfmadeupclient\n')
