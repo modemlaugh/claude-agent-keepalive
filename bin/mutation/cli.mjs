@@ -201,6 +201,7 @@ async function run(work) {
   }
 
   async function test({ m, stages: list }) {
+    const place = `${m.file}:${m.line}:${m.column}`
     const source = readFileSync(join(plugin, m.file), 'utf8')
     const changed = applyMutant(source, m)
     // a change that does not parse would look caught: it is a fault of the tool
@@ -210,14 +211,19 @@ async function run(work) {
       let out
       try {
         out = await runTests(dir, limit)
+        if (classify(out) === 'broken') {
+          // the machine may have stopped the runner: the change gets a second run
+          console.log(`the test runner stopped without a count, so the change runs again: ${place}`)
+          out = await runTests(dir, limit)
+        }
       } finally {
         writeFileSync(join(dir, m.file), source)
       }
       let verdict = classify(out)
       if (verdict === 'broken') {
-        // the change ended the runner, unless the runner fails without it too
-        const again = classify(await runTests(dir, limit))
-        if (again !== 'passed') throw new Error(`the test run broke:\n${tail(out.output)}`)
+        // twice: the change ended the runner, unless it stops without it too
+        console.log(`the test runner stopped without a count again: ${place}`)
+        if (classify(await runTests(dir, limit)) !== 'passed') throw new Error(`the test run broke:\n${tail(out.output)}`)
         verdict = 'caught'
       }
       if (verdict !== 'passed') return verdict

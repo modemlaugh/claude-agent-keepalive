@@ -57,7 +57,8 @@ export function parseOnly(spec, mutants) {
 /** what one run of the tests says: passed, caught, timeout or broken */
 export function classify({ code, output, killed }) {
   if (killed) return 'timeout'
-  const count = word => Number(new RegExp(`^ *(\\d+) ${word}$`, 'm').exec(output)?.[1] ?? NaN)
+  // the runner's count comes last: a test may print a line that looks like it
+  const count = word => Number([...output.matchAll(new RegExp(`^ *(\\d+) ${word}$`, 'gm'))].at(-1)?.[1] ?? NaN)
   const pass = count('pass')
   const fail = count('fail')
   if (code === 0 && pass > 0 && fail === 0) return 'passed'

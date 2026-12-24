@@ -200,6 +200,10 @@ describe('the verdict of a test run', () => {
   test('the runner ends with no count', () => assert.equal(run(1, 'no hooks module'), 'broken'))
   test('no test ran', () => assert.equal(run(0, summary(0, 0)), 'broken'))
   test('a failing run that counts no failure', () => assert.equal(run(1, summary(3, 0)), 'broken'))
+  test('the count is the last one: a test may print lines like it', () => {
+    const printed = ' 7 fail\n 9 pass\n'
+    assert.equal(run(1, printed + fail('Error: timed out after 5000 ms') + summary(16, 1)), 'timeout')
+  })
 })
 
 const TESTS = [
@@ -338,6 +342,15 @@ describe('a run from end to end', () => {
 const fs = require('fs')
 const dir = process.argv[4]
 const source = fs.readFileSync(dir + '/hooks/core/a.ts', 'utf8')
+// stops without a count, as a runner that the machine stopped: STOP_TIMES times,
+// when the source holds STOP_AT
+if (process.env.STOP_AT && source.includes(process.env.STOP_AT)) {
+  fs.appendFileSync(process.env.STOPS, 'x')
+  if (fs.readFileSync(process.env.STOPS, 'utf8').length <= Number(process.env.STOP_TIMES)) {
+    console.log('Killed')
+    process.exit(137)
+  }
+}
 if (process.env.RUNNER_BROKEN) { console.log('no hooks module'); process.exit(1) }
 if (source.includes('5 <= 6')) setInterval(() => {}, 1000)
 else {
@@ -429,6 +442,24 @@ Date.now = () => (existsSync(file) ? readFileSync(file, 'utf8').split('\\n').red
     }
     const reported = clocked(0, ['report', '--plan', join(dir, 'plan.json'), '--results', join(dir, 'results')])
     assert.match(reported.stdout, /^\| all \| 0 \| 12 \| 0 \| 0 \|$/m)
+  })
+
+  test('a runner that stops without a count runs the change again first', t => {
+    const { dir, cli } = fixture(t)
+    const results = (line, stopAt, times) => {
+      cli(['plan', '--out', join(dir, 'plan.json'), '--only', `hooks/core/a.ts:${line}`])
+      rmSync(join(dir, 'stops'), { force: true })
+      const env = { STOP_AT: stopAt, STOP_TIMES: `${times}`, STOPS: join(dir, 'stops') }
+      const ran = cli(['run', '--plan', join(dir, 'plan.json'), '--shard', '1', '--out', join(dir, '1.jsonl'), '--min-limit', '2'], env)
+      assert.equal(ran.status, 0, ran.stdout + ran.stderr)
+      assert.match(ran.stdout, new RegExp(`without a count.*a\\.ts:${line}:`))
+      return ran.stdout.split('\n').filter(row => row.includes(`\`${stopAt}\``)).map(row => row.split('\t')[0])
+    }
+    // the second run has a verdict, and that is the verdict
+    assert.deepEqual(results(2, '3 <= 4', 1), ['survived'])
+    assert.deepEqual(results(3, '5 <= 6', 1), ['timeout'])
+    // it stops again, and the copy without the change passes: the change did it
+    assert.deepEqual(results(2, '3 <= 4', 2), ['caught'])
   })
 
   test('a broken base fails the plan', t => {
