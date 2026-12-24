@@ -263,6 +263,8 @@ describe('the session id', () => {
 
   test('one of another shape at a tick is not taken: the state keeps its id, and the pings go on', async ($, on) => {
     const w = await faulty($, on)
+    w.instead.set('session.id', { value: '' })
+    await at(w, 100 * SECOND)
     w.instead.set('session.id', { value: 7 })
     await at(w, 275 * SECOND)
     expect(callsOf(w, 'helper-a')).toHaveLength(1)
@@ -337,6 +339,14 @@ describe('the folder for the log', () => {
       expect(failedHooks(w)).toEqual([])
     })
   }
+
+  test('with no folder, nothing is written to disk after a /clear either', async ($, on) => {
+    const w = await faulty($, on, { 'process.hookEnv': DENY })
+    await endSession($, w, 'clear', 'session-2')
+    await at(w, 275 * SECOND)
+    expect(callsOf(w, 'helper-a')).toHaveLength(1)
+    expect(w.writes).toEqual([])
+  })
 })
 
 describe("the plugin's store", () => {

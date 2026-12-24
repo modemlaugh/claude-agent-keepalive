@@ -296,6 +296,20 @@ describe('the `return` line', () => {
     expect(returns(w).map(one => [one.kept, one.pings])).toEqual([['whole', 1]])
   })
 
+  // the wait holds a flag then, and the new copy must take the state with it
+  acrossReload('a wait whose ping read a part of the cache is measured after a reload', { timeoutMs: LONG }, async ($, on, kept) => {
+    const { w } = await start($, on, { kept })
+    answer(w, 'helper-a', emptyReply({ input_tokens: 49_000, output_tokens: 10, cache_read_input_tokens: 50_000, cache_creation_input_tokens: 0 }))
+    await at(w, 275 * SECOND)
+    expect(Object.values((coreState(w) as CoreState).waits ?? {}).map(one => one.isPart)).toEqual([true])
+    return w
+  }, async ($, on, kept) => {
+    const { w } = await start($, on, { kept })
+    w.agents = [helper(WHOLE, { at: T0 + 331 * SECOND })]
+    await at(w, 340 * SECOND)
+    expect(returns(w).map(one => [one.kept, one.pings])).toEqual([['whole', 1]])
+  })
+
   // the plugin does not hear an end between its two copies: the return lost its cache, and the woken run has two quick
   // requests. the helper is a fork, whose first request reads the cache of its parent, so its own sums are small
   const FORKED: Counts = [99_000, 1_000, 10]
@@ -449,6 +463,15 @@ describe('the session ends', () => {
     w.agents = [helper(WHOLE, { at: T0 + 331 * SECOND })]
     await at(w, 340 * SECOND)
     expect(logOf(w, 'session-2').map(one => [one.event, one.kept, one.spent])).toEqual([['return', 'whole', 6125]])
+  })
+
+  test('with a /clear whose new id is there at the end: a quit right after writes the line to the new id’s log', { timeoutMs: LONG }, async ($, on) => {
+    const { w } = await pinged($, on)
+    // the engine answers the new id already when it says that the old session ends
+    w.sessionId = 'session-2'
+    await quit($, 'clear')
+    await quit($, 'other')
+    expect([returns(w), logOf(w, 'session-2').map(one => [one.event, one.session, one.kept])]).toEqual([[], [['return', 'session-2', 'unknown']]])
   })
 
   test('with an in-process resume: no line', { timeoutMs: LONG }, async ($, on) => {
