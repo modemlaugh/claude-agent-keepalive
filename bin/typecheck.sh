@@ -1,6 +1,6 @@
 #!/bin/sh
-# Type-checks the plugin (hooks, types and tests) against the engine's type
-# declarations, claude-code.d.ts.
+# Type-checks the plugin (hooks, types and tests) and the live check's probe
+# against the engine's type declarations, claude-code.d.ts.
 #
 # CI cannot run this: the declarations exist only on a machine where Claude
 # Code has loaded its plugin-authoring skill in a logged-in session. Run it
@@ -107,7 +107,8 @@ cat >"$work/tsconfig.json" <<JSON
     "$types",
     "$plugin/hooks/**/*",
     "$plugin/types/**/*",
-    "$plugin/tests/**/*"
+    "$plugin/tests/**/*",
+    "$root/bin/live-check/probe/hooks/**/*"
   ]
 }
 JSON

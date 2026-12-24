@@ -52,6 +52,25 @@ prompt and tools, and not its one message. When that message is so large that
 the first ping costs more than it saves, the plugin notes it in its log and
 leaves the helper alone until its next request.
 
+## Off for one session
+
+| You type | What happens |
+|---|---|
+| `/agent-keepalive off` | this session starts no new ping |
+| `/agent-keepalive on` | pings are allowed again |
+
+Both cost no tokens, and answer at once when Claude is not working. Typed while
+Claude works, a command is answered when that turn ends, so a helper that Claude
+waits for in the foreground keeps its pings until then. A ping that was already
+sent runs to its end, and its cost is logged. While the pings are off, the
+status line shows no ♨️.
+
+The choice lasts as long as the session runs in this Claude Code process. It
+holds over a `/compact` and a `/reload-plugins`. After a `/clear`, or a resume
+of another session, the pings are on. They are also on after you quit Claude
+Code, even when you resume the same session. A helper whose cache expired while
+the pings were off gets none until its next request.
+
 ## An audit of your cache settings
 
 `/agent-keepalive optimize` finds where the prompt cache wastes tokens, and what
@@ -119,12 +138,14 @@ Version 0.4.0. Each release is a `v<version>` tag, and the `stable` branch
 moves to it. Installs follow `stable`.
 
 The audit was last tested on Claude Code 2.1.357 with Sonnet 5.6, and the
-reminder on 2.1.357 and 2.1.339. The pings were last tested on 2.1.355 with
-Sonnet 5.6, with a helper that waited ten minutes in the foreground after a
-large last message. Before that, on 2.1.354 with Opus 5.6 and Sonnet 5.6,
-helpers of an agent type with limited tools and a helper with every tool stayed
-warm through a wait of ten minutes, and a helper whose pings Claude Code refused
-did not. The plugin covers subagents. Agent-team teammates are not tested yet.
+reminder on 2.1.357 and 2.1.339. The [live check](CONTRIBUTING.md#the-live-check)
+of the pings last passed on 2.1.358 with Sonnet 5.6 and on 2.1.339 with
+Sonnet 5.5. The pings were also tested on 2.1.355 with Sonnet 5.6, with a
+helper that waited ten minutes in the foreground after a large last message.
+Before that, on 2.1.354 with Opus 5.6 and Sonnet 5.6, helpers of an agent type
+with limited tools and a helper with every tool stayed warm through a wait of
+ten minutes, and a helper whose pings Claude Code refused did not. The plugin
+covers subagents. Agent-team teammates are not tested yet.
 
 ## Install
 
@@ -133,33 +154,10 @@ did not. The plugin covers subagents. Agent-team teammates are not tested yet.
 /plugin install agent-keepalive@claude-agent-keepalive
 ```
 
-To get new versions by themselves, turn on auto-update: in `/plugin`, open the
-**Marketplaces** tab and select `claude-agent-keepalive`. Claude Code leaves it
-off for marketplaces like this one, and a plugin cannot change that.
-
-To update by hand, run this in a terminal:
-
-```
-claude plugin marketplace update claude-agent-keepalive
-claude plugin update agent-keepalive@claude-agent-keepalive
-```
-
-After an update, a running session needs `/reload-plugins` or a restart.
-
-To turn it off, disable or uninstall it in `/plugin`.
-
-## What you see
-
-- While the plugin keeps at least one helper's cache warm, the status line
-  ends with ♨️ and the number of those helpers.
-- A ping is one model request, and starts no agent. The helper and its parent
-  get no message and no notice from it.
-- When an audit of your cache settings is due, a pop-up says so as a session
-  starts, at most once a day ("The reminder" above).
-- Each ping, each helper the plugin stops or skips, and each change it learns
-  (its ping time, an agent type it stops pinging in a project) is logged as
-  one JSON line in the plugin's data folder, `logs/<session id>.jsonl`: names
-  and numbers only, never the text of a message.
+The [install guide](docs/install.md) says how to update by hand or
+automatically, how to turn the plugin off or remove it, and what the mark in the
+status line and the log mean. The [changelog](CHANGELOG.md) lists what each
+release changed.
 
 ## License
 
