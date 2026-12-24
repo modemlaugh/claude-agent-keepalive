@@ -472,6 +472,19 @@ Date.now = () => (existsSync(file) ? readFileSync(file, 'utf8').split('\\n').red
     assert.deepEqual(results(2, '3 <= 4', 2), ['caught'])
   })
 
+  test('--jobs gives a plan at most so many jobs', t => {
+    const { dir, clocked } = timed(t)
+    const plan = ['plan', '--out', join(dir, 'plan.json'), '--only', 'hooks/core/a.ts', '--jobs']
+    for (const [most, jobs] of [['1', 1], ['9', 3]]) {
+      const planned = clocked(59_800, [...plan, most])
+      assert.equal(planned.status, 0, planned.stdout + planned.stderr)
+      assert.equal(jobsOf(dir), jobs)
+    }
+    const none = clocked(59_800, [...plan, '0'])
+    assert.equal(none.status, 1)
+    assert.match(none.stderr, /--jobs/)
+  })
+
   test('a broken base fails the plan', t => {
     const { dir, cli } = fixture(t)
     const planned = cli(['plan', '--out', join(dir, 'plan.json'), '--only', 'hooks/core/a.ts'], { RUNNER_BROKEN: '1' })

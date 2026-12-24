@@ -14,6 +14,7 @@ import {
   classify,
   failingTests,
   fileTimes,
+  MAX_JOBS,
   parseOnly,
   partOf,
   partsFor,
@@ -41,6 +42,8 @@ const { positionals, values } = parseArgs({
     only: { type: 'string', default: '' },
     part: { type: 'string', default: '1' },
     out: { type: 'string' },
+    // at most so many jobs: 1 for a run by hand on one machine
+    jobs: { type: 'string', default: `${MAX_JOBS}` },
     plan: { type: 'string' },
     shard: { type: 'string' },
     results: { type: 'string' },
@@ -144,6 +147,8 @@ const reasonsOf = error => [error.message.split('\n')[0], ...(error.tests ?? [])
 // ---------------------------------------------------------------------------
 
 async function plan(work) {
+  const most = Number(values.jobs)
+  if (!Number.isInteger(most) || most < 1) throw new Error(`--jobs takes a whole number from 1, not "${values.jobs}"`)
   const sources = {}
   for (const file of readdirSync(join(plugin, 'hooks'), { recursive: true })) {
     if (file.endsWith('.ts')) sources[`hooks/${file}`] = readFileSync(join(plugin, 'hooks', file), 'utf8')
@@ -181,7 +186,7 @@ async function plan(work) {
     fullMs = run.ms
   }
 
-  const shards = shardsFor(mutants.length, fullMs, Number(values.budget))
+  const shards = Math.min(most, shardsFor(mutants.length, fullMs, Number(values.budget)))
   writeFileSync(values.out, JSON.stringify({ title, shards, times, mutants }))
   console.log(`${title}: ${mutants.length} changes in ${shards} jobs`)
   if (process.env.GITHUB_OUTPUT) {
