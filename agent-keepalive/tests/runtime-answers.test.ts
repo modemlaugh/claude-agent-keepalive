@@ -482,8 +482,8 @@ describe('the end of a helper', () => {
     ['when the clock fails', DENY, {}],
     ['that names its helper by a number', undefined, { agentId: 7 }],
   ] as const) {
-    const firstEnds = async ($: Engine, w: Awaited<ReturnType<typeof faulty>>) => {
-      await at(w, 12 * SECOND)
+    const firstEnds = async ($: Engine, w: Awaited<ReturnType<typeof faulty>>, seconds = 12) => {
+      await at(w, seconds * SECOND)
       if (instead !== undefined) w.instead.set('clock.now', instead)
       expect(await runEnds($, w, { usage: sum(FIRST), ...more })).toEqual(expect.objectContaining({ text: 'beneath' }))
       w.instead.delete('clock.now')
@@ -504,9 +504,9 @@ describe('the end of a helper', () => {
       expect(kept(w)).toEqual(['unknown'])
     })
 
-    test(`an end ${name}: a wait of the helper's next run is not \`whole\` when its cache was lost`, { timeoutMs: 20_000 }, async ($, on) => {
+    for (const [when, seconds] of [['', 12], [', before the first tick', 3]] as const) test(`an end ${name}${when}: a wait of the helper's next run is not \`whole\` when its cache was lost`, { timeoutMs: 20_000 }, async ($, on) => {
       const w = await faulty($, on, {}, { agents: [helper(0, FIRST)] })
-      await firstEnds($, w)
+      await firstEnds($, w, seconds)
       w.agents = []
       await at(w, 22 * SECOND)
       w.agents = [helper(23, FIRST, AGAIN)]
@@ -551,7 +551,7 @@ describe('the end of a helper', () => {
       const w = await waiting($, on)
       const before = coreState(w) as CoreState
       expect(await runEnds($, w, { agentId })).toEqual(expect.objectContaining({ text: 'beneath' }))
-      expect(coreState(w)).toEqual({ ...forgetEnds(before) })
+      expect(coreState(w)).toEqual({ ...forgetEnds(before), since: null })
       expect((coreState(w) as CoreState).ended ?? {}).toEqual({})
     })
   }

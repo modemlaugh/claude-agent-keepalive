@@ -581,7 +581,8 @@ async function helperDone($: EngineInterface, helperId: string, run: TurnUsage |
 async function endMissed($: EngineInterface) {
   await starting
   if (core === null || isReplaced) return
-  core = forgetEnds(core)
+  // before the first tick too: this copy is no older than the end that it missed.
+  core = { ...forgetEnds(core), since: null }
   await save($)
 }
 
