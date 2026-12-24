@@ -1087,8 +1087,9 @@ can be after the tick that sees the new `lastRequest.at`. The sums hold every
 request of the helper so far, and go on when it is woken for another run, also
 when its row left the list in between and came back with a new start time. So
 the plugin does not need to know which run a wait is of: what came after a wait
-is always the difference of two readings of the same sums. They start over only
-with a new session id (The end of the session).
+is always the difference of two readings of the same sums. They start over with
+a new session id (The end of the session), and in a new process, where the
+plugin's state starts anew too.
 
 The **size** of a growth is `S = read + write + input`, and `P` is the prefix of
 the wait's last ping that ran. So:
@@ -1235,9 +1236,11 @@ the list cannot be read, there is no row.
 
 **In `claude -p`** the row of a helper that ran in the foreground is gone when
 its end is heard (measured on both versions; a background helper's row is still
-there). So a wait of such a helper whose return no tick saw is not measured: it
-is `unknown`, and its pings count as cost. So is a wait with no further request,
-which is `none` elsewhere.
+there). So a wait of such a helper is measured only when a tick came between the
+end of the return's answer and the end of the run. A return that is the run's
+last request, however long its answer takes, leaves the wait `unknown`, and its
+pings count as cost. So is a wait with no further request, which is `none`
+elsewhere.
 
 A run can also end while the list goes on naming the helper, for example when
 it waits for background work. Its last request then waits on, and the pings go
@@ -2655,9 +2658,9 @@ files are in `tests/` too, named without `.test.ts`.
 | `$.ui.invalidate` | The mark waits for the next drawing. missing: `$.ui.invalidate missing: the helper is pinged, and the next drawing has the mark` | The same. engine-status-redraw: `that fails costs no ping and no log line` | The answer is not read. answers: `any value in its place changes nothing: the helper is pinged and warm, and the command goes on`. A promise that rejects is caught. missing: `$.ui.invalidate answers a promise that rejects: the helper is pinged, and nothing is left unhandled` |
 | `$.ui.toast` | No pop-up. missing: `$.ui.toast missing: no pop-up for the reminder or for a failed write, and the helper is pinged` | The engine drops a toast that fails. reminder-engine-start: `a pop-up that fails is no failure of the start, and a waiting helper is still pinged` | The answer is not read. answers: `any value in its place changes nothing: the helper is pinged and warm, and the command goes on`. A promise that rejects is caught. missing: `$.ui.toast answers a promise that rejects, at a failed write: the helper is pinged, and nothing is left unhandled`. answers: `one that rejects on a version that is too old: the start returns, and nothing is left unhandled` |
 
-One event brings a value that the plugin uses, and the same rule holds for it.
-On a Claude Code that raises no `turn.complete` for a helper any more, the ticks
-alone say what became of a wait (What the pings saved).
+The end of a helper's run comes as an event, and the same rule holds for the
+agent id in it. On a Claude Code that raises no `turn.complete` for a helper any
+more, the ticks alone say what became of a wait (What the pings saved).
 
 | Event | Another shape |
 |---|---|
