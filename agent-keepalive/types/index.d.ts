@@ -29,6 +29,51 @@ export type AgentView = {
     cacheTtl?: Ttl
   }
   pendingTool?: PendingTool
+  /** when the helper started, epoch milliseconds */
+  startTime?: number
+  /** the input of the helper's own requests so far, added up; absent when the list does not say */
+  sums?: Sums
+}
+
+/** Input tokens of a helper's own requests: read from the cache, written to it, and neither. */
+export type Sums = { read: number; write: number; input: number }
+
+/** What became of the cache of a wait that had a ping (docs/design.md, "What the pings saved"). */
+export type Kept = 'whole' | 'part' | 'lost' | 'none' | 'unknown'
+
+/** A wait with a ping, from its first launch until its `return` line is written. */
+export type WaitState = {
+  /** `<helper id>@<gen>`. opaque: nothing reads its parts */
+  id: string
+  helper: string
+  /** the generation that waits */
+  gen: number
+  model?: string
+  ttl?: Ttl
+  /** the helper's `first` as it was at the launch */
+  first?: true
+  /** pings of the generation that ran, and what they cost together */
+  ran: number
+  spent: number
+  /** of the last ping that ran: its prefix, what it read, and whether it was `partly` with no write */
+  prefix?: number
+  pingRead?: number
+  isPart?: true
+  /** the helper's sums before the return, and when they were read */
+  base?: Sums
+  seenAt: number
+  /** the sums with the return in them */
+  after?: Sums
+  /** the next request's time, once one is known of */
+  nextAt?: number
+  /** the wait is over: a next request, or the helper's end */
+  over?: true
+  /** no later reading can add to the sums: the line is written now */
+  done?: true
+  /** the helper ended with no further request */
+  isLast?: true
+  /** the last tick did not list the helper */
+  gone?: true
 }
 
 /** The token counts of one ping's result. */
@@ -112,6 +157,8 @@ export type HelperState = {
   warm: boolean
   /** the reasons already logged this generation (stop and skip). `refused` here also puts the helper after the others when pings launch */
   logged: string[]
+  /** set while the helper is in its first run and the plugin saw it start: its list sums are that run's */
+  first?: true
 }
 
 /** One ping in flight, from its launch until its call settles. */
@@ -155,6 +202,12 @@ export type CoreState = {
   lastTickAt?: number
   /** the session's switch: only `true` means off, and a state without it has the pings on */
   pingsOff?: boolean
+  /** the waits with a ping that have no `return` line yet, by wait id */
+  waits?: Record<string, WaitState>
+  /** when each helper's last run ended, by helper id */
+  ended?: Record<string, number>
+  /** a helper that started before this time can have run before the plugin saw it */
+  since?: number
 }
 
 /** A ping the wiring is to send. */
@@ -167,7 +220,7 @@ export type Launch = {
 export type LogRecord = {
   v: 1
   at: number
-  event: 'ping' | 'stop' | 'skip' | 'calibrate'
+  event: 'ping' | 'stop' | 'skip' | 'calibrate' | 'return'
   session: string
   helper?: string
   gen?: number
@@ -194,6 +247,9 @@ export type LogRecord = {
   pingAfterMs?: number
   agentType?: string
   fromMs?: number
+  nextAt?: number
+  pings?: number
+  kept?: Kept
 }
 
 export type TickInput = { firstTick?: boolean; project?: string; now: number; agents: readonly AgentView[]; config: Config }

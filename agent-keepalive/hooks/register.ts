@@ -24,19 +24,24 @@ import {
   MIN_VERSION,
   PING_PROMPT,
   discardUnsent,
+  forgetSums,
+  helperEnded,
   initialState,
   isSupported,
   mergeUnshared,
   pingRefused,
   pingSettled,
   readResult,
+  sumsOf,
   tick,
   warmCount,
 } from './core'
-import type { AgentView, Calibration, CoreState, HelperState, PingState, Launch, LogRecord, PendingTool, PingResult } from './core'
+import type { AgentView, Calibration, CoreState, HelperState, PingState, Launch, LogRecord, PendingTool, PingResult, Sums, WaitState } from './core'
+import { LOG_LINES, SAVED_TEXTS, savedFormOf } from './core/saved'
 import { SWITCH_TEXTS, switchFormOf, switchText } from './core/session-switch'
 import { commandTyped, promptSubmitted, sessionOver, toolFailed, toolRun } from './optimize'
 import { remind, reminderAnswer } from './reminder'
+import { savedReport } from './saved'
 
 // -- names and limits --
 
@@ -46,8 +51,6 @@ const CORE = { plugin: 'agent-keepalive', key: 'core' } as const
 // the calibration, in the plugin's store, across sessions. 0.1.x kept its own
 // under `calibration`: what its forks showed does not count here.
 const CALIBRATION_KEY = 'calibration-from'
-// a log file keeps its last lines, this many.
-const LOG_LINES = 5000
 // log files older than this are removed at a session's start, where the
 // engine offers $.fs.remove.
 const LOG_MAX_AGE_MS = 30 * 24 * 60 * 60 * 1000
@@ -235,6 +238,7 @@ const helperFields: Fields<HelperState> = {
   mark: optional(value => value === 'cold' || value === 'exhausted' || value === 'suspended'),
   warm: isBoolean,
   logged: value => Array.isArray(value) && value.every(isString),
+  first: optional(value => value === true),
 }
 const pingFields: Fields<PingState> = {
   id: isString, project: optional(isString), type: optional(isString),
@@ -242,6 +246,16 @@ const pingFields: Fields<PingState> = {
   base: isNumber, launchAt: isNumber, latenessMs: isNumber,
   pendingTool: optional(value => hasFields(value, toolFields)),
   model: optional(isString), ttl: optional(isTtl),
+}
+const isFlag: Check = optional(value => value === true)
+const sumFields: Fields<Sums> = { read: isNumber, write: isNumber, input: isNumber }
+const isSums: Check = optional(value => hasFields(value, sumFields))
+const waitFields: Fields<WaitState> = {
+  id: isString, helper: isString, gen: isNumber, model: optional(isString), ttl: optional(isTtl),
+  first: isFlag, ran: isNumber, spent: isNumber,
+  prefix: optional(isNumber), pingRead: optional(isNumber), isPart: isFlag,
+  base: isSums, seenAt: isNumber, after: isSums, nextAt: optional(isNumber),
+  over: isFlag, done: isFlag, isLast: isFlag, gone: isFlag,
 }
 // the core reads a malformed `firstSeen`, `unsharedMarked` or
 // `calibration.unshared` safely: none of them costs the session its state.
@@ -251,6 +265,8 @@ const coreFields: Fields<CoreState> = {
   calibration: isCalibration, backoffUntil: isNumber, backoffMs: isNumber,
   lastTickAt: optional(isNumber), project: optional(isString), pingsOff: optional(isBoolean),
   firstSeen: () => true, unsharedMarked: () => true,
+  waits: optional(entriesOf(waitFields)), since: optional(isNumber),
+  ended: optional(value => isObject(value) && Object.values(value).every(isNumber)),
 }
 
 function isResumable(value: unknown, session: string): value is CoreState {
@@ -313,7 +329,8 @@ async function followSession($: EngineInterface) {
 function adoptSession(id: string) {
   if (core === null) return
   isSessionChanging = false
-  core = { ...core, session: id, unsharedMarked: [], pingsOff: undefined }
+  // the list's sums start over with the session, so those read before say nothing
+  core = { ...forgetSums(core), session: id, unsharedMarked: [], pingsOff: undefined }
   logPath = logFolder === null ? null : `${logFolder}/${id}.jsonl`
 }
 
@@ -376,6 +393,9 @@ function viewOf(info: AgentInfo): AgentView {
   }
   const tool = toolsInProgress.get(info.id)?.at(-1)
   if (tool !== undefined) view.pendingTool = { ...tool }
+  if (Number.isFinite(info.startTime)) view.startTime = info.startTime
+  const sums = sumsOf(info.usage)
+  if (sums !== undefined) view.sums = sums
   return view
 }
 
@@ -466,6 +486,44 @@ function pendingOf(input: Record<string, unknown>): PendingTool {
   if (typeof input.timeout === 'number' && Number.isFinite(input.timeout)) tool.timeoutMs = input.timeout
   if (typeof input.run_in_background === 'boolean') tool.background = input.run_in_background
   return tool
+}
+
+// -- the end of a helper --
+
+// the list never takes in a helper's last request, so the counts of the run are
+// read here. of the event: the agent's id and the counts, nothing else. the
+// plugin's work is not waited for.
+const turnCompleted: Hook<'turn.complete'> = async ($, e, next) => {
+  const agentId = e.agentId
+  if (agentId === undefined) return next(e)
+  void helperDone($, agentId, sumsOf([e.usage]))
+  return next(e)
+}
+
+async function helperDone($: EngineInterface, helperId: string, run: Sums | undefined) {
+  try {
+    await starting
+    if (core === null || isReplaced) return
+    // only a wait that is still on lacks the time of the next request
+    const isWaiting = Object.values(core.waits ?? {}).some(one => one.helper === helperId && !one.over)
+    const listAt = isWaiting ? await lastRequestAt($, helperId) : undefined
+    const at = await $.clock.now()
+    // a /clear since the last tick: the line goes to the new id's log.
+    if (isSessionChanging) await followSession($).catch(() => undefined)
+    if (core === null || isReplaced) return
+    const out = helperEnded(core, { helperId, sums: run, at, listAt, config: CONFIG })
+    core = out.state
+    await commit($, out.logs)
+  } catch {
+    // this copy can no longer reach the engine, or the clock did not answer.
+  }
+}
+
+// the list can still name the helper at its end.
+async function lastRequestAt($: EngineInterface, helperId: string): Promise<number | undefined> {
+  const list = await $.agent.list().catch(() => [])
+  const at = list.find(one => one.id === helperId)?.lastRequest?.at
+  return Number.isFinite(at) ? at : undefined
 }
 
 // -- the status line --
@@ -685,6 +743,24 @@ async function redraw($: EngineInterface) {
   if (now !== undefined) askForDrawing($, now)
 }
 
+// -- what the pings saved: ./saved reads the logs, ./core/saved adds them up --
+
+// `/agent-keepalive saved`, answered with no model call. null when it is another
+// command.
+async function savedAnswer($: EngineInterface, e: CommandRunInput): Promise<CommandRunResult | null> {
+  const form = savedFormOf(e.command, e.args)
+  if (form === null) return null
+  const shown = (text: string): CommandRunResult => ({ text, isTextDisplayOnly: true })
+  if (form === 'help') return shown(SAVED_TEXTS.HELP)
+  // right after a /clear the log is still the former session's.
+  await followSession($).catch(() => undefined)
+  if (isReplaced) return null
+  if (core === null) return shown(SWITCH_TEXTS.NOT_READY)
+  // the lines still to be written count too.
+  await logQueue
+  return shown(await savedReport($, logFolder, logPath))
+}
+
 // -- the optimize command: ./optimize serves it --
 
 // a copy that does nothing, or that another copy replaced, only passes the command on.
@@ -692,6 +768,8 @@ const commandRun: Hook<'command.run'> = async ($, e, next) => {
   const isWorking = isVersionRead && !isReplaced
   const switched = isWorking ? await switchAnswer($, e) : null
   if (switched !== null) return switched
+  const saved = isWorking ? await savedAnswer($, e) : null
+  if (saved !== null) return saved
   const answer = isWorking ? await reminderAnswer($, e) : null
   if (answer !== null) return answer
   await commandTyped($, e, isWorking)
@@ -704,6 +782,7 @@ export const register: Register = on => {
   on('session.start', sessionStarted)
   on('session.end', sessionEnded)
   on('tool.call', toolCalled)
+  on('turn.complete', turnCompleted)
   on('ui.render', { component: 'StatusLine' }, statusDrawn)
   on('command.run', commandRun)
   on('prompt.submit', promptSubmitted)
