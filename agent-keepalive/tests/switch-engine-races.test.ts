@@ -361,6 +361,14 @@ describe('the answer says what holds when it is given', () => {
     expect([state(w).pingsOff, w.calls.length]).toEqual([undefined, 1])
   })
 
+  test('so does an `on` that changed nothing, when an `off` overtakes it', async ($, on) => {
+    const w = await start($, on)
+    const first = type($, 'on')
+    const second = type($, 'off')
+    // no write of the `on` failed: it made none.
+    expect([await first, await second]).toEqual([shown(SWITCH_TEXTS.OFF), shown(SWITCH_TEXTS.OFF)])
+  })
+
   test('an `on` that a later `off` overtook says that the pings are off', async ($, on) => {
     const w = await start($, on)
     await type($, 'off')

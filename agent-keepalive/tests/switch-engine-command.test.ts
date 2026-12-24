@@ -146,6 +146,14 @@ describe('the host cleared the state', () => {
     expect(await type($, 'on')).toEqual(shown(SWITCH_TEXTS.ON))
     expect(state(w).pingsOff).toBeUndefined()
   })
+
+  test('`off` holds when it is saved again under the same id', async ($, on) => {
+    const { w } = await start($, on, { agents: [row('helper-a')] })
+    await type($, 'off')
+    for (const key of [...w.state.keys()]) w.state.set(key, { value: undefined, version: 50 })
+    await at(w, 280 * SECOND)
+    expect([state(w).pingsOff, w.calls]).toEqual([true, []])
+  })
 })
 
 describe('the mark', () => {
