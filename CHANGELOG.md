@@ -3,6 +3,13 @@
 What each release changed for you. The full notes are in the GitHub Release that
 each heading links to. Dates are in UTC.
 
+## Unreleased
+
+- `/agent-keepalive saved` tells what the pings saved and what they cost, as
+  measured in each wait (#2).
+- `/agent-keepalive off` stops the pings for one session, and `on` allows them
+  again (#2).
+
 ## [0.4.0](https://github.com/modemlaugh/claude-agent-keepalive/releases/tag/v0.4.0) — 2026-12-24
 
 - The cache audit now gives Claude measurements to judge, with a file of
