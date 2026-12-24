@@ -13,7 +13,7 @@ GitHub Release, and the `stable` branch moved to the tag. Installs follow
 |---|---|
 | Tests and validator in CI | the version that `package.json` names; `npm test` and `npm run validate` use it too |
 | Tests on the release | the newest Claude Code, as installed: `claude plugin test agent-keepalive` |
-| Live check, `bin/live-check.sh` (#67) | the newest Claude Code, and the oldest supported one |
+| Live check, `bin/live-check.sh` | the newest Claude Code, and the oldest supported one |
 | Install check, `bin/test-install.sh` | the newest Claude Code |
 
 The oldest supported version is `MIN_VERSION` in
@@ -22,12 +22,22 @@ The oldest supported version is `MIN_VERSION` in
 ## Steps
 
 1. **Version.** Start a branch from `main`. Set the new version in
-   `agent-keepalive/.claude-plugin/plugin.json`. Add the release to
-   `CHANGELOG.md`.
+   `agent-keepalive/.claude-plugin/plugin.json`. In `CHANGELOG.md`, give the
+   "Unreleased" part the release's heading. In `docs/install.md`, "Go back to
+   an earlier version", set the tag to the release before this one.
 2. **Check.** On that branch, run `npm test`,
-   `claude plugin test agent-keepalive`, `npm run validate`,
-   `bin/typecheck.sh`, and the live check, `bin/live-check.sh` (it comes
-   with #67).
+   `claude plugin test agent-keepalive`, `npm run validate` and
+   `bin/typecheck.sh`. Then run
+   [the live check](../CONTRIBUTING.md#the-live-check), once for each of its
+   two versions. It needs a folder with a login:
+
+   ```sh
+   # the newest, as installed
+   CLAUDE_CONFIG_DIR=<folder> bin/live-check.sh
+   # the oldest supported one
+   CLAUDE_CONFIG_DIR=<folder> bin/live-check.sh <claude binary>
+   ```
+
 3. **README.** In the Status part of `README.md`, set the version, the
    oldest supported version, and the versions that this release was tested
    on. Name only what ran. Where a part did not change and was not tested
@@ -38,6 +48,12 @@ The oldest supported version is `MIN_VERSION` in
 
    ```sh
    git clone https://github.com/modemlaugh/claude-agent-keepalive.git <clone>
+   ```
+
+   For each candidate, get its commit and check it out:
+
+   ```sh
+   git -C <clone> fetch origin
    git -C <clone> checkout <candidate commit>
    ```
 
@@ -50,9 +66,11 @@ The oldest supported version is `MIN_VERSION` in
    It takes the place of the installed version in those sessions. A fault
    means a fix in a new pull request, a new candidate, and steps 2 to 4
    again.
-5. **Tag and release notes.** Tag the candidate, and push the tag:
+5. **Tag and release notes.** The candidate was made on GitHub, so fetch it
+   first. Tag it, and push the tag:
 
    ```sh
+   git fetch origin
    git tag v<version> <candidate commit>
    git push origin v<version>
    ```

@@ -11,12 +11,21 @@ import { expect, test } from 'claude-code/testing'
 import { register } from '../hooks/register'
 import { TEXTS } from '../hooks/core/optimize'
 import { REMINDER_TEXTS } from '../hooks/core/reminder'
+import { SAVED_TEXTS } from '../hooks/core/saved'
 import { SWITCH_TEXTS } from '../hooks/core/session-switch'
-import { DATA, LOG, REUSED, SESSION, T0, row } from './engine-harness'
+import { DATA, LOG, OPUS, REUSED, SESSION, T0, row } from './engine-harness'
 
 const HOME = '/home/u'
 const PROJECTS = `${HOME}/.claude/projects`
 const PINGED = ['helper-a']
+// a calibration of an earlier session, as the store holds it from the first
+// ping that reused a cache on: with observations.
+const LEARNED = {
+  pingAfterMs: 270_000,
+  delays: [],
+  lateness: [],
+  unshared: [{ project: '/projects/demo', type: 'general-purpose', seen: [{ id: 'earlier@1', at: T0 - 1_000, zero: false }] }],
+}
 
 type Hooks = Record<string, (...args: unknown[]) => Promise<unknown>>
 type World = ReturnType<typeof world>
@@ -94,6 +103,7 @@ function world(...missing: string[]) {
         return options?.as === 'bytes' ? { base64: btoa(text) } : text
       },
       write: async (path: string, text: string) => void w.files.set(path, text),
+      exists: async (path: string) => [...w.files.keys()].some(one => one === path || one.startsWith(`${path}/`)),
       list: async (folder: string) => {
         const found = new Map<string, unknown>()
         for (const [path, text] of w.files) {
@@ -150,6 +160,27 @@ async function audit(w: World) {
   return tool(w, 'analyze')
 }
 
+// the counts of a helper's requests: before its return, and with a return in
+// them that read the whole cache back.
+const counts = (read: number, write: number, input: number) =>
+  ({ model: OPUS, input_tokens: input, output_tokens: 5, cache_read_input_tokens: read, cache_creation_input_tokens: write })
+const BEFORE = counts(100_000, 40_000, 10)
+const RETURNED = counts(199_500, 40_400, 12)
+// helper-a in its first run, with the numbers that the list gives of it.
+const counted = () => ({ ...row('helper-a'), startTime: T0, tokenCount: 99_900, usage: [BEFORE] })
+async function helperEnds(w: World) {
+  const result = await w.hooks['turn.complete']!(w.$, { agentId: 'helper-a', usage: RETURNED }, async () => 'beneath')
+  await settle()
+  return result
+}
+const returns = (w: World) =>
+  (w.files.get(LOG) ?? '')
+    .split('\n')
+    .filter(line => line !== '')
+    .map(line => JSON.parse(line) as { event: string; kept?: string })
+    .filter(one => one.event === 'return')
+    .map(one => one.kept)
+
 // a session from its start through the tick at which helper-a is due, and the
 // status line after it.
 async function run(w: World) {
@@ -173,6 +204,18 @@ test('$.session.version and $.ui.toast missing: the plugin does nothing, and eve
   expect(await command(w, 'reminder')).toBe('beneath')
   expect(await end(w)).toBe('beneath')
   expect([w.pings, w.files.size, w.store.size, w.state.version]).toEqual([[], 0, 0, 0])
+})
+
+// before any start that comes through: a start that fails keeps the state of the
+// last one that did not, and the switch would work on that.
+test('$.clock.now missing, with stored observations: `off` and `on` do what they say', async () => {
+  const w = world('clock.now')
+  w.store.set('calibration-from', LEARNED)
+  await start(w)
+  expect(await command(w, 'off')).toBe(SWITCH_TEXTS.OFF)
+  expect((w.state.value as { pingsOff?: boolean }).pingsOff).toBe(true)
+  expect(await command(w, 'on')).toBe(SWITCH_TEXTS.ON)
+  expect((w.state.value as { pingsOff?: boolean }).pingsOff).toBeUndefined()
 })
 
 // -- a call that a ping needs: no ping beyond its limits. before the first
@@ -217,6 +260,47 @@ test('$.clock.now missing: the reminder command and a look say that they could n
   expect(w.store.has('reminder')).toBe(false)
 })
 
+test('$.agent.list missing at the end of a helper: its wait is measured by the counts of its run', async () => {
+  const w = world()
+  w.$.agent!.list = async () => [counted()]
+  await run(w)
+  delete w.$.agent!.list
+  expect(await helperEnds(w)).toBe('beneath')
+  expect(returns(w)).toEqual(['whole'])
+})
+
+test('$.clock.now missing at the end of a helper: the hook returns, and its wait is `unknown` once the clock answers', async () => {
+  const w = world()
+  w.$.agent!.list = async () => [counted()]
+  await run(w)
+  const now = w.$.clock!.now
+  delete w.$.clock!.now
+  expect(await helperEnds(w)).toBe('beneath')
+  expect(returns(w)).toEqual([])
+  w.$.clock!.now = now
+  w.$.agent!.list = async () => []
+  await tickAt(w, 280_000)
+  await tickAt(w, 285_000)
+  expect(returns(w)).toEqual(['unknown'])
+})
+
+test("$.clock.now missing at the session's end: the hook returns, and only the line of a wait that is still on is lost", async () => {
+  const w = world()
+  w.$.agent!.list = async () => [counted()]
+  await run(w)
+  delete w.$.clock!.now
+  expect(await end(w)).toBe('beneath')
+  expect(returns(w)).toEqual([])
+  expect(logged(w)).toEqual(['reused'])
+})
+
+test('$.clock.now missing: `saved` says that it could not read', async () => {
+  const w = world()
+  await run(w)
+  delete w.$.clock!.now
+  expect(await command(w, 'saved')).toBe(SAVED_TEXTS.NOT_READ)
+})
+
 // -- every call there --
 
 test('with every call there, the helper is pinged, warm and logged', async () => {
@@ -253,6 +337,70 @@ test('$.fs.read answers no bytes: the audit says that it failed, and the helper 
   w.files.set(`${PROJECTS}/p/s.jsonl`, '{}\n')
   await run(w)
   expect(await audit(w)).toBe(TEXTS.FAILED)
+  expect(w.pings).toEqual(PINGED)
+})
+
+// -- a call that is not waited for, and answers a promise that rejects: the kit
+// fails the test on a rejection that nothing handles --
+
+const rejects = async () => {
+  throw new Error('refused in the test')
+}
+
+test('$.ui.invalidate answers a promise that rejects: the helper is pinged, and nothing is left unhandled', async () => {
+  const w = world()
+  w.$.ui!.invalidate = rejects
+  expect(await run(w)).toBe('base ♨️1')
+  expect(w.pings).toEqual(PINGED)
+})
+
+test('$.ui.toast answers a promise that rejects, at a failed write: the helper is pinged, and nothing is left unhandled', async () => {
+  const w = world()
+  w.$.fs!.write = rejects
+  w.$.ui!.toast = rejects
+  expect(await run(w)).toBe('base ♨️1')
+  expect(w.pings).toEqual(PINGED)
+})
+
+// a timer whose cancel rejects, once it has cancelled.
+function cancelRejects(w: World) {
+  const every = w.$.clock!.every as (ms: number, fn: () => void) => { cancel: () => void }
+  w.$.clock!.every = (ms: number, fn: () => void) => {
+    const timer = every(ms, fn)
+    return {
+      cancel: async () => {
+        timer.cancel()
+        await rejects()
+      },
+    }
+  }
+}
+
+test('$.clock.every answers a timer whose cancel rejects: a second session start goes on, and nothing is left unhandled', async () => {
+  const w = world()
+  cancelRejects(w)
+  await start(w)
+  expect(await run(w)).toBe('base ♨️1')
+  expect(w.pings).toEqual(PINGED)
+})
+
+test('$.clock.every answers a timer whose cancel rejects: a copy that another one replaced stops, and nothing is left unhandled', async () => {
+  const w = world()
+  cancelRejects(w)
+  await start(w)
+  w.$.state!.set = async () => ({ isSet: false, version: 9 })
+  await tickAt(w, 5_000)
+  expect(w.timers.size).toBe(0)
+  await tickAt(w, 270_000)
+  expect(w.pings).toEqual([])
+})
+
+test('$.clock.every answers a promise that rejects for its timer: the helper is pinged, and nothing is left unhandled', async () => {
+  const w = world()
+  // with a cancel, so that the starts after it are not held up by this timer.
+  w.odd = { answer: Object.assign(rejects(), { cancel: () => undefined }) }
+  await start(w)
+  await run(w)
   expect(w.pings).toEqual(PINGED)
 })
 
@@ -375,6 +523,43 @@ test('$.fs.read missing: an audit counts the logs that it cannot read', async ()
   await start(w)
   const report = await audit(w)
   expect(report).toContain('- What could not be read:')
+})
+
+for (const missing of ['fs.exists', 'fs.list']) {
+  test(`$.${missing} missing: \`saved\` says that it could not read, and the helper is pinged`, async () => {
+    const w = world(missing)
+    await run(w)
+    expect(await command(w, 'saved')).toBe(SAVED_TEXTS.NOT_READ)
+    expect(w.pings).toEqual(PINGED)
+  })
+}
+
+test('$.fs.read missing: `saved` says that the log could not be read', async () => {
+  const w = world('fs.read')
+  await run(w)
+  expect(await command(w, 'saved')).toContain('This session:\nThe log could not be read')
+})
+
+test('$.process.hookEnv missing: `saved` says that no log is kept', async () => {
+  const w = world('process.hookEnv')
+  await run(w)
+  expect(await command(w, 'saved')).toBe(SAVED_TEXTS.NO_LOG)
+})
+
+test("$.fs.write missing at the session's end: the hook returns, and only the lines are lost", async () => {
+  const w = world('fs.write')
+  w.$.agent!.list = async () => [counted()]
+  await run(w)
+  expect(await end(w)).toBe('beneath')
+  expect(w.pings).toEqual(PINGED)
+  expect(w.files.size).toBe(0)
+})
+
+test('$.session.id missing after the start: `saved` still answers', async () => {
+  const w = world()
+  await run(w)
+  delete w.$.session!.id
+  expect(await command(w, 'saved')).toContain('Pings were sent, and no wait that had one is measured yet.')
 })
 
 // -- last: a timer that cannot be cancelled stays with the module --

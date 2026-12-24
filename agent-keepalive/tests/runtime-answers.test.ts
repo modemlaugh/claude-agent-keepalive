@@ -4,11 +4,14 @@
 import { describe, expect, test } from 'claude-code/testing'
 import type { Engine, Plugin } from 'claude-code/testing'
 import type { AgentInfo, On } from 'claude-code'
-import type { CoreState } from '../types'
+import type { Calibration, CoreState } from '../types'
+import { register } from '../hooks/register'
 import { TEXTS } from '../hooks/core/optimize'
 import { REMINDER_TEXTS } from '../hooks/core/reminder'
+import { SAVED_TEXTS } from '../hooks/core/saved'
+import { SWITCH_TEXTS } from '../hooks/core/session-switch'
 import {
-  PLUGIN, SECOND, T0, ZERO_READ, answer, at, callsOf, coreState, emptyReply, endSession, logLines, row, session,
+  OPUS, PLUGIN, SECOND, T0, ZERO_READ, answer, at, callsOf, coreState, emptyReply, endSession, logLines, row, session,
   startAgain, statusLine,
 } from './engine-harness'
 import type { Options, World } from './engine-harness'
@@ -44,6 +47,7 @@ async function faulty($: Engine, on: On, instead: Record<string, Instead> = {}, 
     return given as never
   })
   on('command.run', () => ({ text: 'beneath' }))
+  on('turn.complete', () => ({ text: 'beneath' }))
   const w = await session($, on, { agents: [row('helper-a')], ...options })
   return Object.assign(w, { instead: answers, endings, taken })
 }
@@ -94,6 +98,14 @@ async function givenUp($: Engine, w: World) {
   return callsOf(w, 'helper-a').map(one => one.at - T0)
 }
 
+const command = async ($: Engine, args: string) =>
+  ((await $.command.run({ command: PLUGIN, args, origin: { kind: 'composer' }, presentation: { isFullscreen: false, columns: 80 } })) as { text: string }).text
+
+// a stored calibration with what pings showed of an agent type.
+const observed = (seen: readonly unknown[]): Calibration =>
+  ({ pingAfterMs: 270 * SECOND, delays: [], lateness: [], unshared: [{ project: '/projects/demo', type: 'general-purpose', seen }] }) as unknown as Calibration
+const REUSE = { id: 'earlier@1', at: T0 - SECOND, zero: false }
+
 describe('the clock', () => {
   for (const [name, now] of [['text', 'soon'], ['nothing', undefined], ['an object', {}]] as const) {
     test(`a clock that answers ${name} for the time: no ping is sent, and the ticks go on`, WATCHED, async ($, on) => {
@@ -115,6 +127,43 @@ describe('the clock', () => {
     expect(await statusLine($, w, 'base')).toBe('base')
     expect(w.endings.length).toBeGreaterThan(0)
     expect(failedHooks(w)).toEqual([])
+  })
+
+  // the start alone: from the first tick on the clock answers.
+  for (const [name, instead] of [['fails', DENY], ['answers text', { value: 'soon' }]] as const) {
+    test(`a clock that ${name} at the start alone, with stored observations: \`off\` and \`on\` work, and the helper is pinged`, WATCHED, async ($, on) => {
+      const w = await faulty($, on, { 'clock.now': instead }, { storedCalibration: observed([REUSE]) })
+      expect(await command($, 'off')).toBe(SWITCH_TEXTS.OFF)
+      expect(await command($, 'on')).toBe(SWITCH_TEXTS.ON)
+      w.instead.delete('clock.now')
+      await at(w, 275 * SECOND)
+      expect(callsOf(w, 'helper-a').map(one => one.at - T0)).toEqual([270 * SECOND])
+      expect(failedHooks(w)).toEqual([])
+    })
+  }
+
+  test('a clock that fails at a second start, with observations in the state alone: the pings go on', WATCHED, async ($, on) => {
+    const w = await faulty($, on, {}, { helpersAfterFirstTick: true })
+    await at(w, 275 * SECOND)
+    expect((coreState(w) as CoreState).calibration.unshared).toHaveLength(1)
+    w.store.clear()
+    w.instead.set('clock.now', DENY)
+    await startAgain($)
+    w.instead.delete('clock.now')
+    await at(w, 545 * SECOND)
+    expect(callsOf(w, 'helper-a').map(one => one.at - T0)).toEqual([270 * SECOND, 540 * SECOND])
+    expect(failedHooks(w)).toEqual([])
+  })
+
+  test('a clock that fails at the start: a damaged observation is left out at once, and an old one at the first tick', async ($, on) => {
+    const old = [1, 2].map(n => ({ id: `old@${n}`, at: T0 - 31 * 86_400_000 + n, zero: true }))
+    const w = await faulty($, on, { 'clock.now': DENY }, { storedCalibration: observed([null, { id: 7 }, ...old]) })
+    expect((coreState(w) as CoreState).calibration.unshared?.map(one => one.seen)).toEqual([old])
+    w.instead.delete('clock.now')
+    await at(w, 5 * SECOND)
+    expect((coreState(w) as CoreState).calibration.unshared).toEqual([])
+    await at(w, 275 * SECOND)
+    expect(callsOf(w, 'helper-a')).toHaveLength(1)
   })
 
   test('a clock that answers no number: the reminder command says that nothing was saved, and writes nothing', async ($, on) => {
@@ -172,6 +221,28 @@ describe("the session's state", () => {
   })
 })
 
+describe('a state that loses its version after the start', () => {
+  test('no write without a condition, and no ping, until the state has a version again', async ($, on) => {
+    const w = await faulty($, on)
+    // the host clears the state: the plugin's next write is refused.
+    const lose = (version: number) => {
+      w.state.set(`${PLUGIN}/core/`, { value: undefined, version })
+      w.instead.set('state.get', { value: { value: undefined } })
+    }
+    lose(100)
+    await at(w, 100 * SECOND)
+    expect(w.stateRefusals.length).toBeGreaterThan(0)
+    expect(coreState(w)).toBeUndefined()
+    w.instead.delete('state.get')
+    await at(w, 275 * SECOND)
+    expect(callsOf(w, 'helper-a')).toHaveLength(1)
+    lose(1_000)
+    await at(w, 545 * SECOND)
+    expect(callsOf(w, 'helper-a')).toHaveLength(1)
+    expect(coreState(w)).toBeUndefined()
+  })
+})
+
 describe('the session id', () => {
   test('one that cannot be read at the start: no ping, and the hooks return', WATCHED, async ($, on) => {
     const w = await faulty($, on, { 'session.id': DENY })
@@ -220,6 +291,15 @@ describe('the list of helpers', () => {
     expect(await statusLine($, w, 'base')).toBe('base')
     expect(failedHooks(w)).toEqual([])
   })
+
+  for (const [name, lastRequest] of [['null', null], ['a number', 7], ['text', 'soon'], ['a list', []]] as const) {
+    test(`a last request that is ${name} counts as absent: the other helper is pinged`, async ($, on) => {
+      const other = { ...row('helper-b'), lastRequest } as unknown as AgentInfo
+      const w = await faulty($, on, {}, { agents: [row('helper-a'), other] })
+      await at(w, 275 * SECOND)
+      expect(w.calls.map(one => one.helperId)).toEqual(['helper-a'])
+    })
+  }
 
   const odd = row('helper-b')
   for (const [name, other] of [
@@ -297,6 +377,152 @@ describe('the files', () => {
   })
 })
 
+// -- what the pings saved --
+
+// the counts of a helper's requests: before its return, and with a return in
+// them that read the whole cache back.
+const counts = (read: unknown, write: number, input: number) =>
+  ({ model: OPUS, input_tokens: input, output_tokens: 5, cache_read_input_tokens: read, cache_creation_input_tokens: write })
+const BEFORE = counts(100_000, 40_000, 10)
+const RETURNED = counts(199_500, 40_400, 12)
+// a helper in its first run, with the numbers that the list gives of it, and
+// `more` in place of some of them.
+const counted = (more: Record<string, unknown> = {}) =>
+  ({ ...row('helper-a'), startTime: T0, tokenCount: 99_900, usage: [BEFORE], ...more }) as unknown as AgentInfo
+const runEnds = async ($: Engine, w: World, more: Record<string, unknown> = {}) => {
+  const result = await $.turn.complete({
+    answer: '', durationMs: 1, isAborted: false, turnId: 't', reason: 'answer', agentId: 'helper-a', usage: RETURNED, ...more,
+  } as unknown as Parameters<Engine['turn']['complete']>[0])
+  await w.clock.settle()
+  return result
+}
+const kept = (w: World) => logLines(w).filter(one => one.event === 'return').map(one => one.kept)
+// helper-a waits, and had its ping.
+async function waiting($: Engine, on: On, more: Record<string, unknown> = {}) {
+  const w = await faulty($, on, {}, { agents: [counted(more)] })
+  await at(w, 275 * SECOND)
+  expect(callsOf(w, 'helper-a')).toHaveLength(1)
+  return w
+}
+
+describe('`saved`', () => {
+  for (const [name, call, instead] of [
+    ['a clock that fails', 'clock.now', DENY],
+    ['a clock that answers text', 'clock.now', { value: 'soon' }],
+    ['a look for the folder that fails', 'fs.exists', DENY],
+    ['a look for the folder that answers a number', 'fs.exists', { value: 7 }],
+    ['a look for the folder that answers nothing', 'fs.exists', { value: undefined }],
+    ['a listing that fails', 'fs.list', DENY],
+    ['a listing that is no list', 'fs.list', { value: 7 }],
+    ['a listing with a row that is no file', 'fs.list', { value: [null] }],
+  ] as const) {
+    test(`${name}: \`saved\` says that it could not read, and the pings go on`, WATCHED, async ($, on) => {
+      const w = await waiting($, on)
+      w.instead.set(call, instead)
+      expect(await command($, 'saved')).toBe(SAVED_TEXTS.NOT_READ)
+      w.instead.delete(call)
+      await at(w, 545 * SECOND)
+      expect(callsOf(w, 'helper-a')).toHaveLength(2)
+      expect(failedHooks(w)).toEqual([])
+    })
+  }
+
+  for (const [name, instead] of [['cannot be read', DENY], ['is no text', { value: { text: 'x' } }]] as const) {
+    test(`a log that ${name}: \`saved\` says so of each part`, WATCHED, async ($, on) => {
+      const w = await waiting($, on)
+      w.instead.set('fs.read', instead)
+      const text = await command($, 'saved')
+      expect(text.split('The log could not be read, so what the pings saved is not known.')).toHaveLength(3)
+      expect(failedHooks(w)).toEqual([])
+    })
+  }
+})
+
+describe('the end of a helper', () => {
+  for (const [name, instead] of [['cannot be read', DENY], ['is no list', { value: 7 }], ['has a row that is no agent', { value: [null] }]] as const) {
+    test(`a list that ${name} at the end of a helper: its wait is measured by the counts of its run`, async ($, on) => {
+      const w = await waiting($, on)
+      w.instead.set('agent.list', instead)
+      expect(await runEnds($, w)).toEqual(expect.objectContaining({ text: 'beneath' }))
+      expect(kept(w)).toEqual(['whole'])
+    })
+  }
+
+  // a helper whose first run ended unseen: the counts of a later run alone
+  // could pass for a return.
+  for (const [name, instead] of [['fails', DENY], ['answers text', { value: 'soon' }]] as const) {
+    test(`a clock that ${name} at the end of a helper: its wait is never \`whole\`, and no helper loses its give-up mark`, { timeoutMs: 20_000 }, async ($, on) => {
+      const w = await faulty($, on, {}, { agents: [counted(), { ...row('helper-b') }] })
+      answer(w, 'helper-b', emptyReply(ZERO_READ))
+      await at(w, 275 * SECOND)
+      w.instead.set('clock.now', instead)
+      expect(await runEnds($, w)).toEqual(expect.objectContaining({ text: 'beneath' }))
+      w.instead.delete('clock.now')
+      expect(kept(w)).toEqual([])
+      await startAgain($)
+      await at(w, 285 * SECOND)
+      expect(callsOf(w, 'helper-b')).toHaveLength(1)
+      await runEnds($, w)
+      expect(kept(w)).toEqual(['unknown'])
+    })
+  }
+
+  for (const [name, usage] of [['nothing', undefined], ['a number', 7], ['null', null], ['text', counts('many', 1, 1)]] as const) {
+    test(`a run whose counts are ${name}: its wait is not measured`, async ($, on) => {
+      const w = await waiting($, on)
+      expect(await runEnds($, w, { usage })).toEqual(expect.objectContaining({ text: 'beneath' }))
+      expect(kept(w)).toEqual(['unknown'])
+    })
+  }
+
+  for (const [name, agentId] of [['a number', 7], ['null', null], ['an object', { id: 'helper-a' }]] as const) {
+    test(`an agent id that is ${name}: the event passes on, and nothing of it is kept`, async ($, on) => {
+      const w = await waiting($, on)
+      const before = w.engineCalls.length
+      expect(await runEnds($, w, { agentId })).toEqual(expect.objectContaining({ text: 'beneath' }))
+      expect(w.engineCalls.slice(before)).toEqual([])
+      expect((coreState(w) as CoreState).ended ?? {}).toEqual({})
+    })
+  }
+
+  for (const [name, more] of [
+    ['a start time that is text', { startTime: 'early' }],
+    ['a start time with no end', { startTime: Infinity }],
+    ['a size that is text', { tokenCount: '99900' }],
+    ['a size with no end', { tokenCount: Infinity }],
+    ['sums that are no list', { usage: 7 }],
+    ['sums with a row that is nothing', { usage: [BEFORE, null] }],
+    ['sums with a count that is text', { usage: [counts('many', 40_000, 10)] }],
+    ["a last request's model that is no text", { lastRequest: { ...row('helper-a').lastRequest, model: 7 } }],
+  ] as const) {
+    test(`a row with ${name}: its wait is \`unknown\`, and a new start resumes the state`, { timeoutMs: 20_000 }, async ($, on) => {
+      const w = await waiting($, on, more)
+      const { since } = coreState(w) as CoreState
+      await startAgain($)
+      expect((coreState(w) as CoreState).since).toBe(since)
+      await runEnds($, w)
+      expect(kept(w)).toEqual(['unknown'])
+    })
+  }
+})
+
+describe("the session's end", () => {
+  for (const [name, instead] of [['fails', DENY], ['answers text', { value: 'soon' }]] as const) {
+    test(`a clock that ${name} at the session's end: the hook returns, and only the line of a wait that is still on is lost`, WATCHED, async ($, on) => {
+      const w = await waiting($, on)
+      w.instead.set('clock.now', instead)
+      await endSession($, w, 'other', 'session-1')
+      w.instead.delete('clock.now')
+      expect(failedHooks(w)).toEqual([])
+      expect(kept(w)).toEqual([])
+      expect(outcomes(w)).toEqual(['reused'])
+      // the session goes on all the same: the wait still gets its line.
+      await runEnds($, w)
+      expect(kept(w)).toEqual(['whole'])
+    })
+  }
+})
+
 describe('a call whose answer the plugin does not read', () => {
   const unread = ['fs.write', 'fs.remove', 'ui.toast', 'ui.invalidate', 'tool.register', 'clock.sleep']
   test('any value in its place changes nothing: the helper is pinged and warm, and the command goes on', WATCHED, async ($, on) => {
@@ -308,6 +534,25 @@ describe('a call whose answer the plugin does not read', () => {
     expect(await statusLine($, w, 'base')).toBe('base ♨️1')
     expect(w.toasts).toEqual([])
     expect(failedHooks(w)).toEqual([])
+  })
+})
+
+describe('the pop-up', () => {
+  // the kit answers a pop-up with nothing, so this start runs on a `$` of its own.
+  test('one that rejects on a version that is too old: the start returns, and nothing is left unhandled', async () => {
+    const hooks = new Map<string, (...args: unknown[]) => Promise<unknown>>()
+    register(((event: string, ...rest: unknown[]) => {
+      hooks.set(event, rest.at(-1) as (...args: unknown[]) => Promise<unknown>)
+      return { catch: () => undefined }
+    }) as never, {} as never)
+    let toasts = 0
+    const toast = async () => {
+      toasts++
+      throw new Error('refused in the test')
+    }
+    const $old = { session: { version: async () => ({ version: '2.0.0' }) }, ui: { toast } }
+    expect(await hooks.get('session.start')!($old, { isInteractive: true }, async () => 'beneath')).toBe('beneath')
+    expect(toasts).toBe(1)
   })
 })
 

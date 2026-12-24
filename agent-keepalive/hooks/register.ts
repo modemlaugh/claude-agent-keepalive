@@ -128,7 +128,7 @@ const sessionStarted: Hook<'session.start'> = async ($, e, next) => {
 
 async function startSession($: EngineInterface) {
   if (!(await isVersionSupported($))) return
-  tickTimer?.cancel()
+  notWaitedFor(tickTimer?.cancel())
   tickTimer = null
   epoch++
   // a start that comes again in this copy: its own writes land before the state
@@ -144,7 +144,7 @@ async function startSession($: EngineInterface) {
   let didReadCalibration = true
   const stored = await attempt(() => $.store.get(CALIBRATION_KEY)).catch(() => { didReadCalibration = false; return undefined })
   const calibration = isCalibration(stored) ? { ...stored } : undefined
-  if (calibration?.unshared !== undefined) calibration.unshared = mergeUnshared(undefined, calibration.unshared, { now: await timeNow($), config: CONFIG })
+  if (calibration?.unshared !== undefined) calibration.unshared = mergeUnshared(undefined, calibration.unshared, { now: await timeToMerge($), config: CONFIG })
   savedCalibration = calibration === undefined ? null : JSON.stringify(calibration)
   isReplaced = false
   isSessionChanging = false
@@ -152,12 +152,22 @@ async function startSession($: EngineInterface) {
   // another copy holds the session's state: this one sits the session out.
   if (core === null || isReplaced) return
   if (didReadCalibration && (core.calibration.unshared !== undefined || calibration?.unshared !== undefined)) {
-    core.calibration.unshared = mergeUnshared(core.calibration.unshared, calibration?.unshared, { now: await timeNow($), config: CONFIG })
+    core.calibration.unshared = mergeUnshared(core.calibration.unshared, calibration?.unshared, { now: await timeToMerge($), config: CONFIG })
   }
   tickTimer = $.clock.every(CONFIG.tickMs, () => void onTick($))
+  notWaitedFor(tickTimer)
   await commit($, [])
   if (logFolder !== null) void removeOldLogs($, logFolder)
 }
+
+// the time for a merge at the start. with none the start goes on: a merge before
+// all time takes no observation for old, and still leaves out a damaged one. the
+// first tick takes out the old ones.
+const timeToMerge = ($: EngineInterface): Promise<number> => timeNow($).catch(() => -Infinity)
+
+// what a call that nothing waits for answered. it answers nothing today; a
+// promise in its place could reject, with nobody there to handle it.
+const notWaitedFor = (answer: unknown): void => void Promise.resolve(answer).catch(() => undefined)
 
 // the first engine call of a session. on a version that is too old, or that
 // cannot be read, the plugin does nothing more than say so, once.
@@ -168,7 +178,7 @@ async function isVersionSupported($: EngineInterface): Promise<boolean> {
   isVersionRead = isSupported((answer as { version?: unknown } | null | undefined)?.version)
   if (isVersionRead || isVersionToastShown) return isVersionRead
   isVersionToastShown = true
-  $.ui.toast(TOO_OLD)
+  notWaitedFor($.ui.toast(TOO_OLD))
   return false
 }
 
@@ -329,7 +339,7 @@ async function lastLines($: EngineInterface) {
   if (core === null || isReplaced) return
   if (Object.values(core.waits ?? {}).some(one => one.ran > 0)) {
     try {
-      const at = await $.clock.now()
+      const at = await timeNow($)
       await starting
       if (core === null || isReplaced) return
       const out = endWaits(core, at)
@@ -427,7 +437,7 @@ function viewOf(info: AgentInfo): AgentView {
   }
   if (isString(info.model)) view.model = info.model
   const request = info.lastRequest
-  if (request !== undefined) {
+  if (isObject(request)) {
     view.lastRequest = { at: request.at, model: isString(request.model) ? request.model : '' }
     if (isTtl(request.cacheTtl)) view.lastRequest.cacheTtl = request.cacheTtl
   }
@@ -437,7 +447,7 @@ function viewOf(info: AgentInfo): AgentView {
   const sums = sumsOf(info.usage, info.lastRequest?.model)
   if (sums !== undefined) view.sums = sums
   // 0 before its first reading.
-  if (info.tokenCount > 0) view.tokenCount = info.tokenCount
+  if (isNumber(info.tokenCount) && info.tokenCount > 0) view.tokenCount = info.tokenCount
   return view
 }
 
@@ -536,8 +546,8 @@ function pendingOf(input: Record<string, unknown>): PendingTool {
 // read here. of the event: the agent's id and the counts, nothing else. the
 // plugin's work is not waited for.
 const turnCompleted: Hook<'turn.complete'> = async ($, e, next) => {
-  const agentId = e.agentId
-  if (agentId === undefined) return next(e)
+  const agentId: unknown = e.agentId
+  if (typeof agentId !== 'string') return next(e)
   void helperDone($, agentId, e.usage)
   return next(e)
 }
@@ -549,7 +559,7 @@ async function helperDone($: EngineInterface, helperId: string, run: TurnUsage |
     // only a wait that is still on lacks the time of the next request
     const isWaiting = Object.values(core.waits ?? {}).some(one => one.helper === helperId && !one.over)
     const listAt = isWaiting ? await lastRequestAt($, helperId) : undefined
-    const at = await $.clock.now()
+    const at = await timeNow($)
     // a /clear since the last tick: the line goes to the new id's log.
     if (isSessionChanging) await followSession($).catch(() => undefined)
     // a session start can have begun during these waits: it puts the state it reads in place of `core`.
@@ -559,14 +569,21 @@ async function helperDone($: EngineInterface, helperId: string, run: TurnUsage |
     core = out.state
     await commit($, out.logs)
   } catch {
-    // this copy can no longer reach the engine, or the clock did not answer.
+    // this copy can no longer reach the engine, or the clock did not answer. the
+    // core did not hear of this end: with the sums read so far, the counts of a
+    // later run could pass for a return.
+    await starting
+    if (core === null || isReplaced) return
+    core = forgetSums(core)
+    await save($)
   }
 }
 
-// the list can still name the helper at its end.
+// the list can still name the helper at its end. one that cannot be read gives no time.
 async function lastRequestAt($: EngineInterface, helperId: string): Promise<number | undefined> {
-  const list = await $.agent.list().catch(() => [])
-  const at = list.find(one => one.id === helperId)?.lastRequest?.at
+  const list: unknown = await attempt(() => $.agent.list()).catch(() => undefined)
+  const rows: (Partial<AgentInfo> | null | undefined)[] = Array.isArray(list) ? list : []
+  const at = rows.find(one => one?.id === helperId)?.lastRequest?.at
   return Number.isFinite(at) ? at : undefined
 }
 
@@ -592,7 +609,7 @@ function askForDrawing($: EngineInterface, now: number) {
   if (n === drawnCount) return
   drawnCount = n
   try {
-    $.ui.invalidate('ui.render')
+    notWaitedFor($.ui.invalidate('ui.render'))
   } catch {
     // the mark waits for the next drawing.
   }
@@ -640,7 +657,9 @@ async function saveNow($: EngineInterface, turnOn: number | undefined): Promise<
     }
     // no core state stands: the host cleared the session's state (a /clear, a
     // resume). saved again on the version that stands, under the new id once
-    // $.session.id() gives it.
+    // $.session.id() gives it. with no version there is nothing to write on: the
+    // same as a failed read.
+    if (typeof standing.version !== 'number') throw new Error('the state has no version')
     coreVersion = standing.version
     savedState = null
     try {
@@ -661,7 +680,7 @@ const isStanding = (value: unknown): boolean => value !== undefined && value !==
 // ticks no more (a reload stops its timer in any case).
 function replaced() {
   isReplaced = true
-  tickTimer?.cancel()
+  notWaitedFor(tickTimer?.cancel())
   tickTimer = null
 }
 
@@ -743,7 +762,7 @@ async function appendLines($: EngineInterface, path: string, lines: readonly str
   } catch {
     if (isWriteToastShown) return
     isWriteToastShown = true
-    $.ui.toast(WRITE_FAILED)
+    notWaitedFor($.ui.toast(WRITE_FAILED))
   }
 }
 
