@@ -1,6 +1,6 @@
 {
   "name": "agent-keepalive",
-  "version": "0.4.0",
+  "version": "0.5.0",
   "description": "Keeps a waiting helper agent's five-minute prompt cache warm: just before it expires, one small model request reads the helper's cached prefix",
   "author": {
     "name": "Forrest Harding"

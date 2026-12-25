@@ -5,6 +5,7 @@
   "license": "MIT",
   "scripts": {
     "test": "claude plugin test agent-keepalive",
+    "test:mutation": "node --test bin/mutation/mutation.test.mjs",
     "validate": "claude plugin validate agent-keepalive"
   },
   "devDependencies": {

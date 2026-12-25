@@ -46,6 +46,17 @@ describe('the answers', () => {
     })
   }
 
+  test('`on` when the pings are on writes nothing, also when a change of the state is not saved yet', async ($, on) => {
+    const { w } = await start($, on, { agents: [row('helper-a')] })
+    w.isStateBroken = true
+    await at(w, 270 * SECOND)
+    const writes = () => w.engineCalls.filter(one => one === 'state.set' || one === 'store.set').length
+    const before = writes()
+    expect(before).toBeGreaterThan(0)
+    expect(await type($, 'on')).toEqual(shown(SWITCH_TEXTS.ALREADY_ON))
+    expect(writes()).toBe(before)
+  })
+
   test('a word after `off` or `on` gets the two forms, with no read and no write', async ($, on) => {
     const { w, passed } = await start($, on, { agents: [row('helper-a')] })
     const before = w.engineCalls.length
@@ -56,8 +67,8 @@ describe('the answers', () => {
 
   test('other words are passed on', async ($, on) => {
     const { passed } = await start($, on)
-    for (const words of ['OFF', 'saved', '']) expect(await type($, words)).toEqual({ text: BENEATH })
-    expect(passed).toEqual(['OFF', 'saved', ''])
+    for (const words of ['OFF', 'status', '']) expect(await type($, words)).toEqual({ text: BENEATH })
+    expect(passed).toEqual(['OFF', 'status', ''])
   })
 
   test('on a Claude Code that is too old the command is passed on, and nothing is read or written', async ($, on) => {
@@ -69,7 +80,8 @@ describe('the answers', () => {
   })
 
   test('a session whose start left no state says that the plugin is not ready', async ($, on) => {
-    const { w, passed } = await start($, on, { hookEnv: 'throws' })
+    // with no session id the plugin sits the session out (docs/design.md, "An unknown runtime")
+    const { w, passed } = await start($, on, { sessionId: '' })
     expect(await type($, 'off')).toEqual(shown(SWITCH_TEXTS.NOT_READY))
     expect(await type($, 'on')).toEqual(shown(SWITCH_TEXTS.NOT_READY))
     expect([passed, w.stateSets]).toEqual([[], []])
@@ -144,6 +156,14 @@ describe('the host cleared the state', () => {
     for (const key of [...w.state.keys()]) w.state.set(key, { value: undefined, version: 50 })
     expect(await type($, 'on')).toEqual(shown(SWITCH_TEXTS.ON))
     expect(state(w).pingsOff).toBeUndefined()
+  })
+
+  test('`off` holds when it is saved again under the same id', async ($, on) => {
+    const { w } = await start($, on, { agents: [row('helper-a')] })
+    await type($, 'off')
+    for (const key of [...w.state.keys()]) w.state.set(key, { value: undefined, version: 50 })
+    await at(w, 280 * SECOND)
+    expect([state(w).pingsOff, w.calls]).toEqual([true, []])
   })
 })
 

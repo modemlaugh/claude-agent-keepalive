@@ -139,6 +139,16 @@ describe('a choice that cannot be saved or read', () => {
     expect(stored(o.w)).toBeUndefined()
   })
 
+  for (const answered of [NaN, Infinity]) {
+    test(`a clock that answers ${answered} is said, and nothing is written`, async ($, on) => {
+      const o = await start($, on, { isInteractive: false, reminder: { auditAt: DEC_1 } })
+      o.w.clockShift = answered
+      expect((await type($, '7')).text).toBe(REMINDER_TEXTS.NOT_SAVED)
+      expect(reminderWrites(o)).toEqual([])
+      expect(stored(o.w)).toEqual({ auditAt: DEC_1 })
+    })
+  }
+
   test("a write that loses once is made again on the other session's value", async ($, on) => {
     const o = await start($, on, { isInteractive: false })
     let tries = 0

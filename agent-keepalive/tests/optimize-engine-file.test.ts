@@ -190,6 +190,8 @@ for (const outcome of ['success', 'failure', 'stop']) test(`several parts: ${out
     expect(seenOf(o, 'fs.write').length).toBeGreaterThan(1)
     expect(text).toContain('audit-2.jsonl')
     expect(text).toContain('in the first line of each')
+    // and each part still has its lines, the last one too
+    for (const { path } of seenOf(o, 'fs.write')) expect(o.w.files.get(String(path))).toContain('"part":')
   } else if (outcome === 'failure') {
     expect(text).toContain(NOT_WRITTEN)
     expect(seenOf(o, 'fs.write')).toHaveLength(2)

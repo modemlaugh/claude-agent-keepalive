@@ -104,6 +104,10 @@ describe("A ping's outcome: classify", () => {
   test('one read token is no longer uncached (partly)', () => {
     expect(classify(usage({ read: 1, write: 0, input: 999 }))).toBe('partly')
   })
+  test('as much read as written is not uncached', () => {
+    expect(classify(usage({ read: 500, write: 500, input: 0 }))).toBe('rewritten')
+    expect(classify(usage({ read: 300, write: 300, input: 400 }))).toBe('partly')
+  })
   test('partly for any other usage', () => {
     expect(classify(usage({ read: 500, write: 200, input: 300 }))).toBe('partly')
   })
