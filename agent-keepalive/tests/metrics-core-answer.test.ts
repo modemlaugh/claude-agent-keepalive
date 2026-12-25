@@ -1,9 +1,9 @@
-// the answer of `/agent-keepalive saved`: the reading of the plugin's log
+// the answer of `/agent-keepalive metrics`: the reading of the plugin's log
 // lines, the sums and the words. docs/design.md, "What the pings saved". the
 // log lines are made up.
 import { describe, expect, test } from 'claude-code/testing'
-import { SAVED_TEXTS, savedFormOf, savedText } from '../hooks/core/saved'
-import type { Logs } from '../hooks/core/saved'
+import { METRICS_TEXTS, metricsFormOf, metricsText } from '../hooks/core/metrics'
+import type { Logs } from '../hooks/core/metrics'
 
 const DAY = 86_400_000
 /** 2026-12-24T12:00:00Z */
@@ -29,7 +29,7 @@ const logs = (...lines: unknown[]): Logs => ({ texts: lines.length > 0 ? [file(.
 const NONE: Logs = { texts: [], unread: 0 }
 
 /** the two parts, each by its lines, for the same lines in both */
-const answer = (session: Logs, month: Logs = session) => savedText({ session, month, now: NOW })
+const answer = (session: Logs, month: Logs = session) => metricsText({ session, month, now: NOW })
 const sessionPart = (session: Logs) => answer(session).split('\n\n')[0]
 const monthPart = (month: Logs) => answer(NONE, month).split('\n\n')[1]
 
@@ -37,18 +37,18 @@ const PRICES = 'Counted as input tokens at API prices.'
 const GAP = 'Some of the log is missing or cannot be read, so these numbers are not complete.'
 
 describe('the words typed', () => {
-  test('`saved` alone, under either name', () => {
-    expect(['agent-keepalive', 'agent-keepalive:agent-keepalive'].map(name => savedFormOf(name, ' saved '))).toEqual(['saved', 'saved'])
+  test('`metrics` alone, under either name', () => {
+    expect(['agent-keepalive', 'agent-keepalive:agent-keepalive'].map(name => metricsFormOf(name, ' metrics '))).toEqual(['metrics', 'metrics'])
   })
 
-  test('any word after `saved` gets the form', () => {
-    expect(['saved 30', 'saved help', 'saved saved'].map(args => savedFormOf('agent-keepalive', args))).toEqual(['help', 'help', 'help'])
-    expect(SAVED_TEXTS.HELP).toBe('Nothing was changed. The form of this command:\n/agent-keepalive saved: shows what the pings saved and what they cost')
+  test('any word after `metrics` gets the form', () => {
+    expect(['metrics 30', 'metrics help', 'metrics metrics'].map(args => metricsFormOf('agent-keepalive', args))).toEqual(['help', 'help', 'help'])
+    expect(METRICS_TEXTS.HELP).toBe('Nothing was changed. The form of this command:\n/agent-keepalive metrics: shows what the pings saved and what they cost')
   })
 
   test('other words and other commands are not this one', () => {
-    expect(['', 'Saved', 'savedx', 'off', 'optimize saved'].map(args => savedFormOf('agent-keepalive', args))).toEqual([null, null, null, null, null])
-    expect(savedFormOf('compact', 'saved')).toBeNull()
+    expect(['', 'Metrics', 'metricsx', 'saved', 'off', 'optimize metrics'].map(args => metricsFormOf('agent-keepalive', args))).toEqual([null, null, null, null, null, null])
+    expect(metricsFormOf('compact', 'metrics')).toBeNull()
   })
 })
 
@@ -263,8 +263,8 @@ describe('what is not known', () => {
   })
 
   test('the whole answer with no data folder, and when the folder or the clock cannot be read', () => {
-    expect(SAVED_TEXTS.NO_LOG).toBe('The plugin keeps no log here, so what the pings saved is not known.')
-    expect(SAVED_TEXTS.NOT_READ).toBe('The plugin could not read its log, so what the pings saved is not known. Try again.')
+    expect(METRICS_TEXTS.NO_LOG).toBe('The plugin keeps no log here, so what the pings saved is not known.')
+    expect(METRICS_TEXTS.NOT_READ).toBe('The plugin could not read its log, so what the pings saved is not known. Try again.')
   })
 
   test('a log that cannot be read', () => {

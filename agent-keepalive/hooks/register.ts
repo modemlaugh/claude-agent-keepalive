@@ -38,11 +38,11 @@ import {
   warmCount,
 } from './core'
 import type { AgentView, Calibration, CoreState, HelperState, PingState, Launch, LogRecord, PendingTool, PingResult, Sums, Baseline, WaitState } from './core'
-import { LOG_LINES, SAVED_TEXTS, savedFormOf } from './core/saved'
+import { LOG_LINES, METRICS_TEXTS, metricsFormOf } from './core/metrics'
 import { SWITCH_TEXTS, switchFormOf, switchText } from './core/session-switch'
 import { commandTyped, promptSubmitted, sessionOver, toolFailed, toolRun } from './optimize'
 import { attempt, dataFolder, remind, reminderAnswer, timeNow } from './reminder'
-import { savedReport } from './saved'
+import { metricsReport } from './metrics'
 
 // -- names and limits --
 
@@ -800,22 +800,22 @@ async function redraw($: EngineInterface) {
   if (now !== undefined) askForDrawing($, now)
 }
 
-// -- what the pings saved: ./saved reads the logs, ./core/saved adds them up --
+// -- what the pings saved: ./metrics reads the logs, ./core/metrics adds them up --
 
-// `/agent-keepalive saved`, answered with no model call. null when it is another
+// `/agent-keepalive metrics`, answered with no model call. null when it is another
 // command.
-async function savedAnswer($: EngineInterface, e: CommandRunInput): Promise<CommandRunResult | null> {
-  const form = savedFormOf(e.command, e.args)
+async function metricsAnswer($: EngineInterface, e: CommandRunInput): Promise<CommandRunResult | null> {
+  const form = metricsFormOf(e.command, e.args)
   if (form === null) return null
   const shown = (text: string): CommandRunResult => ({ text, isTextDisplayOnly: true })
-  if (form === 'help') return shown(SAVED_TEXTS.HELP)
+  if (form === 'help') return shown(METRICS_TEXTS.HELP)
   // right after a /clear the log is still the former session's.
   await followSession($).catch(() => undefined)
   if (isReplaced) return null
   if (core === null) return shown(SWITCH_TEXTS.NOT_READY)
   // the lines still to be written count too.
   await logQueue
-  return shown(await savedReport($, logFolder, logPath))
+  return shown(await metricsReport($, logFolder, logPath))
 }
 
 // -- the optimize command: ./optimize serves it --
@@ -825,8 +825,8 @@ const commandRun: Hook<'command.run'> = async ($, e, next) => {
   const isWorking = isVersionRead && !isReplaced
   const switched = isWorking ? await switchAnswer($, e) : null
   if (switched !== null) return switched
-  const saved = isWorking ? await savedAnswer($, e) : null
-  if (saved !== null) return saved
+  const metrics = isWorking ? await metricsAnswer($, e) : null
+  if (metrics !== null) return metrics
   const answer = isWorking ? await reminderAnswer($, e) : null
   if (answer !== null) return answer
   await commandTyped($, e, isWorking)

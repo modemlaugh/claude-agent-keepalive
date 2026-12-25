@@ -11,7 +11,7 @@ import { expect, test } from 'claude-code/testing'
 import { register } from '../hooks/register'
 import { TEXTS } from '../hooks/core/optimize'
 import { REMINDER_TEXTS } from '../hooks/core/reminder'
-import { SAVED_TEXTS } from '../hooks/core/saved'
+import { METRICS_TEXTS } from '../hooks/core/metrics'
 import { SWITCH_TEXTS } from '../hooks/core/session-switch'
 import { DATA, LOG, OPUS, REUSED, SESSION, T0, row } from './engine-harness'
 
@@ -292,11 +292,11 @@ test("$.clock.now missing at the session's end: the hook returns, and only the l
   expect(logged(w)).toEqual(['reused'])
 })
 
-test('$.clock.now missing: `saved` says that it could not read', async () => {
+test('$.clock.now missing: `metrics` says that it could not read', async () => {
   const w = world()
   await run(w)
   delete w.$.clock!.now
-  expect(await command(w, 'saved')).toBe(SAVED_TEXTS.NOT_READ)
+  expect(await command(w, 'metrics')).toBe(METRICS_TEXTS.NOT_READ)
 })
 
 // -- every call there --
@@ -524,24 +524,24 @@ test('$.fs.read missing: an audit counts the logs that it cannot read', async ()
 })
 
 for (const missing of ['fs.exists', 'fs.list']) {
-  test(`$.${missing} missing: \`saved\` says that it could not read, and the helper is pinged`, async () => {
+  test(`$.${missing} missing: \`metrics\` says that it could not read, and the helper is pinged`, async () => {
     const w = world(missing)
     await run(w)
-    expect(await command(w, 'saved')).toBe(SAVED_TEXTS.NOT_READ)
+    expect(await command(w, 'metrics')).toBe(METRICS_TEXTS.NOT_READ)
     expect(w.pings).toEqual(PINGED)
   })
 }
 
-test('$.fs.read missing: `saved` says that the log could not be read', async () => {
+test('$.fs.read missing: `metrics` says that the log could not be read', async () => {
   const w = world('fs.read')
   await run(w)
-  expect(await command(w, 'saved')).toContain('This session:\nThe log could not be read')
+  expect(await command(w, 'metrics')).toContain('This session:\nThe log could not be read')
 })
 
-test('$.process.hookEnv missing: `saved` says that no log is kept', async () => {
+test('$.process.hookEnv missing: `metrics` says that no log is kept', async () => {
   const w = world('process.hookEnv')
   await run(w)
-  expect(await command(w, 'saved')).toBe(SAVED_TEXTS.NO_LOG)
+  expect(await command(w, 'metrics')).toBe(METRICS_TEXTS.NO_LOG)
 })
 
 test("$.fs.write missing at the session's end: the hook returns, and only the lines are lost", async () => {
@@ -553,11 +553,11 @@ test("$.fs.write missing at the session's end: the hook returns, and only the li
   expect(w.files.size).toBe(0)
 })
 
-test('$.session.id missing after the start: `saved` still answers', async () => {
+test('$.session.id missing after the start: `metrics` still answers', async () => {
   const w = world()
   await run(w)
   delete w.$.session!.id
-  expect(await command(w, 'saved')).toContain('Pings were sent, and no wait that had one is measured yet.')
+  expect(await command(w, 'metrics')).toContain('Pings were sent, and no wait that had one is measured yet.')
 })
 
 // -- an answer of another shape from the session's state --
@@ -605,7 +605,7 @@ test('$.state.set answers that it took nothing, and no state stands: `off` says 
 
 // -- an engine that is slow to write: the harness's own answers at once --
 
-test('`saved` typed while a line is being written counts that line', async () => {
+test('`metrics` typed while a line is being written counts that line', async () => {
   const w = world()
   let open = () => {}
   const opened = new Promise<void>(resolve => (open = resolve))
@@ -615,7 +615,7 @@ test('`saved` typed while a line is being written counts that line', async () =>
   }
   await run(w)
   expect(w.files.size).toBe(0)
-  const answered = command(w, 'saved')
+  const answered = command(w, 'metrics')
   await settle()
   open()
   expect(await answered).toContain('Pings were sent, and no wait that had one is measured yet.')

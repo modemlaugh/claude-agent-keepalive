@@ -1,10 +1,10 @@
-// `/agent-keepalive saved`, as the engine raises it: what it answers, what it
+// `/agent-keepalive metrics`, as the engine raises it: what it answers, what it
 // reads and what it passes on. docs/design.md, "What the pings saved". the
 // logs are made up.
 import { describe, expect, test } from 'claude-code/testing'
 import type { Engine } from 'claude-code/testing'
 import type { AgentInfo, On } from 'claude-code'
-import { SAVED_TEXTS } from '../hooks/core/saved'
+import { METRICS_TEXTS } from '../hooks/core/metrics'
 import { SWITCH_TEXTS } from '../hooks/core/session-switch'
 import {
   DATA, LOG, LONG, OPUS, PLUGIN, SECOND, T0,
@@ -19,7 +19,7 @@ const OTHER = `${DATA}/logs/session-0.jsonl`
 
 const type = ($: Engine, args: string, name = PLUGIN) =>
   $.command.run({ command: name, args, origin: { kind: 'composer' }, presentation: { isFullscreen: false, columns: 80 } })
-const textOf = async ($: Engine) => (await type($, 'saved') as { text: string }).text
+const textOf = async ($: Engine) => (await type($, 'metrics') as { text: string }).text
 const shown = (text: string) => ({ text, isTextDisplayOnly: true })
 
 async function start($: Engine, on: On, options: Options = {}) {
@@ -58,14 +58,14 @@ function unreadable(w: World, path: string) {
 
 const PART = (heading: string, waits: number, saved: string, cost: string) =>
   `${heading}:\nThe pings kept the cache for ${waits} of ${waits} ${waits === 1 ? 'wait' : 'waits'} longer than 5 minutes.\nSaved: about ${saved} tokens. The pings cost about ${cost}.`
-const BOTH = [PART('This session', 1, '48,000', '2,000'), PART('Last 30 days on this computer', 2, '96,000', '5,000'), SAVED_TEXTS.PRICES].join('\n\n')
+const BOTH = [PART('This session', 1, '48,000', '2,000'), PART('Last 30 days on this computer', 2, '96,000', '5,000'), METRICS_TEXTS.PRICES].join('\n\n')
 
 describe('the answer', () => {
   for (const name of NAMES) {
     test(`under the name ${name}: from the logs, for the person alone, with no model call`, async ($, on) => {
       const { w, passed } = await start($, on)
       logs(w)
-      expect(await type($, 'saved', name)).toEqual(shown(BOTH))
+      expect(await type($, 'metrics', name)).toEqual(shown(BOTH))
       expect([passed, w.calls, w.writes]).toEqual([[], [], []])
     })
   }
@@ -103,7 +103,7 @@ describe('the answer', () => {
     logs(w)
     w.files.set(`${DATA}/audit.jsonl`, waitLines('audit', T0 - 500 * SECOND, 9_000))
     w.files.set(`${DATA}/logs/notes.txt`, waitLines('notes', T0 - 500 * SECOND, 9_000))
-    expect(await type($, 'saved')).toEqual(shown(BOTH))
+    expect(await type($, 'metrics')).toEqual(shown(BOTH))
   })
 
   test('opens no file older than 30 days', async ($, on) => {
@@ -127,12 +127,12 @@ describe('the answer', () => {
     const { w } = await start($, on)
     await type($, 'off')
     logs(w)
-    expect(await type($, 'saved')).toEqual(shown(BOTH))
+    expect(await type($, 'metrics')).toEqual(shown(BOTH))
   })
 
   test('with no log yet', async ($, on) => {
     await start($, on)
-    expect(await type($, 'saved')).toEqual(shown('This session:\nThere is no log, so there is nothing to count.\n\nLast 30 days on this computer:\nThere is no log, so there is nothing to count.'))
+    expect(await type($, 'metrics')).toEqual(shown('This session:\nThere is no log, so there is nothing to count.\n\nLast 30 days on this computer:\nThere is no log, so there is nothing to count.'))
   })
 })
 
@@ -142,7 +142,7 @@ describe('what cannot be read', () => {
     logs(w)
     unreadable(w, OTHER)
     const text = await textOf($)
-    expect(text).toContain(`${PART('Last 30 days on this computer', 1, '48,000', '2,000')}\n${SAVED_TEXTS.GAP}`)
+    expect(text).toContain(`${PART('Last 30 days on this computer', 1, '48,000', '2,000')}\n${METRICS_TEXTS.GAP}`)
     expect(text).toContain(`${PART('This session', 1, '48,000', '2,000')}\n\n`)
   })
 
@@ -164,45 +164,45 @@ describe('what cannot be read', () => {
     const files = new Files()
     for (const [path, text] of w.files) files.set(path, text)
     w.files = files
-    expect(await type($, 'saved')).toEqual(shown(SAVED_TEXTS.NOT_READ))
+    expect(await type($, 'metrics')).toEqual(shown(METRICS_TEXTS.NOT_READ))
   })
 
   test('a plugin with no data folder keeps no log', async ($, on) => {
     const { passed } = await start($, on, { hookEnv: {} })
-    expect(await type($, 'saved')).toEqual(shown(SAVED_TEXTS.NO_LOG))
+    expect(await type($, 'metrics')).toEqual(shown(METRICS_TEXTS.NO_LOG))
     expect(passed).toEqual([])
   })
 })
 
 describe('the other forms', () => {
-  test('a word after `saved` gets the form, with no read', async ($, on) => {
+  test('a word after `metrics` gets the form, with no read', async ($, on) => {
     const { w, passed } = await start($, on)
     logs(w)
     const before = w.engineCalls.length
-    expect(await type($, 'saved 30')).toEqual(shown(SAVED_TEXTS.HELP))
+    expect(await type($, 'metrics 30')).toEqual(shown(METRICS_TEXTS.HELP))
     expect([w.engineCalls.slice(before), passed]).toEqual([[], []])
   })
 
   test('a session whose start left no state says that the plugin is not ready', async ($, on) => {
     // with no session id the plugin sits the session out (docs/design.md, "An unknown runtime")
     const { passed } = await start($, on, { sessionId: '' })
-    expect(await type($, 'saved')).toEqual(shown(SWITCH_TEXTS.NOT_READY))
+    expect(await type($, 'metrics')).toEqual(shown(SWITCH_TEXTS.NOT_READY))
     expect(passed).toEqual([])
   })
 
   test('on a Claude Code that is too old the command is passed on', async ($, on) => {
     const { w, passed } = await start($, on, { version: { version: '2.1.338' } })
     const before = w.engineCalls.length
-    expect(await type($, 'saved')).toEqual({ text: BENEATH })
-    expect([passed, w.engineCalls.slice(before)]).toEqual([['saved'], []])
+    expect(await type($, 'metrics')).toEqual({ text: BENEATH })
+    expect([passed, w.engineCalls.slice(before)]).toEqual([['metrics'], []])
   })
 
   test('a copy that another copy replaced passes it on', async ($, on) => {
     const { w, passed } = await start($, on, { agents: [row('helper-a')] })
     claimByNewCopy(w)
     await at(w, 10 * SECOND)
-    expect(await type($, 'saved')).toEqual({ text: BENEATH })
-    expect(passed).toEqual(['saved'])
+    expect(await type($, 'metrics')).toEqual({ text: BENEATH })
+    expect(passed).toEqual(['metrics'])
   })
 
   test('a copy that learns at the command that another copy replaced it passes it on', async ($, on) => {
@@ -210,7 +210,7 @@ describe('the other forms', () => {
     claimByNewCopy(w)
     // the command takes the new id at once, and the write of it is refused.
     w.sessionId = 'session-2'
-    expect(await type($, 'saved')).toEqual({ text: BENEATH })
-    expect(passed).toEqual(['saved'])
+    expect(await type($, 'metrics')).toEqual({ text: BENEATH })
+    expect(passed).toEqual(['metrics'])
   })
 })

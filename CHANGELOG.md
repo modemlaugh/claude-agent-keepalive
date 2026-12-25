@@ -5,7 +5,7 @@ each heading links to. Dates are in UTC.
 
 ## Unreleased
 
-- `/agent-keepalive saved` tells what the pings saved and what they cost, as
+- `/agent-keepalive metrics` tells what the pings saved and what they cost, as
   measured in each wait (#2).
 - `/agent-keepalive off` stops the pings for one session, and `on` allows them
   again (#2).
