@@ -134,7 +134,8 @@ push_from_elsewhere() {
 
 # --- expectations ---------------------------------------------------------
 
-# expect <refused|passes> <case name> <git push arguments...>
+# expect <refused|private|unread|passes> <case name> <git push arguments...>
+# "unread" also needs the refusal to name the file $unread and the commit $in.
 expect() {
   want=$1
   name=$2
@@ -144,6 +145,13 @@ expect() {
   if [ "$want" = private ]; then
     ok=0
     if [ "$status" -ne 0 ] && grep -q '^pre-push: private pattern check failed' "$c/push.err"; then
+      ok=1
+    fi
+  elif [ "$want" = unread ]; then
+    ok=0
+    if [ "$status" -ne 0 ] && grep -q '^pre-push: TruffleHog did not check everything' "$c/push.err" &&
+      grep -qF "pre-push: TruffleHog could not read all of commit $in " "$c/push.err" &&
+      grep -qF "): $unread" "$c/push.err"; then
       ok=1
     fi
   elif [ "$want" = refused ]; then
@@ -269,6 +277,61 @@ for kind in nul zip tar-gz attribute-minus-diff attribute-binary big-file utf-16
   remove_file "$file"
   expect refused "binary file ($kind), added then removed" origin "fix/$kind"
 done
+
+# What TruffleHog does not check, or sees and leaves out, with exit 0 (#79).
+
+# A file that starts like a gzip file and is none: only TruffleHog's log says
+# that it was not read.
+new_case
+git checkout -q -b fix/unread
+{ printf '\037\213\000'; printf 'token = %s\n' "$(token)"; } >'my data'
+commit_file 'my data' 'add data'
+unread='my data'
+in=$(git rev-parse HEAD)
+remove_file 'my data'
+expect unread 'file that TruffleHog cannot read, added then removed' origin fix/unread
+
+# An archive that it does not finish in time: the real scanner, with a time
+# limit that no archive can keep.
+new_case
+git checkout -q -b fix/unfinished
+mkdir "$c/z" "$c/bin" && printf 'token = %s\n' "$(token)" >"$c/z/config"
+tar -czf data.tar.gz -C "$c/z" config
+commit_file data.tar.gz 'add an archive'
+unread=data.tar.gz
+in=$(git rev-parse HEAD)
+cat >"$c/bin/trufflehog" <<EOF
+#!/bin/sh
+for arg; do
+  shift
+  case \$arg in --archive-timeout=*) ;; *) set -- "\$@" "\$arg" ;; esac
+done
+exec '$(command -v trufflehog)' "\$@" --archive-timeout=1ns
+EOF
+chmod +x "$c/bin/trufflehog"
+path=$PATH
+PATH="$c/bin:$PATH"
+expect unread 'archive that TruffleHog does not finish in time' origin fix/unfinished
+PATH=$path
+
+# Archives in archives: past its own limit of depth it says nothing.
+new_case
+git checkout -q -b fix/nested
+mkdir "$c/z" && printf 'token = %s\n' "$(token)" >"$c/z/0"
+for depth in 1 2 3 4 5 6 7 8; do
+  tar -czf "$c/z/$depth" -C "$c/z" "$((depth - 1))"
+done
+cp "$c/z/8" data.tar.gz
+commit_file data.tar.gz 'add nested archives'
+remove_file data.tar.gz
+expect refused 'secret in eight nested archives, added then removed' origin fix/nested
+
+# A secret that it takes for a false positive, for a word in it.
+new_case
+git checkout -q -b fix/filtered
+printf 'token = ghp_%sEXAMPLE\n' "$(random 'A-Z0-9' 29)" >config && commit_file config 'add config'
+remove_file config
+expect refused 'secret with a common word in it' origin fix/filtered
 
 # A commit that only another remote has (A3): a new branch to origin.
 new_case
