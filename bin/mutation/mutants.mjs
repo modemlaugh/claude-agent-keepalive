@@ -48,9 +48,11 @@ const short = text => {
 }
 
 // what both texts have in common that a row shows on each side of the change,
-// and how much it shows of what differs
+// and how much it shows of what differs: the start and the end of a long part,
+// since two parts of the code can begin alike at one place
 const KEEP = 25
 const LONGEST = 70
+const LAST = 25
 
 // the two texts of a change, cut around it: cut only at their ends, a long pair
 // reads the same on both sides
@@ -66,7 +68,7 @@ function around(before, after) {
   return [a, b].map(text => {
     const left = text.slice(Math.max(0, head - KEEP), head).join('')
     const changed = text.slice(head, text.length - tail)
-    const middle = changed.length > LONGEST ? `${changed.slice(0, LONGEST).join('')}...` : changed.join('')
+    const middle = changed.length > LONGEST ? `${changed.slice(0, LONGEST - LAST).join('')}...${changed.slice(-LAST).join('')}` : changed.join('')
     const right = text.slice(text.length - tail, text.length - tail + KEEP).join('')
     return `${head > KEEP ? '...' : ''}${left}${middle}${right}${tail > KEEP ? '...' : ''}`
   })

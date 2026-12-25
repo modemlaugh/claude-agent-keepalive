@@ -142,6 +142,9 @@ describe('the sums', () => {
     expect(sessionPart(logs(...wait('a', 'unknown'), ...wait('b', 'unknown')))).toBe(
       'This session:\n2 waits with a ping could not be measured.\n' + 'Saved: not known. The pings cost about 4,000.',
     )
+    expect(sessionPart(logs(...wait('a'), ...wait('b', 'unknown'), ...wait('c', 'unknown')))).toContain(
+      '\n2 waits could not be measured: their pings count as cost only.',
+    )
   })
 
   test('a wait with two lines counts once, by the one that measured it, and costs what both say', () => {
@@ -181,6 +184,15 @@ describe('the two windows', () => {
 describe('what is not known', () => {
   test('no log', () => {
     expect(answer(NONE)).toBe('This session:\nThere is no log, so there is nothing to count.\n\nLast 30 days on this computer:\nThere is no log, so there is nothing to count.')
+  })
+
+  test('a new session: it has no log, and the numbers of the 30 days still say what they count', () => {
+    expect(answer(NONE, logs(...wait('a')))).toBe(
+      'This session:\nThere is no log, so there is nothing to count.\n\n' +
+        'Last 30 days on this computer:\nThe pings kept the cache for 1 of 1 wait longer than 5 minutes.\n' +
+        'Saved: about 48,000 tokens. The pings cost about 2,000.\n\n' +
+        PRICES,
+    )
   })
 
   test('a log with no ping', () => {
@@ -248,6 +260,11 @@ describe('what is not known', () => {
       expect(sessionPart(logs(...wait('a'), ping('b', 1, 1, { at })))).toContain(`The pings cost about 2,000.\n${GAP}`)
     }
     expect(sessionPart(logs(...wait('a', 'whole', { at: 8.64e15 })))).not.toContain(GAP)
+  })
+
+  test('the whole answer with no data folder, and when the folder or the clock cannot be read', () => {
+    expect(SAVED_TEXTS.NO_LOG).toBe('The plugin keeps no log here, so what the pings saved is not known.')
+    expect(SAVED_TEXTS.NOT_READ).toBe('The plugin could not read its log, so what the pings saved is not known. Try again.')
   })
 
   test('a log that cannot be read', () => {

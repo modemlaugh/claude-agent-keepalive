@@ -94,6 +94,19 @@ describe('the `return` line', () => {
     expect(one(returns(t.logs))).toEqual(expect.objectContaining({ prefix: 40_000, kept: 'part', keptTokens: 20_000 }))
   })
 
+  test('says no `part` for what an earlier ping read, once a later one wrote', () => {
+    const a = launched()
+    const first = measure(a.state, a.id, L + 1_000, usage({ read: 20_000, write: 0, input: 20_000 }))
+    const l = L + 1_000 + DUE
+    const b = launchOne(first.state, l, [waiting])
+    const second = measure(b.state, b.id, l + 1_000, usage({ read: 9_000, write: 31_000, input: 88 }))
+    // the return read no more than that second ping did: the cache was lost
+    const t = see(second.state, l + 100_000, [row(l + 95_000, { sums: plus(BASE, 9_000, 31_100) })])
+    const line = one(returns(t.logs))
+    expect(line).toEqual(expect.objectContaining({ pings: 2, prefix: 40_088, read: 9_000, kept: 'lost' }))
+    expect(line.keptTokens).toBeUndefined()
+  })
+
   test('says `whole` when the return read the cache and added a large result', () => {
     const t = see(pinged().state, N + 5_000, [row(N, { sums: plus(BASE, 39_855, 15_000) })])
     expect(one(returns(t.logs))).toEqual(expect.objectContaining({ read: 39_855, write: 15_000, kept: 'whole', keptTokens: 39_855 }))
@@ -348,6 +361,18 @@ describe('pings that did not run, and pings still in flight', () => {
     expect(one(returns(b.logs))).toEqual(expect.objectContaining({ gen: T0, pings: 1, spent: COST, kept: 'whole' }))
   })
 
+  test('the line waits with the counts of the return: a later request adds nothing to them', () => {
+    const l = L + 1_000 + DUE
+    const b = launchOne(pinged().state, l, [waiting])
+    const c = see(b.state, l + 5_000, [row(l + 2_000, { sums: WHOLE })])
+    // the helper's next request but one starts while the second ping is still in flight
+    const later = [row(l + 7_000, { sums: plus(WHOLE, 9_000, 31_000) })]
+    const d = see(c.state, l + 10_000, later)
+    const e = measure(d.state, b.id, l + 1_000, PING)
+    const t = see(e.state, l + 15_000, later)
+    expect(one(returns(t.logs))).toEqual(expect.objectContaining({ nextAt: l + 2_000, pings: 2, read: 39_855, write: 197, input: 2, kept: 'whole' }))
+  })
+
   test('two pings of one wait count together, the last one gives the prefix and the part', () => {
     const a = launched()
     const first = measure(a.state, a.id, L + 1_000, PING)
@@ -506,6 +531,14 @@ describe('the end of a helper', () => {
     const c = see(b.state, N + 5_000, [row(N, { sums: WHOLE })])
     const d = see(c.state, N + 10_000, [])
     expect([returns(b.logs).length, one(returns(c.logs)).kept, returns(d.logs)]).toEqual([0, 'whole', []])
+  })
+
+  test('missing from one reading, and later from one more: the wait goes on', () => {
+    const a = see(pinged().state, L + 10_000, [])
+    const b = see(a.state, L + 30_000, [waiting])
+    const c = see(b.state, L + 40_000, [])
+    const d = see(c.state, N + 5_000, [row(N, { sums: WHOLE })])
+    expect([returns(c.logs).length, one(returns(d.logs)).kept]).toEqual([0, 'whole'])
   })
 })
 

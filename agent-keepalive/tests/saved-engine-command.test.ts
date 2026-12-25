@@ -204,4 +204,13 @@ describe('the other forms', () => {
     expect(await type($, 'saved')).toEqual({ text: BENEATH })
     expect(passed).toEqual(['saved'])
   })
+
+  test('a copy that learns at the command that another copy replaced it passes it on', async ($, on) => {
+    const { w, passed } = await start($, on, { agents: [row('helper-a')] })
+    claimByNewCopy(w)
+    // the command takes the new id at once, and the write of it is refused.
+    w.sessionId = 'session-2'
+    expect(await type($, 'saved')).toEqual({ text: BENEATH })
+    expect(passed).toEqual(['saved'])
+  })
 })

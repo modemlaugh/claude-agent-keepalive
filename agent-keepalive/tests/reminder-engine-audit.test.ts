@@ -210,6 +210,23 @@ describe('a date that cannot be written changes nothing of the report', () => {
       expect(broken).not.toContain(ERROR_WORDS)
     })
   }
+
+  test('when the clock fails at the read that dates the audit, and the stored dates stay', async ($, on) => {
+    const dates = { auditAt: NOW - 3 * DAY, shownAt: NOW - 9 * DAY }
+    const o = await optimize($, on, { store: { reminder: dates } })
+    oneLog(o)
+    let reads = 0
+    // the date is read after the file is written
+    o.holdWrite = async () => {
+      o.w.onClockNow = () => {
+        if (++reads === 1) throw new Error('the clock is not available in the test')
+      }
+    }
+    expect(await report($)).toContain(TITLE)
+    expect(reads).toBe(1)
+    expect(reminderWrites(o)).toEqual([])
+    expect(stored(o.w)).toEqual(dates)
+  })
 })
 
 describe('a choice that comes while the date is written', () => {

@@ -69,6 +69,15 @@ jobs:
           else
             node bin/mutation/cli.mjs plan --out plan.json --budget "$BUDGET" --part "$PART" --only "$ONLY"
           fi
+      # the plan writes the summary itself, also when it fails
+      - name: Say why there is no table
+        if: failure() && steps.plan.outcome == 'skipped'
+        run: |
+          {
+            echo '## Mutation run'
+            echo
+            echo '**This run failed** before it picked a change: a package did not install, or a test of the tool itself failed. The log of this job says which.'
+          } >> "$GITHUB_STEP_SUMMARY"
       - name: Keep the plan
         uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
         with:

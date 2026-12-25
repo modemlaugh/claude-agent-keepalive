@@ -108,9 +108,15 @@ describe('mutants', () => {
     assert.equal(less, `\`...${end} < limit\` to \`...${end} <= limit\``)
     const [first] = changed(`x = a < ${path}\n`)
     assert.equal(first, '`a < aaaa.bbbb.cccc.dddd.eeee...` to `a <= aaaa.bbbb.cccc.dddd.eeee...`')
-    // a very long changed part is cut at its end
+    // a very long changed part is cut in its middle
     const condition = changed(`if (${path}.${path}) b()\n`).find(c => c.endsWith('to `true`'))
-    assert.equal(condition, `\`${`${path}.${path}`.slice(0, 70)}...\` to \`true\``)
+    assert.equal(condition, `\`${path.slice(0, 45)}...${path.slice(-25)}\` to \`true\``)
+  })
+  test('a choice as the whole condition of an if, however long: no two rows are the same', () => {
+    const long = "a.kind.startsWith('session-') && a.count + b.extra > b.limit && a.kind !== 'session-end'"
+    const rows = mutantsOf({ 'hooks/a.ts': `if (${long} ? x : y) b()\n` }).map(m => `${m.line}:${m.column} ${m.change}`)
+    assert.ok(rows.length > 10)
+    assert.equal(new Set(rows).size, rows.length)
   })
   test('the column of a change, from 1', () => {
     const zeros = mutantsOf({ 'hooks/a.ts': '// a\n  f(0, 0)\n' }).filter(m => m.text === '1')
@@ -336,6 +342,13 @@ describe('the workflow', () => {
     for (const path of ['agent-keepalive/hooks/**', 'bin/mutation/**', '.github/workflows/mutation.yml', 'package-lock.json']) {
       assert.ok(on.includes(`"${path}"`), path)
     }
+  })
+
+  test('a run that ends before the plan says so in its summary', () => {
+    const steps = workflow.slice(workflow.indexOf('  plan:'), workflow.indexOf('  test:')).split('      - name: ')
+    const step = steps.find(one => one.includes('GITHUB_STEP_SUMMARY'))
+    assert.match(step, /^        if: failure\(\) && steps\.plan\.outcome == 'skipped'$/m)
+    assert.ok(steps.indexOf(step) > steps.findIndex(one => one.includes('id: plan')))
   })
 
   test('a job of a pull request has 720 s of work and 17 minutes, and the plan sizes by it', () => {

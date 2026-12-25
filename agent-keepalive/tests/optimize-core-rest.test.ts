@@ -11,3 +11,9 @@ test('the hidden models name each assumed price once, in cost order, with a boun
   expect(text).toContain('The read price of these is assumed, 0.1: ' + Array.from({ length: 20 }, (_, n) => `"m${n + 20}"`).join(', ') + ' and 5 more.')
   expect(text).not.toContain('"m44"')
 })
+
+test('with 20 hidden assumed prices the sentence names them all and counts no more', () => {
+  const runs = Array.from({ length: 40 }, (_, n) => run({ requests: [req({ model: `m${n + 10}`, write: (40 - n) * 100_000 })] }))
+  const text = reportText({ days: 30, since: T, until: T, logs: 40, unread: { logs: 0, folders: 0, rows: 0 }, neverWrote: 0, analysis: analysisOf(runs, places), force: { isOff: false, main: { level: 'default' }, others: { level: 'default' }, unread: [] }, places })
+  expect(text).toContain('The read price of these is assumed, 0.1: ' + Array.from({ length: 20 }, (_, n) => `"m${n + 30}"`).join(', ') + '.\n')
+})
