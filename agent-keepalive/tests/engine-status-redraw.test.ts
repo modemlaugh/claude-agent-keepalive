@@ -92,6 +92,23 @@ describe('a new drawing of the status line', () => {
     expect(await statusLine($, w, 'base')).toBe('base ♨️1')
   })
 
+  test('is asked for again after a drawing without the time, which shows no mark', async ($, on) => {
+    const w = await session($, on, { helpersAfterFirstTick: true, agents: [row('helper-a')] })
+    await at(w, 272 * SECOND)
+    expect(await statusLine($, w, 'base')).toBe('base ♨️1')
+    expect(asked(w)).toEqual([270])
+    w.onClockNow = () => {
+      throw new Error('no clock in the test')
+    }
+    expect(await statusLine($, w, 'base')).toBe('base')
+    w.onClockNow = undefined
+    await at(w, 275 * SECOND)
+    expect(asked(w)).toEqual([270, 275])
+    expect(await statusLine($, w, 'base')).toBe('base ♨️1')
+    await at(w, 285 * SECOND)
+    expect(asked(w), 'once').toEqual([270, 275])
+  })
+
   test('is not asked for by a refused ping, nor by one that read half', { timeoutMs: LONG }, async ($, on) => {
     const w = await session($, on, { helpersAfterFirstTick: true, agents: [row('helper-a'), row('helper-b')] })
     answer(w, 'helper-a', thrown())

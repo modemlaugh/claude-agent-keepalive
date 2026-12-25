@@ -11,6 +11,8 @@ each heading links to. Dates are in UTC.
   again (#2).
 - When a Claude Code lacks something that the plugin uses, your session goes
   on, and only what needed it is lost (#5).
+- A helper that the agent list lacks for a moment gets no ping past its limit
+  (#76), and the ♨️ mark comes back after a clock error (#77).
 
 ## [0.4.0](https://github.com/modemlaugh/claude-agent-keepalive/releases/tag/v0.4.0) — 2026-12-24
 

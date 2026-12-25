@@ -8,7 +8,7 @@ import { METRICS_TEXTS } from '../hooks/core/metrics'
 import { SWITCH_TEXTS } from '../hooks/core/session-switch'
 import {
   DATA, LOG, LONG, OPUS, PLUGIN, SECOND, T0,
-  at, callsOf, claimByNewCopy, endSession, row, session,
+  answer, at, callsOf, claimByNewCopy, endSession, release, row, session,
 } from './engine-harness'
 import type { Options, World } from './engine-harness'
 
@@ -96,6 +96,18 @@ describe('the answer', () => {
     await at(w, 620 * SECOND)
     // the first ping's line is in the former session's log: its cost is on the `return` line
     expect(await textOf($)).toContain(PART('This session', 1, '120,000', '12,000'))
+  })
+
+  test('waits for a line whose state is still being saved', { timeoutMs: LONG }, async ($, on) => {
+    const { w } = await start($, on, { agents: [row('helper-a')] })
+    answer(w, 'helper-a', 'held')
+    await at(w, 272 * SECOND)
+    w.stateSetMs = 20 * SECOND
+    await release(w, 'helper-a')
+    expect(w.files.has(LOG), 'the state is not saved yet').toBe(false)
+    const answered = textOf($)
+    await at(w, 300 * SECOND)
+    expect(await answered).toContain('This session:\nPings were sent, and no wait that had one is measured yet.')
   })
 
   test('reads the plugin’s log folder and nothing else', async ($, on) => {
@@ -211,6 +223,19 @@ describe('the other forms', () => {
     // the command takes the new id at once, and the write of it is refused.
     w.sessionId = 'session-2'
     expect(await type($, 'metrics')).toEqual({ text: BENEATH })
+    expect(passed).toEqual(['metrics'])
+  })
+
+  test('a copy that another copy replaces while the command waits for the state passes it on', { timeoutMs: LONG }, async ($, on) => {
+    const { w, passed } = await start($, on, { agents: [row('helper-a')] })
+    answer(w, 'helper-a', 'held')
+    await at(w, 272 * SECOND)
+    w.stateSetMs = 20 * SECOND
+    await release(w, 'helper-a')
+    const answered = type($, 'metrics')
+    claimByNewCopy(w)
+    await at(w, 300 * SECOND)
+    expect(await answered).toEqual({ text: BENEATH })
     expect(passed).toEqual(['metrics'])
   })
 })

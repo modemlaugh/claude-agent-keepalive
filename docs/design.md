@@ -449,7 +449,8 @@ one. So at each tick, and when a ping's call settles, the wiring compares N with
 the one in the last drawing, or in the one that it asked for since. When they
 differ, it calls `$.ui.invalidate('ui.render')`, once for that N. So in an idle
 session the mark comes with the ping's result, and goes at the first tick after
-the helper is done or its time has run out. A call that fails is ignored.
+the helper is done or its time has run out. A call that fails is ignored. A
+drawing made while the clock fails has no mark, so its N is 0.
 
 ## The log
 
@@ -602,7 +603,8 @@ specification.
 
 - The launch counts the ping in its generation's ping count, and the refusal
   takes it out again. The count never goes below 0: a helper that left the list
-  and came back has a new state, which did not count the ping.
+  and came back has a new state, which did not count the ping. When the ping's
+  result comes in and counts for that state, the count is at least 1.
 - A helper counts as refused in its current generation while its logged
   reasons (`HelperState.logged`) hold `refused`. No other field says so. A new
   generation resets it.
@@ -1375,7 +1377,8 @@ is `METRICS_TEXTS.NO_LOG`, and when the folder or the clock cannot be read,
 The command reads the plugin's own logs, in the `logs` folder of its data
 folder, and nothing else: no session log of Claude Code, no file of the audit.
 It needs no OK, and sends nothing anywhere. It waits for the log lines that
-this copy has still to write, and for no ping.
+this copy has still to write, also those whose state is still being saved, and
+for no ping.
 
 The first part reads the current session's file. The second takes the `return`
 lines of the last 30 days, from the files written in that time. A wait that goes
