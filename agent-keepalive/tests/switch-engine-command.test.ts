@@ -46,6 +46,17 @@ describe('the answers', () => {
     })
   }
 
+  test('`on` when the pings are on writes nothing, also when a change of the state is not saved yet', async ($, on) => {
+    const { w } = await start($, on, { agents: [row('helper-a')] })
+    w.isStateBroken = true
+    await at(w, 270 * SECOND)
+    const writes = () => w.engineCalls.filter(one => one === 'state.set' || one === 'store.set').length
+    const before = writes()
+    expect(before).toBeGreaterThan(0)
+    expect(await type($, 'on')).toEqual(shown(SWITCH_TEXTS.ALREADY_ON))
+    expect(writes()).toBe(before)
+  })
+
   test('a word after `off` or `on` gets the two forms, with no read and no write', async ($, on) => {
     const { w, passed } = await start($, on, { agents: [row('helper-a')] })
     const before = w.engineCalls.length

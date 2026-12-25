@@ -907,6 +907,8 @@ export function pingSettled(
   if (helper !== undefined && current) {
     helper.spent += cost
     helper.prefix = prefix
+    // a helper that left the list and came back has a new state, which did not count this ping at its launch
+    helper.pings = Math.max(1, helper.pings)
     if (outcome === 'reused') {
       helper.base = requestAt
       helper.warm = true

@@ -582,8 +582,7 @@ const statusDrawn: MatchedHook<'ui.render', { component: 'StatusLine' }> = async
   if (core === null) return next(e)
   // with no time no helper is known to be warm.
   const now = await timeNow($).catch(() => undefined)
-  if (now === undefined) return next(e)
-  const n = warmCount(core, { now, agents: lastAgents, config: CONFIG })
+  const n = now === undefined ? 0 : warmCount(core, { now, agents: lastAgents, config: CONFIG })
   drawnCount = n
   if (n <= 0) return next(e)
   return next({ ...e, props: { ...e.props, text: `${e.props.text ?? ''} ♨️${n}` } })
@@ -811,9 +810,10 @@ async function metricsAnswer($: EngineInterface, e: CommandRunInput): Promise<Co
   if (form === 'help') return shown(METRICS_TEXTS.HELP)
   // right after a /clear the log is still the former session's.
   await followSession($).catch(() => undefined)
+  // the lines still to be written count too: first those whose state is still being saved (commit).
+  await stateQueue
   if (isReplaced) return null
   if (core === null) return shown(SWITCH_TEXTS.NOT_READY)
-  // the lines still to be written count too.
   await logQueue
   return shown(await metricsReport($, logFolder, logPath))
 }
