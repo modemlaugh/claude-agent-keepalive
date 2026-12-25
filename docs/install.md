@@ -83,7 +83,7 @@ Marketplace installs follow `stable`, so there is no command that installs an
 older version. You can load one from a copy of its tag. Clone it once:
 
 ```sh
-git clone --branch v0.3.0 https://github.com/modemlaugh/claude-agent-keepalive.git
+git clone --branch v0.4.0 https://github.com/modemlaugh/claude-agent-keepalive.git
 ```
 
 Then start Claude Code with that copy, by its full path:

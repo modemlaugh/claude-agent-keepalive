@@ -3,7 +3,7 @@
 What each release changed for you. The full notes are in the GitHub Release that
 each heading links to. Dates are in UTC.
 
-## Unreleased
+## [0.5.0](https://github.com/modemlaugh/claude-agent-keepalive/releases/tag/v0.5.0) — 2026-12-25
 
 - `/agent-keepalive metrics` tells what the pings saved and what they cost, as
   measured in each wait (#2).
