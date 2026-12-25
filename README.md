@@ -94,7 +94,7 @@ command reads only the plugin's own logs, never a session log.
 - A wait that could not be measured is never counted as saved, but its pings
   count as cost. That happens when the token counts cannot tell what the helper
   read back, when you quit Claude Code while it waits, or when a helper that
-  `claude -p` runs in the foreground finishes within seconds of its wait.
+  `claude -p` runs in the foreground only gives its answer after the wait.
 - The saving can be somewhat too high: the plugin takes it that without the
   pings the whole cache would have been written again, but the part that your
   other sessions keep warm (tools and system prompt) would not.
@@ -164,17 +164,23 @@ and says so once when a session starts.
 ## Status
 
 Version 0.4.0. Each release is a `v<version>` tag, and the `stable` branch
-moves to it. Installs follow `stable`.
+moves to it. Installs follow `stable`. The oldest supported version of Claude
+Code is 2.1.339.
 
-The audit was last tested on Claude Code 2.1.357 with Sonnet 5.6, and the
-reminder on 2.1.357 and 2.1.339. The [live check](CONTRIBUTING.md#the-live-check)
-of the pings last passed on 2.1.358 with Sonnet 5.6 and on 2.1.339 with
-Sonnet 5.5. The pings were also tested on 2.1.355 with Sonnet 5.6, with a
-helper that waited ten minutes in the foreground after a large last message.
-Before that, on 2.1.354 with Opus 5.6 and Sonnet 5.6, helpers of an agent type
-with limited tools and a helper with every tool stayed warm through a wait of
-ten minutes, and a helper whose pings Claude Code refused did not. The plugin
-covers subagents. Agent-team teammates are not tested yet.
+For version 0.4.0, the automated tests ran on Claude Code 2.1.341, and the
+install and the update from 0.3.0 passed on 2.1.358. The audit was tested
+live on 2.1.357 with Sonnet 5.6, and the reminder on 2.1.357 and 2.1.339.
+
+The [live check](CONTRIBUTING.md#the-live-check) of the pings came after 0.4.0.
+It last passed on 2.1.358 with Sonnet 5.6 and on 2.1.339 with Sonnet 5.5, with
+the code that follows 0.4.0, not with the release.
+
+The pings did not change in 0.4.0. Before it, they were tested on 2.1.355 with
+Sonnet 5.6, with a helper that waited ten minutes in the foreground after a
+large last message. Before that, on 2.1.354 with Opus 5.6 and Sonnet 5.6,
+helpers of an agent type with limited tools and a helper with every tool stayed
+warm through a wait of ten minutes, and a helper whose pings Claude Code refused
+did not. The plugin covers subagents. Agent-team teammates are not tested yet.
 
 ## Install
 

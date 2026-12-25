@@ -184,7 +184,8 @@ describe('the other forms', () => {
   })
 
   test('a session whose start left no state says that the plugin is not ready', async ($, on) => {
-    const { passed } = await start($, on, { hookEnv: 'throws' })
+    // with no session id the plugin sits the session out (docs/design.md, "An unknown runtime")
+    const { passed } = await start($, on, { sessionId: '' })
     expect(await type($, 'saved')).toEqual(shown(SWITCH_TEXTS.NOT_READY))
     expect(passed).toEqual([])
   })

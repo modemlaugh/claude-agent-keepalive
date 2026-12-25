@@ -24,7 +24,7 @@ import {
   settingsText,
 } from './core/optimize'
 import type { CacheValues, InForce, Log, LogReader, Places, Source } from './core/optimize'
-import { auditDone } from './reminder'
+import { attempt, auditDone, dataFolder, timeNow } from './reminder'
 
 const DAY_MS = 24 * 60 * 60 * 1000
 const FOLDERS_AT_ONCE = 8
@@ -104,7 +104,7 @@ type ToolInput = { agentId?: unknown; action?: unknown; days?: unknown }
 async function answerTo($: EngineInterface, e: ToolInput, signal: AbortSignal): Promise<string> {
   if (e.agentId !== undefined) return TEXTS.SUBAGENT
   if (e.action === 'settings') {
-    await $.clock.sleep(SETTLE_MS, { signal }).catch(() => undefined)
+    await attempt(() => $.clock.sleep(SETTLE_MS, { signal })).catch(() => undefined)
     return settingsText(await readForce($), await readPlaces($))
   }
   const mine = round
@@ -122,7 +122,7 @@ async function answerTo($: EngineInterface, e: ToolInput, signal: AbortSignal): 
 
 /** counts the logs. it opens none */
 async function lookAt($: EngineInterface, days: number, mine: Round, isStopped: () => boolean): Promise<string> {
-  const until = await $.clock.now().catch(() => null)
+  const until = await timeNow($).catch(() => null)
   if (until === null) return TEXTS.FAILED
   const { config } = await readPlaces($)
   if (config === undefined) return TEXTS.NO_FOLDER
@@ -146,7 +146,8 @@ async function analyze($: EngineInterface, look: Look, isStopped: () => boolean)
   if (isStopped()) return TEXTS.STOPPED
   // the engine's limit on a hook's own time stands still while a call is in flight, so the counting is done behind one:
   // the runs and the file's text behind this one, and the report's rows behind the first write.
-  const folderComing = numbersFolder($)
+  // the numbers of each run go to the data folder, beside the folder of its logs, which is cleaned by age.
+  const folderComing = dataFolder($)
   const { runs, neverWrote } = runsOf(logs)
   const measured = measureRuns(runs, places)
   const { days, since, until, files, unlisted } = look
@@ -173,12 +174,6 @@ async function analyze($: EngineInterface, look: Look, isStopped: () => boolean)
   if (isStopped()) return TEXTS.STOPPED
   await auditDone($)
   return report
-}
-
-/** the plugin's data folder. the numbers of each run go there, beside the folder of its logs, which is cleaned by age */
-async function numbersFolder($: EngineInterface): Promise<string | undefined> {
-  const env = await $.process.hookEnv().catch(() => null)
-  return env?.CLAUDE_PLUGIN_DATA || undefined
 }
 
 /** the paths of the parts, once each is written: without one of them the report still stands, and says so */
@@ -301,12 +296,12 @@ async function readPlaces($: EngineInterface): Promise<Places> {
   // a read that fails counts as not set
   const unset = () => undefined
   return placesOf({
-    CLAUDE_CONFIG_DIR: await $.env.get('CLAUDE_CONFIG_DIR').catch(unset),
-    HOME: await $.env.get('HOME').catch(unset),
-    USERPROFILE: await $.env.get('USERPROFILE').catch(unset),
-    TMPDIR: await $.env.get('TMPDIR').catch(unset),
-    TEMP: await $.env.get('TEMP').catch(unset),
-    TMP: await $.env.get('TMP').catch(unset),
+    CLAUDE_CONFIG_DIR: await attempt(() => $.env.get('CLAUDE_CONFIG_DIR')).catch(unset),
+    HOME: await attempt(() => $.env.get('HOME')).catch(unset),
+    USERPROFILE: await attempt(() => $.env.get('USERPROFILE')).catch(unset),
+    TMPDIR: await attempt(() => $.env.get('TMPDIR')).catch(unset),
+    TEMP: await attempt(() => $.env.get('TEMP')).catch(unset),
+    TMP: await attempt(() => $.env.get('TMP')).catch(unset),
   })
 }
 
@@ -315,11 +310,11 @@ async function readForce($: EngineInterface): Promise<InForce> {
   const failed = () => null
   return inForce({
     env: {
-      FORCE_PROMPT_CACHING_5M: await $.env.get('FORCE_PROMPT_CACHING_5M').catch(failed),
-      CLAUDE_CODE_PROMPT_CACHE_TTL: await $.env.get('CLAUDE_CODE_PROMPT_CACHE_TTL').catch(failed),
-      CLAUDE_CODE_SUBAGENT_PROMPT_CACHE_TTL: await $.env.get('CLAUDE_CODE_SUBAGENT_PROMPT_CACHE_TTL').catch(failed),
-      ENABLE_PROMPT_CACHING_1H: await $.env.get('ENABLE_PROMPT_CACHING_1H').catch(failed),
-      DISABLE_PROMPT_CACHING: await $.env.get('DISABLE_PROMPT_CACHING').catch(failed),
+      FORCE_PROMPT_CACHING_5M: await attempt(() => $.env.get('FORCE_PROMPT_CACHING_5M')).catch(failed),
+      CLAUDE_CODE_PROMPT_CACHE_TTL: await attempt(() => $.env.get('CLAUDE_CODE_PROMPT_CACHE_TTL')).catch(failed),
+      CLAUDE_CODE_SUBAGENT_PROMPT_CACHE_TTL: await attempt(() => $.env.get('CLAUDE_CODE_SUBAGENT_PROMPT_CACHE_TTL')).catch(failed),
+      ENABLE_PROMPT_CACHING_1H: await attempt(() => $.env.get('ENABLE_PROMPT_CACHING_1H')).catch(failed),
+      DISABLE_PROMPT_CACHING: await attempt(() => $.env.get('DISABLE_PROMPT_CACHING')).catch(failed),
     },
     settings: {
       policy: await readSource($, 'policy'),
