@@ -8,9 +8,6 @@ on:
   schedule:
     # an odd minute: most schedules start on the hour
     - cron: "41 */6 * * *"
-  # for the trial on this branch only: out before the merge
-  push:
-    branches: [ci/9-new-claude-code]
   workflow_dispatch:
     inputs:
       version:
