@@ -73,7 +73,7 @@ the pings were off gets none until its next request.
 
 ## What the pings saved
 
-`/agent-keepalive saved` tells you what the pings saved and what they cost, in
+`/agent-keepalive metrics` tells you what the pings saved and what they cost, in
 this session and in the last 30 days on this computer. It costs no tokens, and
 answers at once when Claude is not working. For example:
 
