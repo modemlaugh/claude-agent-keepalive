@@ -151,6 +151,13 @@ describe('what cannot be read is counted and passed over', () => {
 })
 
 describe('which logs there are', () => {
+  test('the look says how large they are together', async ($, on) => {
+    const o = await optimize($, on)
+    for (const [path, size] of [['p/a.jsonl', 2_000_000], ['p/b.jsonl', 3_000_000]] as const)
+      o.files.set(`${ROOT}/${path}`, { bytes: new Uint8Array(size), mtimeMs: NOW - DAY })
+    expect(await look($)).toContain('2 session logs were modified in the last 30 days, 5 MB in all.')
+  })
+
   test('those at any depth, and no other file and no link', async ($, on) => {
     const o = await optimize($, on)
     for (const path of ['a/x.jsonl', 'a/s/subagents/d/y.jsonl', 'a/notes.txt', 'a/z.jsonl.bak']) log(o, path, [])

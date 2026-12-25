@@ -9,7 +9,7 @@ import { SWITCH_TEXTS } from '../hooks/core/session-switch'
 import type { CoreState } from '../types'
 import {
   LONG, PLUGIN, SECOND, SESSION,
-  acrossReload, answer, at, callsOf, coreState, endSession, logLines, logOf, row, session, startAgain,
+  acrossReload, answer, at, callsOf, coreState, endSession, logLines, logOf, row, session, startAgain, statusLine,
 } from './engine-harness'
 import type { Kept, Options, World } from './engine-harness'
 
@@ -75,6 +75,21 @@ describe('an engine call that fails does not fail the command', () => {
     expect(state(w).pingsOff).toBe(true)
     expect(await type($, 'on')).toEqual(shown(SWITCH_TEXTS.ON))
     expect(state(w).pingsOff).toBeUndefined()
+  })
+})
+
+describe('with a clock that fails', () => {
+  test('`off` and `on` ask for no new drawing, also when the last one has the mark', async ($, on) => {
+    const w = await start($, on)
+    await at(w, 272 * SECOND)
+    expect(await statusLine($, w, 'base')).toBe('base ♨️1')
+    const before = w.redraws.length
+    w.onClockNow = () => {
+      throw new Error('no clock in the test')
+    }
+    await type($, 'off')
+    await type($, 'on')
+    expect(w.redraws).toHaveLength(before)
   })
 })
 

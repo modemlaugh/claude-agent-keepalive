@@ -260,6 +260,32 @@ describe('The ping time: the give-up point', () => {
   })
 })
 
+describe('The ping time: the give-up point after a reading that misses the helper', () => {
+  // the ping is under way while one reading lacks the helper, so the helper that comes back has a new state. its result
+  // still counts: a late miss, whose cost of 125000 is above the give-up point of 120000.
+  const S = T0 + LATEST + 20_000
+  const missed = () => {
+    const launched = launchOne(fresh(), T0 + DUE, [helper('helper-a', T0)])
+    const gone = tickAt(launched.state, T0 + DUE + 5_000, [])
+    expect(gone.state.helpers['helper-a']).toBeUndefined()
+    const back = tickAt(gone.state, T0 + DUE + 10_000, [helper('helper-a', T0)])
+    return measure(back.state, launched.id, S, usage({ read: 0, write: 100_000, input: 0 }))
+  }
+
+  test('the next due ping is an exhausted stop', () => {
+    const r = missed()
+    near(r.state.helpers['helper-a']?.spent, 125_000)
+    expect(r.state.helpers['helper-a']?.base).toBe(S)
+    const t = tickAt(r.state, S + r.state.calibration.pingAfterMs, [helper('helper-a', T0)])
+    expect(t.launches).toEqual([])
+    expect(lines(t.logs, 'stop').map(l => [l.helper, l.reason])).toEqual([['helper-a', 'exhausted']])
+    expect(t.state.helpers['helper-a']?.mark).toBe('exhausted')
+  })
+  test('the ping is in the count of the new state, once', () => {
+    expect(missed().state.helpers['helper-a']?.pings).toBe(1)
+  })
+})
+
 describe('The ping time: order within a tick', () => {
   test('the same input gives the same output', () => {
     const agents = [helper('helper-b', T0), helper('helper-a', T0), helper('helper-c', T0 - 20_000), helper('helper-d', T0 + 5_000)]

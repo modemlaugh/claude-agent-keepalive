@@ -43,6 +43,22 @@ describe('a helper that is not eligible gets no ping (Eligibility)', () => {
   }
 })
 
+test('a tick that waits for the engine for longer than the time to the next one: no other tick runs beside it', { timeoutMs: LONG }, async ($, on) => {
+  const w = await session($, on, { agents: [row('helper-a')] })
+  await at(w, 100 * SECOND)
+  let open = () => {}
+  const opened = new Promise<void>(resolve => (open = resolve))
+  w.onRoot = () => opened
+  const reads = () => w.engineCalls.filter(one => one === 'agent.list').length
+  const before = reads()
+  await at(w, 130 * SECOND)
+  expect(reads() - before).toBe(1)
+  w.onRoot = undefined
+  open()
+  await at(w, 275 * SECOND)
+  expect(callsOf(w, 'helper-a')).toHaveLength(1)
+})
+
 // the control: passes on a plugin that registers nothing, so a harness that
 // called the model on its own would show here.
 test('a session with no helpers makes no model call and shows no toast', { timeoutMs: LONG }, async ($, on) => {

@@ -260,3 +260,30 @@ describe('a session start that comes again in the same copy', () => {
     expectAfresh(w)
   })
 })
+
+// the host clears the session's state while a ping runs, and the id changes
+// with no end of the session: the write of the result is the first to see it.
+describe('a state that the host cleared under a write', () => {
+  const resultAfter = async ($: Parameters<typeof session>[0], on: Parameters<typeof session>[1], id: unknown) => {
+    const w = await session($, on, { agents: [row('helper-a')] })
+    answer(w, 'helper-a', 'held')
+    await at(w, 271_000)
+    w.sessionId = id as string
+    w.state.set(`${PLUGIN}/core/`, { value: undefined, version: 50 })
+    await release(w, 'helper-a', emptyReply(REUSED))
+    return w
+  }
+  const pings = (w: World, id: string) => logOf(w, id).filter(one => one.event === 'ping').length
+
+  test('is saved again under the id that holds then, and the line goes to its log', async ($, on) => {
+    const w = await resultAfter($, on, 'session-2')
+    expect([state(w).session, pings(w, 'session-2'), pings(w, SESSION)]).toEqual(['session-2', 1, 0])
+  })
+
+  for (const [name, id] of [['empty text', ''], ['a number', 7]] as const) {
+    test(`keeps its id when the engine answers ${name} for the id`, async ($, on) => {
+      const w = await resultAfter($, on, id)
+      expect([state(w).session, pings(w, SESSION)]).toEqual([SESSION, 1])
+    })
+  }
+})

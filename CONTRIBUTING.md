@@ -21,9 +21,12 @@ actionlint, zizmor and a pinned TruffleHog) the first time it runs. The commit
 hook runs the pre-commit hooks on the staged files. The push hook scans every
 commit about to be pushed with TruffleHog (its message, and the whole of each
 file it adds or changes, text or binary), then type-checks each pushed tip
-as committed; it refuses the push on a finding or a type error. A commit that removes a
-secret, or changes other lines of a file that already holds one, is not
-refused.
+as committed. It refuses the push on a finding, on a file that TruffleHog could
+not read whole, and on a type error. A commit that removes a secret, or changes
+other lines of a file that already holds one, is not refused. TruffleHog skips
+pictures, PDFs, fonts, sound, video and compiled programs, and archives that
+need a password or lack their end, without a word: look at such a file yourself
+before you push it.
 
 Before that scan, the push hook looks for private matter in what the push would
 publish: the messages, the authors' and committers' addresses, the added lines
@@ -132,6 +135,61 @@ claude plugin eval ./agent-keepalive --scaffold \
   `--case <name> --runs 10` before you look for a fault in your change.
 - Results go to `agent-keepalive/evals/results/`, which git ignores.
 
+## Mutation testing
+
+A mutation run changes the code under `agent-keepalive/hooks/` in small ways
+and runs the tests on each change. A change that no test notices has
+survived: it shows a gap in the tests.
+
+The `Mutation` workflow runs it:
+
+- on a pull request that changes `agent-keepalive/hooks/`, over the changed
+  lines only. It also starts on a change of `bin/mutation/`, of its workflow
+  file or of `package-lock.json`. With no changed line under `hooks/`, it says
+  that there is no change to test, and passes;
+- by hand, over the whole code: on GitHub under Actions, "Mutation", "Run
+  workflow", or with `gh workflow run mutation.yml`. If the whole does not fit
+  in one start, the input `part` picks the piece (`-f part=2`), and the summary
+  says which part it is. The input `only` takes files and lines
+  (`-f only=hooks/core/reminder.ts:20-30`).
+
+The job summary has the counts for each file and a row for each change: the
+file, the place as `line:column`, what was changed, and the result: caught,
+survived, timed out or not run. A change timed out when the tests did not end
+in time. A change was not run when its job had no time left. Survivors do not
+fail the run. The run fails when it could not test: the tests fail without a
+change, no test ran, or the tool broke. The summary then says why. When tests
+fail without a change, it names them.
+
+A change is tested in up to three stages, and stops at the first that fails:
+
+1. the quick tests named for the file (for `hooks/core/optimize.ts` these are
+   `optimize-core-*`);
+2. all quick tests;
+3. the slow tests.
+
+A test file is quick when its tests take under 2 s. A change survives only
+after all the stages.
+
+The tool is in `bin/mutation/`. It needs Node.js and the packages of `npm ci`,
+and nothing else. To run it on your computer, over a few lines, from the plan
+to the table:
+
+```sh
+npm run test:mutation         # the tool's own tests
+node bin/mutation/cli.mjs plan --out tmp/plan.json \
+  --only hooks/core/reminder.ts:40-45 --jobs 1
+node bin/mutation/cli.mjs run --plan tmp/plan.json --shard 1 \
+  --budget 3600 --out tmp/results/1.jsonl
+node bin/mutation/cli.mjs report --plan tmp/plan.json --results tmp/results
+```
+
+- `run` starts no change after `--budget` seconds (720 when none is given).
+- Without `--jobs 1`, `plan` may share the changes among several jobs. Each
+  job then needs its own `run`, with `--shard` from 1 up, before `report`.
+- `report` reads every result file in its folder: empty `tmp/results/` before
+  you test another plan.
+
 ## Branches
 
 Development is trunk-based.
@@ -142,3 +200,6 @@ Development is trunk-based.
 - Keep the branch up to date with `main`. Pull requests are squash-merged.
 - `stable` is protected. It only fast-forwards to a release tag, and installs
   follow it. Release notes go in each GitHub Release.
+
+To release, follow [the checklist](docs/release.md); `bin/test-install.sh`
+checks the installed release.

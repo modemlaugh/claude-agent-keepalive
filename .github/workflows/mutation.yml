@@ -1,0 +1,156 @@
+name: Mutation
+
+# changes the plugin's code in small ways and runs the tests on each change.
+# a change that no test notices is listed in the summary; it does not fail the
+# run. the run fails only when it could not test.
+on:
+  pull_request:
+    # the tool and its packages too: its tests run in `plan`. with no changed
+    # line under hooks/ there is nothing to test, and the run passes
+    paths:
+      - "agent-keepalive/hooks/**"
+      - "bin/mutation/**"
+      - ".github/workflows/mutation.yml"
+      - "package-lock.json"
+  workflow_dispatch:
+    inputs:
+      part:
+        description: Which part of the whole code, when it takes several starts
+        default: "1"
+      only:
+        description: >-
+          Only these, as hooks/core/index.ts or hooks/core/index.ts:10-20,
+          separated by spaces
+        default: ""
+
+permissions:
+  contents: read
+
+env:
+  # the seconds of work of one job that tests, under its time limit: what is
+  # left counts as not run. the plan sizes the jobs by them
+  BUDGET: ${{ github.event_name == 'pull_request' && 720 || 3120 }}
+
+concurrency:
+  group: mutation-${{ github.event.pull_request.number || github.run_id }}
+  cancel-in-progress: true
+
+jobs:
+  plan:
+    name: plan
+    runs-on: ubuntu-latest
+    timeout-minutes: 15
+    outputs:
+      shards: ${{ steps.plan.outputs.shards }}
+      count: ${{ steps.plan.outputs.count }}
+    steps:
+      - name: Check out the repository
+        uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+          # a pull request is checked out as a merge: its first parent is the base
+          fetch-depth: 2
+      - name: Set up Node.js
+        uses: actions/setup-node@8fccf151e3ba8038c300f83b40c8fd1e94f9c5ce # v7.2.0
+        with:
+          node-version: lts/*
+      - name: Install the dependencies
+        run: npm ci
+      - name: Test the mutation tool
+        run: npm run test:mutation
+      - name: Pick the changes to test
+        id: plan
+        env:
+          PART: ${{ inputs.part || '1' }}
+          ONLY: ${{ inputs.only }}
+        run: |
+          if [ "$GITHUB_EVENT_NAME" = pull_request ]; then
+            node bin/mutation/cli.mjs plan --out plan.json --budget "$BUDGET" --base 'HEAD^1'
+          else
+            node bin/mutation/cli.mjs plan --out plan.json --budget "$BUDGET" --part "$PART" --only "$ONLY"
+          fi
+      # the plan writes the summary itself, also when it fails
+      - name: Say why there is no table
+        if: failure() && steps.plan.outcome == 'skipped'
+        run: |
+          {
+            echo '## Mutation run'
+            echo
+            echo '**This run failed** before it picked a change: a package did not install, or a test of the tool itself failed. The log of this job says which.'
+          } >> "$GITHUB_STEP_SUMMARY"
+      - name: Keep the plan
+        uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
+        with:
+          name: mutation-plan
+          path: plan.json
+          overwrite: true
+
+  test:
+    name: test
+    needs: plan
+    if: needs.plan.outputs.count != '0'
+    runs-on: ubuntu-latest
+    timeout-minutes: ${{ github.event_name == 'pull_request' && 17 || 60 }}
+    strategy:
+      fail-fast: false
+      matrix:
+        shard: ${{ fromJSON(needs.plan.outputs.shards) }}
+    steps:
+      - name: Check out the repository
+        uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+      - name: Set up Node.js
+        uses: actions/setup-node@8fccf151e3ba8038c300f83b40c8fd1e94f9c5ce # v7.2.0
+        with:
+          node-version: lts/*
+      - name: Install the dependencies
+        run: npm ci
+      - name: Get the plan
+        uses: actions/download-artifact@9000827ccba6bdab643e8b6fd33ac0654aef8333 # v8.0.2
+        with:
+          name: mutation-plan
+      - name: Test the changes
+        env:
+          SHARD: ${{ matrix.shard }}
+        run: >-
+          node bin/mutation/cli.mjs run --plan plan.json --shard "$SHARD"
+          --out "results-$SHARD.jsonl" --budget "$BUDGET"
+      - name: Keep the results
+        if: always()
+        uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
+        with:
+          name: mutation-results-${{ matrix.shard }}
+          path: results-${{ matrix.shard }}.jsonl
+          # a job run again replaces its own file
+          overwrite: true
+
+  report:
+    name: report
+    needs: [plan, test]
+    if: ${{ !cancelled() && needs.plan.result == 'success' }}
+    runs-on: ubuntu-latest
+    timeout-minutes: 10
+    steps:
+      - name: Check out the repository
+        uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+      - name: Set up Node.js
+        uses: actions/setup-node@8fccf151e3ba8038c300f83b40c8fd1e94f9c5ce # v7.2.0
+        with:
+          node-version: lts/*
+      - name: Install the dependencies
+        run: npm ci
+      - name: Get the plan
+        uses: actions/download-artifact@9000827ccba6bdab643e8b6fd33ac0654aef8333 # v8.0.2
+        with:
+          name: mutation-plan
+      - name: Get the results
+        uses: actions/download-artifact@9000827ccba6bdab643e8b6fd33ac0654aef8333 # v8.0.2
+        with:
+          pattern: mutation-results-*
+          path: results
+          merge-multiple: true
+      - name: Write the summary
+        run: node bin/mutation/cli.mjs report --plan plan.json --results results
