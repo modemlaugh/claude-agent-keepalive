@@ -1,7 +1,7 @@
 // the OK to read the logs, and the number of days: docs/design.md, "The tool"
 // and "The OK".
 import { describe, expect, test } from 'claude-code/testing'
-import type { Engine } from 'claude-code/testing'
+import type { Engine, Plugin } from 'claude-code/testing'
 import type { On } from 'claude-code'
 import { endSession } from './engine-harness'
 import type { Optimize } from './optimize-harness'
@@ -47,6 +47,31 @@ async function reported($: Engine, o: Optimize) {
   expect(await analyze($)).toContain(TITLE)
   expect(opened(o)).toEqual([LOG])
 }
+
+/** an inline plugin above the tested one, that says how the plugin's hook on each prompt ended */
+const promptWatcher: Plugin = {
+  name: 'prompt-watcher',
+  tier: 'prepend',
+  register(on) {
+    on('prompt.submit', async ($, e, next) => {
+      const answer = await next(e)
+      $.ui.log(String(next.trace.find((link) => link.plugin === 'agent-keepalive')?.outcome))
+      return answer
+    })
+  },
+}
+
+test('no prompt makes the plugin fail: before a look, after one, or dropped', { plugins: [promptWatcher] }, async ($, on) => {
+  const o = await start($, on)
+  await prompt($)
+  await command($)
+  await look($)
+  await prompt($)
+  o.promptAnswer = { drop: 'x' }
+  await prompt($)
+  const endings = o.heard.flatMap((one) => (one.plugin === 'prompt-watcher' && one.event === 'ui.log' ? [one.input.text] : []))
+  expect(endings).toEqual(['returned', 'returned', 'returned'])
+})
 
 describe('analyze is refused', () => {
   test('with no command', async ($, on) => {
@@ -139,6 +164,18 @@ describe('analyze is refused', () => {
     await prompt($)
     await refused($, o, TEXTS.NO_ANSWER)
     o.promptAnswer = undefined
+    await prompt($)
+    await reported($, o)
+  })
+
+  test('after a prompt that failed on its way in, until one that enters', async ($, on) => {
+    const o = await start($, on)
+    await command($)
+    await look($)
+    o.isPromptLost = true
+    await expect(prompt($)).rejects.toThrow('prompt.submit')
+    await refused($, o, TEXTS.NO_ANSWER)
+    o.isPromptLost = false
     await prompt($)
     await reported($, o)
   })

@@ -88,6 +88,10 @@ export type Optimize = {
   /** while set, what the engine answers to each listing */
   listing?: unknown
   holdPrompt?: () => Promise<void>
+  /** while set, a prompt fails beneath the plugin */
+  isPromptLost?: boolean
+  /** what each read of the settings waits for */
+  holdSettings?: () => Promise<void>
   /** what `stopper` waits for: true, and it stops the call */
   stop: Promise<boolean>
 }
@@ -163,7 +167,8 @@ export async function optimize($: Engine, on: On, options: Options = {}): Promis
   // only `stopper` asks: see there.
   on('fs.exists', async () => ({ value: await o.stop }))
   on('env.get', (_$, e) => (o.fails('env.get', e as unknown as Input) ? refused : { value: o.env[e.name] }) as never)
-  on('settings.read', (_$, e) => {
+  on('settings.read', async (_$, e) => {
+    await o.holdSettings?.()
     const source = (e as { source?: Source }).source
     return (o.fails('settings.read', e as unknown as Input) ? refused : { value: (source && o.settings[source]) ?? {} }) as never
   })
@@ -176,8 +181,10 @@ export async function optimize($: Engine, on: On, options: Options = {}): Promis
     o.commands.push({ ...(e as unknown as Input) })
     return { text: 'the command ran' } as never
   })
-  on('prompt.submit', async (_$, e) => {
+  on('prompt.submit', async (_$, e, next) => {
     o.prompts.push({ ...(e as unknown as Input) })
+    // nothing stands beneath this hook, so passing the prompt on fails
+    if (o.isPromptLost) return next(e)
     await o.holdPrompt?.()
     return (o.promptAnswer ?? { text: e.text }) as never
   })

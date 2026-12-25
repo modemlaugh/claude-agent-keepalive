@@ -35,6 +35,12 @@ describe('the status line', () => {
     expect(await statusLine($, w, 'base')).toBe('base')
   })
 
+  test('the mark alone where no status command gives a text', async ($, on) => {
+    const w = await session($, on, { helpersAfterFirstTick: true, agents: [row('helper-a')] })
+    await at(w, 285 * SECOND)
+    expect(await statusLine($, w, null)).toBe(' ♨️1')
+  })
+
   test('nothing for a warm helper that has gone idle', async ($, on) => {
     const w = await session($, on, { helpersAfterFirstTick: true, agents: [row('helper-a')] })
     await at(w, 285 * SECOND)

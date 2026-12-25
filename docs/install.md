@@ -83,7 +83,7 @@ Marketplace installs follow `stable`, so there is no command that installs an
 older version. You can load one from a copy of its tag. Clone it once:
 
 ```sh
-git clone --branch v0.3.0 https://github.com/modemlaugh/claude-agent-keepalive.git
+git clone --branch v0.4.0 https://github.com/modemlaugh/claude-agent-keepalive.git
 ```
 
 Then start Claude Code with that copy, by its full path:
@@ -125,6 +125,7 @@ failure in that session shows a pop-up; the plugin keeps working.
 | `ping` | A ping's outcome, times, token counts, cost and spend so far; a failed ping has a reason code. |
 | `stop` | The plugin gave a helper up until its next request, and why: its cache is gone (`cold`), more pings would cost more than they save (`exhausted`), a ping did not keep the cache (`suspended`), or its agent type's pings read nothing in this project (`unshared`). |
 | `skip` | No slot is free, calls are in back-off, or Claude Code refused the ping. A refused ping sends nothing. |
+| `return` | What became of the cache of a wait that had pings: read back whole (`whole`), in part (`part`) or not (`lost`), the helper made no further request (`none`), or it could not be measured (`unknown`). `/agent-keepalive metrics` adds these up. |
 | `calibrate` | The ping time changed, or the plugin stopped pinging an agent type in a project or is trying it again. |
 
 Every line has a time and session id. Helper lines also name the helper, its

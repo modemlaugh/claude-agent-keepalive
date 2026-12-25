@@ -2,7 +2,8 @@
 // OK" ("An abort").
 import { describe, expect, test } from 'claude-code/testing'
 import type { Engine } from 'claude-code/testing'
-import { row } from './optimize-fixtures'
+import { DATA } from './engine-harness'
+import { bytesOf, row } from './optimize-fixtures'
 import {
   DAY,
   FILE,
@@ -21,6 +22,7 @@ import {
   optimize,
   prompt,
   reminderWrites,
+  seenOf,
   stopper,
   written,
 } from './optimize-harness'
@@ -73,6 +75,45 @@ describe('an abort stops an analyze', () => {
     expect(await stopAt(o, reading, () => analyze($))).toBe(1)
     expect(opened(o)).toHaveLength(1)
     expect(written(o)).toBe(EARLIER)
+    expect(reminderWrites(o)).toEqual([])
+  })
+
+  test('before the first read, with no log opened', WITH_STOPPER, async ($, on) => {
+    const o = await optimize($, on)
+    log(o, 'p/s.jsonl', [row('a', 0, { w: 9 })])
+    await allowed($)
+    const reading = gate()
+    // only the first read of the settings waits
+    o.holdSettings = () => {
+      o.holdSettings = undefined
+      return reading.wait()
+    }
+    await stopAt(o, reading, () => analyze($))
+    expect(opened(o)).toEqual([])
+  })
+
+  test('while the file is written, with no listing of the data folder after it', WITH_STOPPER, async ($, on) => {
+    const o = await optimize($, on)
+    log(o, 'p/s.jsonl', [row('a', 0, { w: 9 })])
+    await allowed($)
+    const writing = gate()
+    o.holdWrite = writing.wait
+    await stopAt(o, writing, () => analyze($))
+    expect(listed(o)).not.toContain(DATA)
+    expect(reminderWrites(o)).toEqual([])
+  })
+
+  test('while a part of an earlier audit is emptied, with no further one emptied', WITH_STOPPER, async ($, on) => {
+    const o = await optimize($, on)
+    log(o, 'p/s.jsonl', [row('a', 0, { w: 9 })])
+    for (const name of ['audit-2.jsonl', 'audit-3.jsonl']) o.files.set(`${DATA}/${name}`, { bytes: bytesOf(EARLIER), mtimeMs: NOW })
+    await allowed($)
+    const emptying = gate()
+    // the first write is that of this audit's file
+    let writes = 0
+    o.holdWrite = () => (writes++ === 0 ? Promise.resolve() : emptying.wait())
+    await stopAt(o, emptying, () => analyze($))
+    expect(seenOf(o, 'fs.write').map((input) => input.path)).toEqual([FILE, `${DATA}/audit-2.jsonl`])
     expect(reminderWrites(o)).toEqual([])
   })
 })

@@ -17,7 +17,7 @@ describe('the words of the switch', () => {
   })
 
   test('any other first word is not the switch\'s', () => {
-    const others = ['', 'OFF', 'On', 'saved', 'offline', 'once', 'optimize', 'reminder off', 'reminder on', 'status off']
+    const others = ['', 'OFF', 'On', 'metrics', 'offline', 'once', 'optimize', 'reminder off', 'reminder on', 'status off']
     expect(others.map(args => switchFormOf('agent-keepalive', args))).toEqual(others.map(() => null))
   })
 

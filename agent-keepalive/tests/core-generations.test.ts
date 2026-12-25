@@ -155,6 +155,12 @@ describe('Generations: a helper that comes back while its ping runs (superseded)
     expect(line.superseded).toBe(true)
     expect(d.state.backoffMs).toBe(30_000)
   })
+  test('the line of a ping whose helper left the list says neither superseded nor a spend', () => {
+    const a = launchOne(fresh(), T0 + DUE, [helper('helper-a', T0)])
+    const t = tickAt(a.state, T0 + DUE + 5_000, [])
+    const line = one(lines(measure(t.state, a.id, T0 + DUE + 6_000, REUSED).logs, 'ping'))
+    expect(['superseded' in line, 'spent' in line]).toEqual([false, false])
+  })
   // the third is a confirmed miss: its start is later than base + ttlMs - lateToleranceMs = 1295000
   for (const [name, u, late] of [['reused', REUSED, false], ['rewritten', REWRITTEN, false], ['late rewritten', REWRITTEN, true]] as const) {
     test(`a superseded ${name} result leaves the helper's state as it was`, () => {
