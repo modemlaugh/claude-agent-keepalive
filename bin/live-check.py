@@ -106,6 +106,21 @@ def prompt_of(run, folder):
             % (run.kind, folder / 'words.txt'))
 
 
+def ended_in_time(process, seconds):
+    """waits for a session, and returns whether it ended. only the clock says that the time is over:
+    python 3.15 can raise TimeoutExpired as soon as a process has ended, when more than half of the
+    time has passed (its wait takes the time that has passed off the limit once too often)."""
+    end = time.monotonic() + seconds
+    while True:
+        try:
+            process.wait(timeout=max(0, end - time.monotonic()))
+            return True
+        except subprocess.TimeoutExpired:
+            if time.monotonic() >= end:
+                return False
+            time.sleep(0.01)
+
+
 def stop(process):
     """ends a session and what it started: each session has a process group of its own."""
     for sign in (signal.SIGTERM, signal.SIGKILL):
@@ -115,10 +130,7 @@ def stop(process):
             # no one is left. macOS says "not permitted", not "no such process", when the session
             # has ended and was not waited for yet.
             return
-        try:
-            process.wait(timeout=5)
-        except subprocess.TimeoutExpired:
-            pass
+        ended_in_time(process, 5)
 
 
 def session(binary, run, work, base_env):
@@ -160,16 +172,13 @@ def run_session(binary, run, folder, base_env):
     if run.plugin:
         command += ['--plugin-dir', str(PLUGIN)]
     command += ['--allowedTools', 'Agent', 'Read', 'Bash(true)', 'Bash(sh job.sh)']
-    timed_out = False
     with open(folder / 'stream.jsonl', 'w') as out, open(folder / 'stderr.txt', 'w') as err:
         with starting:
             process = subprocess.Popen(command, cwd=folder, env=env, stdin=subprocess.DEVNULL,
                                        stdout=out, stderr=err, start_new_session=True)
             running.append(process)
-        try:
-            process.wait(timeout=run.timeout)
-        except subprocess.TimeoutExpired:
-            timed_out = True
+        timed_out = not ended_in_time(process, run.timeout)
+        if timed_out:
             stop(process)
         running.remove(process)
     return timed_out
