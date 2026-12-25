@@ -22,10 +22,10 @@ gave its report writes when, and the reminder reads it.
   - `hooks/register.ts`: the wiring of the pings, of their switch and of the
     end of a helper, and the registration of every hook. Every call to the
     engine (`$`) is here, in `hooks/optimize.ts`, in `hooks/reminder.ts` or in
-    `hooks/saved.ts`.
+    `hooks/metrics.ts`.
   - `hooks/optimize.ts`: the wiring of the optimize command.
   - `hooks/reminder.ts`: the wiring of the reminder and its command.
-  - `hooks/saved.ts`: the reading of the logs for `/agent-keepalive saved`.
+  - `hooks/metrics.ts`: the reading of the logs for `/agent-keepalive metrics`.
   - `hooks/core/`: the core. Pure functions over plain JSON data: no `$`, no
     clock, no I/O. `hooks/core/index.ts` is the core of the pings; its
     exported types and function signatures are the frozen interface below.
@@ -35,8 +35,8 @@ gave its report writes when, and the reminder reads it.
     `hooks/core/reminder.ts` is the core of the reminder (The reminder, "The
     interface of the reminder"). `hooks/core/session-switch.ts` has the words
     and the texts of the switch (The switch for a session).
-    `hooks/core/saved.ts` has the words of `saved`, the reading of log lines,
-    the sums and the answer (What the pings saved, "The interface of `saved`").
+    `hooks/core/metrics.ts` has the words of `metrics`, the reading of log lines,
+    the sums and the answer (What the pings saved, "The interface of `metrics`").
   - `skills/agent-keepalive/SKILL.md`: the skill, `/agent-keepalive`.
   - `types/index.d.ts`: the plugin's `$.state` contract.
   - `tests/`: the tests, run by `claude plugin test agent-keepalive`.
@@ -47,8 +47,8 @@ gave its report writes when, and the reminder reads it.
     those of the reminder `tests/reminder-core-*.test.ts` and
     `tests/reminder-engine-*.test.ts`. Those of the switch are
     `tests/switch-core-*.test.ts` and `tests/switch-engine-*.test.ts`. Those of
-    what the pings saved are `tests/saved-core-*.test.ts` and
-    `tests/saved-engine-*.test.ts`.
+    what the pings saved are `tests/metrics-core-*.test.ts` and
+    `tests/metrics-engine-*.test.ts`.
 - `.claude-plugin/marketplace.json`: the marketplace listing.
 
 ## Terms
@@ -690,7 +690,7 @@ Only the first that applies is logged on that tick.
   `tool.call`, `turn.complete`, `command.run`, `prompt.submit` and the status
   line pass everything on unchanged, and the plugin makes no engine call but
   the version's read and the toast. It registers no tool, shows no reminder and
-  answers none of the reminder's command, the switch's and `saved`. A toast that
+  answers none of the reminder's command, the switch's and `metrics`. A toast that
   fails is ignored.
 
 **The wiring**
@@ -1055,12 +1055,12 @@ imports `COMMANDS` from `optimize.ts`.
 
 The core of the pings reads `CoreState.pingsOff` in `tick` and `warmCount`, and
 has `discardUnsent` (The frozen interface). `hooks/register.ts` has the wiring:
-the hook on `command.run` answers the switch before `saved`, the reminder's and
+the hook on `command.run` answers the switch before `metrics`, the reminder's and
 the optimize command.
 
 ## What the pings saved
 
-`/agent-keepalive saved` tells what the pings saved and what they cost, in this
+`/agent-keepalive metrics` tells what the pings saved and what they cost, in this
 session and in the last 30 days on this computer. It answers with no model
 call, and at once when no turn runs (The switch for a session). The number is
 measured: for each wait that it pinged, the plugin logs whether the helper read
@@ -1323,14 +1323,14 @@ the prompt.
 ### What the user sees
 
 Both names of the command work. The words are trimmed and cut at white space,
-and the first one must be exactly `saved`. The hook on `command.run` answers by
+and the first one must be exactly `metrics`. The hook on `command.run` answers by
 itself, without `next`: `{ text, isTextDisplayOnly: true }`. A copy that does
 nothing passes the command on, and the skill says that the plugin is not at
 work. With no state the answer is the switch's `NOT_READY`. With any word after
-`saved` it is `SAVED_TEXTS.HELP`, with nothing read:
+`metrics` it is `METRICS_TEXTS.HELP`, with nothing read:
 
     Nothing was changed. The form of this command:
-    /agent-keepalive saved: shows what the pings saved and what they cost
+    /agent-keepalive metrics: shows what the pings saved and what they cost
 
 The answer has two parts, this session and the last 30 days on this computer,
 for example:
@@ -1361,14 +1361,14 @@ nowhere. The last line is there when a part names a number. In a part:
 | no log file | `There is no log, so there is nothing to count.` |
 | a log, and no ping in it that ran | `No ping has run yet.`, or when some of the log is missing `No ping that ran is in what could be read.` |
 | the part's files cannot be read | no number: the log could not be read |
-| some of it is missing | a line, `SAVED_TEXTS.GAP` |
+| some of it is missing | a line, `METRICS_TEXTS.GAP` |
 
 Something is missing when a file cannot be read (also one over the engine's
 4 MiB limit), when a file is at its 5,000 lines, and when a line does not parse,
 has a time that no `Date` can hold, or lacks what its event must hold. A `ping`
 line of 0.1.x without counts lacks nothing. With no data folder the whole answer
-is `SAVED_TEXTS.NO_LOG`, and when the folder or the clock cannot be read,
-`SAVED_TEXTS.NOT_READ`.
+is `METRICS_TEXTS.NO_LOG`, and when the folder or the clock cannot be read,
+`METRICS_TEXTS.NOT_READ`.
 
 ### Which logs, and privacy
 
@@ -1382,21 +1382,21 @@ lines of the last 30 days, from the files written in that time. A wait that goes
 on over a `/clear` counts in the session that has its `return` line, with all
 its pings.
 
-### The interface of `saved`
+### The interface of `metrics`
 
-`agent-keepalive/hooks/core/saved.ts`, pure, as the other cores. It imports
+`agent-keepalive/hooks/core/metrics.ts`, pure, as the other cores. It imports
 `COMMANDS` from `optimize.ts`, and `readPrice` and `DEFAULT_CONFIG` from
 `index.ts`.
 
-- `LOG_LINES` (5000), `SAVED_WINDOW_MS` (30 days) and `SAVED_TEXTS`: `HELP`,
+- `LOG_LINES` (5000), `METRICS_WINDOW_MS` (30 days) and `METRICS_TEXTS`: `HELP`,
   `NO_LOG`, `NOT_READ`, `GAP`, `PRICES`.
-- `savedFormOf(command: string, args: string) -> 'saved' | 'help' | null`: null
+- `metricsFormOf(command: string, args: string) -> 'metrics' | 'help' | null`: null
   when it is not this command.
 - `Logs = { texts: string[]; unread: number }`: the text of each file of a part
   that was read, and how many could not be.
-- `savedText({ session: Logs, month: Logs, now }) -> string`: the answer.
+- `metricsText({ session: Logs, month: Logs, now }) -> string`: the answer.
 
-`hooks/saved.ts` has `savedReport($, folder, path)`, which reads the files with
+`hooks/metrics.ts` has `metricsReport($, folder, path)`, which reads the files with
 `$.fs.exists`, `$.fs.list` and `$.fs.read`. `hooks/register.ts` has the hooks on
 `command.run`, `turn.complete` and `session.end`.
 
@@ -1475,7 +1475,7 @@ reminder").
 `agent-keepalive/skills/agent-keepalive/SKILL.md`, with
 `disable-model-invocation: true` (only a person starts it, and no session
 carries its description) and
-`argument-hint: "optimize [days] | reminder [days|on|off] | off | on | saved"`.
+`argument-hint: "optimize [days] | reminder [days|on|off] | off | on | metrics"`.
 It names no `allowed-tools`: the user's permission rules decide about the tool.
 It is short plain English for Claude to follow. It holds no price, no default of
 Claude Code and not the order in which settings decide, because they go stale.
@@ -1486,14 +1486,14 @@ It must hold:
 - the words after the command (`$ARGUMENTS`), and what each first word does.
   With no word, or with another word, name the commands
   (`/agent-keepalive optimize [days]`, `/agent-keepalive reminder`,
-  `/agent-keepalive off`, `/agent-keepalive on` and `/agent-keepalive saved`)
+  `/agent-keepalive off`, `/agent-keepalive on` and `/agent-keepalive metrics`)
   and what they do, call no tool, stop;
 - the first word `reminder`: the plugin answers it itself, so when the skill
   gets it, the plugin is not at work in this session. Say so, with the version
   that it needs, 2.1.339 or later, and `/reload-plugins`, and stop;
 - the first word `off` or `on`: the same, and say that the pings were not
   changed;
-- the first word `saved`: the same, and give no number of its own;
+- the first word `metrics`: the same, and give no number of its own;
 - the number of days: the second word, passed to `look` as a number; none, no
   `days`. When it is not a whole number from 1 to 365, written in digits, say the
   range and stop. This is settled before any tool is looked for or called;
@@ -2635,18 +2635,18 @@ files are in `tests/` too, named without `.test.ts`.
 |---|---|---|---|
 | `$.agent.list` | No ping. missing: `$.agent.list missing: no ping, and no hook fails`. A wait whose helper ends is not measured, unless a tick saw its return. missing: `$.agent.list missing at the end of a helper: its wait is not measured` | The tick ends, the next one reads again. answers: `a list that cannot be read: no ping, and the next good one is read`. The end of a helper: as missing. answers: `a list that cannot be read at the end of a helper: its wait is not measured`, ``a list that cannot be read at the end of a run that no tick saw: a wait of the next run is not `whole` when its cache was lost`` | Not a list, or with a row that is `null`: no ping while it is so. answers: `a list that is no list: no ping, and the next good one is read`, `a row that is no agent: no ping while the list holds it, and the hooks return`. The end of a helper: as missing. answers: `a list that is no list at the end of a helper: its wait is not measured`, `a list that has a row that is no agent at the end of a helper: its wait is not measured`, ``a list that is no list at the end of a run that no tick saw: a wait of the next run is not `whole` when its cache was lost``, ``a list that has the helper no more at the end of a run that no tick saw: a wait of the next run is not `whole` when its cache was lost``. A field of another kind counts as absent. answers: `a last request that is null counts as absent: the other helper is pinged`, `a last request that is a number counts as absent: the other helper is pinged`, `a last request that is text counts as absent: the other helper is pinged`, `a last request that is a list counts as absent: the other helper is pinged`, `a row with a cache lifetime of another kind costs no other helper its give-up mark at a new start`, `a row with an agent type that is no text costs no other helper its give-up mark at a new start`, `a row with a last request's model that is no text costs no other helper its give-up mark at a new start`. With no numbers that can be used, the wait is `unknown`. answers: ``a row with a size that is text: its wait is `unknown`, and a new start resumes the state``, ``a row with a size with no end: its wait is `unknown`, and a new start resumes the state``, ``a row with sums that are no list: its wait is `unknown`, and a new start resumes the state``, ``a row with sums with a row that is nothing: its wait is `unknown`, and a new start resumes the state``, ``a row with sums with a count that is text: its wait is `unknown`, and a new start resumes the state``, ``a row with a last request's model that is no text: its wait is `unknown`, and a new start resumes the state`` |
 | `$.clock.every` | No tick, so no ping. missing: `$.clock.every missing: no ping, and no hook fails` | The same as missing. A timer that the engine refuses never fires. answers: `a timer that the engine refuses: no ping, and the start and the status line return` | The ticks go on. A second start in the same copy cannot cancel the old timer, and no ping is doubled. missing: `$.clock.every answers an object with no cancel for its timer: a second session start fails no hook, and no ping is doubled`, `$.clock.every answers nothing for its timer: a second session start fails no hook, and no ping is doubled`. A promise that rejects, from it or from `cancel`, is caught. missing: `$.clock.every answers a promise that rejects for its timer: the helper is pinged, and nothing is left unhandled`, `$.clock.every answers a timer whose cancel rejects: a second session start goes on, and nothing is left unhandled`, `$.clock.every answers a timer whose cancel rejects: a copy that another one replaced stops, and nothing is left unhandled` |
-| `$.clock.now` | No ping, no mark in the status line, no pop-up, and old logs stay. The reminder's command says that nothing was read or saved, `saved` that it could not read, and a look of the audit that it failed. `off` and `on` work, and ask for no new drawing. missing: `$.clock.now missing: no ping, and no hook fails`, `$.clock missing: no ping, and no hook fails`, `$.clock.now missing: the reminder command and a look say that they could not`, ``$.clock.now missing: `saved` says that it could not read``, ``$.clock.now missing: `off` and `on` do what they say, and the mark waits for the next drawing``, ``$.clock.now missing, with stored observations: `off` and `on` do what they say``. The end of a helper is not taken in: the next ticks say what became of its wait. At the session's end a wait that is still on gets no line. missing: ``$.clock.now missing at the end of a helper: the hook returns, and its wait is `unknown` once the clock answers``, `$.clock.now missing at the session's end: the hook returns, and only the line of a wait that is still on is lost` | As missing, for as long as it fails. After that the pings go on, also when it failed at the session's start: the observations are kept then, but for damaged ones, and the first tick takes out the old ones. answers: ``a clock that fails at the start alone, with stored observations: `off` and `on` work, and the helper is pinged``, `a clock that fails at a second start, with observations in the state alone: the pings go on`, `a clock that fails at the start: a damaged observation is left out at once, and an old one at the first tick`, `a clock that fails: the status line passes its text on, and the hook returns`, ``a clock that fails: `saved` says that it could not read, and the pings go on``, `a clock that fails at the end of a helper: the next ticks measure its wait, and no helper loses its give-up mark`, ``an end when the clock fails: a wait that goes on in the list is not `whole` when its cache was lost``, ``an end when the clock fails: a wait of the helper's next run is not `whole` when its cache was lost``, ``an end when the clock fails, before the first tick: a wait of the helper's next run is not `whole` when its cache was lost``, `a clock that fails at the session's end: the hook returns, and only the line of a wait that is still on is lost`. reminder-engine-command: `a clock that fails is said, and nothing is written`. A ping under way fails at its deadline. engine-review-6: `R6 tick clock failure is caught and the next tick runs (control)`, `a clock that fails just before the call: no call, and the ping fails at its deadline`, `R6 clock failure after the model answers ends quietly` | No finite number counts as a failed read. answers: `a clock that answers text for the time: no ping is sent, and the ticks go on`, `a clock that answers nothing for the time: no ping is sent, and the ticks go on`, `a clock that answers an object for the time: no ping is sent, and the ticks go on`, ``a clock that answers text at the start alone, with stored observations: `off` and `on` work, and the helper is pinged``, `a clock that answers no number: the reminder command says that nothing was saved, and writes nothing`, `a clock that answers no number: a look says that it failed, and writes no date of an audit`, ``a clock that answers text: `saved` says that it could not read, and the pings go on``, `a clock that answers text at the end of a helper: the next ticks measure its wait, and no helper loses its give-up mark`, `a clock that answers text at the session's end: the hook returns, and only the line of a wait that is still on is lost` |
+| `$.clock.now` | No ping, no mark in the status line, no pop-up, and old logs stay. The reminder's command says that nothing was read or saved, `metrics` that it could not read, and a look of the audit that it failed. `off` and `on` work, and ask for no new drawing. missing: `$.clock.now missing: no ping, and no hook fails`, `$.clock missing: no ping, and no hook fails`, `$.clock.now missing: the reminder command and a look say that they could not`, ``$.clock.now missing: `metrics` says that it could not read``, ``$.clock.now missing: `off` and `on` do what they say, and the mark waits for the next drawing``, ``$.clock.now missing, with stored observations: `off` and `on` do what they say``. The end of a helper is not taken in: the next ticks say what became of its wait. At the session's end a wait that is still on gets no line. missing: ``$.clock.now missing at the end of a helper: the hook returns, and its wait is `unknown` once the clock answers``, `$.clock.now missing at the session's end: the hook returns, and only the line of a wait that is still on is lost` | As missing, for as long as it fails. After that the pings go on, also when it failed at the session's start: the observations are kept then, but for damaged ones, and the first tick takes out the old ones. answers: ``a clock that fails at the start alone, with stored observations: `off` and `on` work, and the helper is pinged``, `a clock that fails at a second start, with observations in the state alone: the pings go on`, `a clock that fails at the start: a damaged observation is left out at once, and an old one at the first tick`, `a clock that fails: the status line passes its text on, and the hook returns`, ``a clock that fails: `metrics` says that it could not read, and the pings go on``, `a clock that fails at the end of a helper: the next ticks measure its wait, and no helper loses its give-up mark`, ``an end when the clock fails: a wait that goes on in the list is not `whole` when its cache was lost``, ``an end when the clock fails: a wait of the helper's next run is not `whole` when its cache was lost``, ``an end when the clock fails, before the first tick: a wait of the helper's next run is not `whole` when its cache was lost``, `a clock that fails at the session's end: the hook returns, and only the line of a wait that is still on is lost`. reminder-engine-command: `a clock that fails is said, and nothing is written`. A ping under way fails at its deadline. engine-review-6: `R6 tick clock failure is caught and the next tick runs (control)`, `a clock that fails just before the call: no call, and the ping fails at its deadline`, `R6 clock failure after the model answers ends quietly` | No finite number counts as a failed read. answers: `a clock that answers text for the time: no ping is sent, and the ticks go on`, `a clock that answers nothing for the time: no ping is sent, and the ticks go on`, `a clock that answers an object for the time: no ping is sent, and the ticks go on`, ``a clock that answers text at the start alone, with stored observations: `off` and `on` work, and the helper is pinged``, `a clock that answers no number: the reminder command says that nothing was saved, and writes nothing`, `a clock that answers no number: a look says that it failed, and writes no date of an audit`, ``a clock that answers text: `metrics` says that it could not read, and the pings go on``, `a clock that answers text at the end of a helper: the next ticks measure its wait, and no helper loses its give-up mark`, `a clock that answers text at the session's end: the hook returns, and only the line of a wait that is still on is lost` |
 | `$.clock.sleep` | The settings answer comes without the wait. missing: `$.clock.sleep missing: the settings answer comes without the wait` | The same. optimize-engine-settings: `answers also when the wait fails, and an audit does not wait` | The answer is not read. answers: `any value in its place changes nothing: the helper is pinged and warm, and the command goes on` |
 | `$.env.get` | Each variable counts as not read. The settings answer names them; with no configuration folder the audit reads no log. missing: `$.env.get missing: the settings answer names what was not read, and the helper is pinged` | The same. optimize-engine-privacy: `each read of the environment` | A value that is no text: the audit answers that it failed. answers: `an environment variable that is no text: only the audit says that it failed` |
-| `$.fs.exists` | `saved` says that it could not read. missing: ``$.fs.exists missing: `saved` says that it could not read, and the helper is pinged`` | The same. answers: ``a look for the folder that fails: `saved` says that it could not read, and the pings go on`` | Neither `true` nor `false` counts as a failed read. answers: ``a look for the folder that answers a number: `saved` says that it could not read, and the pings go on``, ``a look for the folder that answers nothing: `saved` says that it could not read, and the pings go on`` |
-| `$.fs.list` | Old logs stay, the audit answers that it failed, and `saved` that it could not read. missing: `$.fs.list missing: the helper is pinged, and only the audit is lost`, ``$.fs.list missing: `saved` says that it could not read, and the helper is pinged`` | Old logs stay; the audit counts the folder as not listed. engine-review-6: `R6 detached old log cleanup failure is caught (control)`. optimize-engine-read: `a folder that cannot be listed`. `saved` says that it could not read. answers: ``a listing that fails: `saved` says that it could not read, and the pings go on`` | Old logs stay. answers: `a listing that is no list: no log is removed, and the helper is pinged`. `saved` says that it could not read. answers: ``a listing that is no list: `saved` says that it could not read, and the pings go on``, ``a listing with a row that is no file: `saved` says that it could not read, and the pings go on``. The audit: optimize-engine-privacy: `an answer that the plugin does not expect: what that throws is caught by the hook alone` |
-| `$.fs.read` | A log counts as empty, so it holds the last lines written only. The audit and `saved` count the file as not read. missing: `$.fs.read missing: the helper is pinged, and the log keeps the last lines written`, `$.fs.read missing: an audit counts the logs that it cannot read`, ``$.fs.read missing: `saved` says that the log could not be read`` | The same. engine-rulings: `counts as empty: the write holds the new lines alone, and no toast`. optimize-engine-read: `a file that is gone since the look`. answers: ``a log that cannot be read: `saved` says so of each part`` | The log's new lines are lost, the audit answers that it failed, and `saved` counts the file as not read. answers: `a log that is read as no text: its lines are lost, and the helper is pinged`, ``a log that is no text: `saved` says so of each part``. missing: `$.fs.read answers no bytes: the audit says that it failed, and the helper is pinged` |
+| `$.fs.exists` | `metrics` says that it could not read. missing: ``$.fs.exists missing: `metrics` says that it could not read, and the helper is pinged`` | The same. answers: ``a look for the folder that fails: `metrics` says that it could not read, and the pings go on`` | Neither `true` nor `false` counts as a failed read. answers: ``a look for the folder that answers a number: `metrics` says that it could not read, and the pings go on``, ``a look for the folder that answers nothing: `metrics` says that it could not read, and the pings go on`` |
+| `$.fs.list` | Old logs stay, the audit answers that it failed, and `metrics` that it could not read. missing: `$.fs.list missing: the helper is pinged, and only the audit is lost`, ``$.fs.list missing: `metrics` says that it could not read, and the helper is pinged`` | Old logs stay; the audit counts the folder as not listed. engine-review-6: `R6 detached old log cleanup failure is caught (control)`. optimize-engine-read: `a folder that cannot be listed`. `metrics` says that it could not read. answers: ``a listing that fails: `metrics` says that it could not read, and the pings go on`` | Old logs stay. answers: `a listing that is no list: no log is removed, and the helper is pinged`. `metrics` says that it could not read. answers: ``a listing that is no list: `metrics` says that it could not read, and the pings go on``, ``a listing with a row that is no file: `metrics` says that it could not read, and the pings go on``. The audit: optimize-engine-privacy: `an answer that the plugin does not expect: what that throws is caught by the hook alone` |
+| `$.fs.read` | A log counts as empty, so it holds the last lines written only. The audit and `metrics` count the file as not read. missing: `$.fs.read missing: the helper is pinged, and the log keeps the last lines written`, `$.fs.read missing: an audit counts the logs that it cannot read`, ``$.fs.read missing: `metrics` says that the log could not be read`` | The same. engine-rulings: `counts as empty: the write holds the new lines alone, and no toast`. optimize-engine-read: `a file that is gone since the look`. answers: ``a log that cannot be read: `metrics` says so of each part`` | The log's new lines are lost, the audit answers that it failed, and `metrics` counts the file as not read. answers: `a log that is read as no text: its lines are lost, and the helper is pinged`, ``a log that is no text: `metrics` says so of each part``. missing: `$.fs.read answers no bytes: the audit says that it failed, and the helper is pinged` |
 | `$.fs.remove` | Old logs stay. missing: `$.fs.remove missing: old logs stay, and the helper is pinged` | The same. answers: `a removal that fails: the old log stays, and the helper is pinged` | The answer is not read. answers: `any value in its place changes nothing: the helper is pinged and warm, and the command goes on` |
-| `$.fs.write` | No log and no file of numbers. missing: `$.fs.write missing: the helper is pinged, and only the log is lost`, `$.fs.write missing at the session's end: the hook returns, and only the lines are lost` | The same, with one toast a session. engine-log: `a failed write: one toast for the session, and later pings still launch`. optimize-engine-file: `a write that fails leaves the report, which says so, and is not tried again` | The answer is not read. answers: `any value in its place changes nothing: the helper is pinged and warm, and the command goes on`. `saved` waits for a write that takes long. missing: `` `saved` typed while a line is being written counts that line`` |
+| `$.fs.write` | No log and no file of numbers. missing: `$.fs.write missing: the helper is pinged, and only the log is lost`, `$.fs.write missing at the session's end: the hook returns, and only the lines are lost` | The same, with one toast a session. engine-log: `a failed write: one toast for the session, and later pings still launch`. optimize-engine-file: `a write that fails leaves the report, which says so, and is not tried again` | The answer is not read. answers: `any value in its place changes nothing: the helper is pinged and warm, and the command goes on`. `metrics` waits for a write that takes long. missing: `` `metrics` typed while a line is being written counts that line`` |
 | `$.model.complete` | Nothing is sent; the ping counts as refused. missing: `$.model.complete missing: nothing is sent, and the ping counts as refused` | A refused ping. engine-refused: `a helper that is refused each time: a call at each tick, one refused line, then cold` | A failed ping, with the back-off. engine-failed: `a call that is aborted early logs timeout, and one that resolves in an unknown way logs other: other` |
 | `$.model.fork` | Cannot matter: the module calls no `fork`. It is listed for the `from` of the ping's call, whose cases are in the row above. missing: `with every call there, the helper is pinged, warm and logged` has no `fork` | Cannot happen: never called | Cannot happen: never called |
-| `$.process.hookEnv` | No log and no file of numbers, and `saved` says that no log is kept. missing: `$.process.hookEnv missing: the helper is pinged, and only the log is lost`, `$.process.hookEnv missing: an audit gives its report, with no file of numbers`, ``$.process.hookEnv missing: `saved` says that no log is kept`` | The same. answers: `an environment that cannot be read at the start: the helper is pinged, and nothing is written to disk`, `with no folder, nothing is written to disk after a /clear either`. optimize-engine-file: `with the hooks' environment "throws"` | The same. answers: `an environment that is answered with nothing at the start: the helper is pinged, and nothing is written to disk`, `an environment that is no text at the start: the helper is pinged, and nothing is written to disk`, `the hooks' environment with a folder that is no text: the report comes, and no file is written`. saved-engine-command: `a plugin with no data folder keeps no log` |
-| `$.session.id` | The plugin sits the session out. missing: `$.session.id missing: no ping, and no hook fails`, `$.session missing: no ping, and no hook fails`. Later: the state keeps its id, and `saved` reads the log of that id. missing: ``$.session.id missing after the start: `saved` still answers`` | At the start: sits out. answers: `one that cannot be read at the start: no ping, and the hooks return`. Later: the state keeps its id. engine-review-1: `a session id that cannot be read at a tick does not stop the ticks` | No non-empty text. At the start: sits out. answers: `one that is a number at the start: no ping, since no state of it could be resumed`, `one that is an object at the start: no ping, since no state of it could be resumed`, `one that is empty text at the start: no ping, since no state of it could be resumed`. Later: not taken. answers: `one of another shape at a tick is not taken: the state keeps its id, and the pings go on` |
+| `$.process.hookEnv` | No log and no file of numbers, and `metrics` says that no log is kept. missing: `$.process.hookEnv missing: the helper is pinged, and only the log is lost`, `$.process.hookEnv missing: an audit gives its report, with no file of numbers`, ``$.process.hookEnv missing: `metrics` says that no log is kept`` | The same. answers: `an environment that cannot be read at the start: the helper is pinged, and nothing is written to disk`, `with no folder, nothing is written to disk after a /clear either`. optimize-engine-file: `with the hooks' environment "throws"` | The same. answers: `an environment that is answered with nothing at the start: the helper is pinged, and nothing is written to disk`, `an environment that is no text at the start: the helper is pinged, and nothing is written to disk`, `the hooks' environment with a folder that is no text: the report comes, and no file is written`. metrics-engine-command: `a plugin with no data folder keeps no log` |
+| `$.session.id` | The plugin sits the session out. missing: `$.session.id missing: no ping, and no hook fails`, `$.session missing: no ping, and no hook fails`. Later: the state keeps its id, and `metrics` reads the log of that id. missing: ``$.session.id missing after the start: `metrics` still answers`` | At the start: sits out. answers: `one that cannot be read at the start: no ping, and the hooks return`. Later: the state keeps its id. engine-review-1: `a session id that cannot be read at a tick does not stop the ticks` | No non-empty text. At the start: sits out. answers: `one that is a number at the start: no ping, since no state of it could be resumed`, `one that is an object at the start: no ping, since no state of it could be resumed`, `one that is empty text at the start: no ping, since no state of it could be resumed`. Later: not taken. answers: `one of another shape at a tick is not taken: the state keeps its id, and the pings go on` |
 | `$.session.root` | No project: pings go on, and no agent type is held as unshared. missing: `$.session.root missing: the helper is pinged, in no known project` | The core keeps the project that it has. engine-project: `B4 B5 wiring reads root every tick after list, before store, retaining it on failure` | No text counts as a failed read. answers: `one that is no text is a failed read: the core keeps no project from it, and a give-up mark is resumed` |
 | `$.session.version` | The plugin does nothing. missing: `$.session.version and $.ui.toast missing: the plugin does nothing, and every hook passes on` | The same, with one toast. engine-version: `on a read that fails the plugin does nothing, with one toast that names 2.1.339` | The same. engine-version: `on an answer without a version the plugin does nothing, with one toast that names 2.1.339`, `on a version that is no release the plugin does nothing, with one toast that names 2.1.339` |
 | `$.settings.read` | Each source counts as not read, and the answer names them. missing: `$.settings.read missing: the settings answer names the sources that were not read` | The same. optimize-engine-privacy: `each read of the settings` | The engine refuses an answer that is no object. One that gets through counts as not set or not read. missing: `$.settings.read answers nothing: the settings answer still comes`, `$.settings.read answers a number: the settings answer still comes` |

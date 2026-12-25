@@ -2,7 +2,7 @@
 name: agent-keepalive
 description: An audit of the prompt cache settings, from the numbers in this computer's session logs, a reminder to run it, the pings off or on for one session, and what the pings saved.
 disable-model-invocation: true
-argument-hint: "optimize [days] | reminder [days|on|off] | off | on | saved"
+argument-hint: "optimize [days] | reminder [days|on|off] | off | on | metrics"
 ---
 The user typed `/agent-keepalive`. The words after it: $ARGUMENTS
 
@@ -13,8 +13,8 @@ Settle this from the words alone, before you call any tool. Where a line below s
 - The first word is exactly `optimize`: check the number of days first. It is the second word. With none, leave `days` out. If it is not a whole number from 1 to 365 written in digits (`0` and `ten` are not), say that range and stop: call no tool, and do not read a number into it. Else follow the steps below.
 - The first word is exactly `reminder`: the plugin answers this itself, so it is not at work in this session. Say so, and that it needs Claude Code 2.1.339 or later, or `/reload-plugins` after an update. Call no tool. Stop.
 - The first word is exactly `off` or `on`: the plugin answers this itself, so it is not at work in this session. Say so, that nothing was changed, and that it needs Claude Code 2.1.339 or later, or `/reload-plugins` after an update. Call no tool. Stop.
-- The first word is exactly `saved`: the plugin answers this itself, so it is not at work in this session. Say so, and that it needs Claude Code 2.1.339 or later, or `/reload-plugins` after an update. Give no number of your own. Call no tool. Stop.
-- No word, or any other first word: name the commands. `/agent-keepalive optimize [days]` finds where the prompt cache wastes tokens, and what would mend it. `/agent-keepalive reminder` says when the plugin reminds the user to do that; a number of days, `on` or `off` after it changes that. `/agent-keepalive off` stops the pings for this session, and `/agent-keepalive on` allows them again. `/agent-keepalive saved` shows what the pings saved and what they cost. Call no tool. Stop.
+- The first word is exactly `metrics`: the plugin answers this itself, so it is not at work in this session. Say so, and that it needs Claude Code 2.1.339 or later, or `/reload-plugins` after an update. Give no number of your own. Call no tool. Stop.
+- No word, or any other first word: name the commands. `/agent-keepalive optimize [days]` finds where the prompt cache wastes tokens, and what would mend it. `/agent-keepalive reminder` says when the plugin reminds the user to do that; a number of days, `on` or `off` after it changes that. `/agent-keepalive off` stops the pings for this session, and `/agent-keepalive on` allows them again. `/agent-keepalive metrics` shows what the pings saved and what they cost. Call no tool. Stop.
 
 ## The tool
 

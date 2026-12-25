@@ -1,7 +1,7 @@
-// the words and the answer of `/agent-keepalive saved`: pure. no `$`, no
+// the words and the answer of `/agent-keepalive metrics`: pure. no `$`, no
 // clock, no I/O. it reads the plugin's own log lines, as the wiring hands them
 // over, and adds up what they measured. docs/design.md, "What the pings
-// saved", is the specification, and "The interface of `saved`" there lists the
+// saved", is the specification, and "The interface of `metrics`" there lists the
 // exports.
 import { COMMANDS } from './optimize'
 import { DEFAULT_CONFIG, readPrice } from './index'
@@ -10,24 +10,24 @@ import type { Kept } from './index'
 /** a log file keeps its last lines, this many */
 export const LOG_LINES = 5000
 /** how far back the second part looks */
-export const SAVED_WINDOW_MS = 30 * 86_400_000
+export const METRICS_WINDOW_MS = 30 * 86_400_000
 
-export const SAVED_TEXTS = {
+export const METRICS_TEXTS = {
   HELP:
     'Nothing was changed. The form of this command:\n' +
-    '/agent-keepalive saved: shows what the pings saved and what they cost',
+    '/agent-keepalive metrics: shows what the pings saved and what they cost',
   NO_LOG: 'The plugin keeps no log here, so what the pings saved is not known.',
   NOT_READ: 'The plugin could not read its log, so what the pings saved is not known. Try again.',
   GAP: 'Some of the log is missing or cannot be read, so these numbers are not complete.',
   PRICES: 'Counted as input tokens at API prices.',
 }
 
-/** null when it is not this command; 'help' for any word after `saved` */
-export function savedFormOf(command: string, args: string): 'saved' | 'help' | null {
+/** null when it is not this command; 'help' for any word after `metrics` */
+export function metricsFormOf(command: string, args: string): 'metrics' | 'help' | null {
   if (!COMMANDS.includes(command)) return null
   const words = args.trim().split(/\s+/)
-  if (words[0] !== 'saved') return null
-  return words.length === 1 ? 'saved' : 'help'
+  if (words[0] !== 'metrics') return null
+  return words.length === 1 ? 'metrics' : 'help'
 }
 
 /** the log files of one window: the text of each that was read, and how many could not be */
@@ -177,7 +177,7 @@ function part(heading: string, logs: Logs, from: number): { text: string; hasTok
   }
   const read = readLogs(logs)
   const sum = sumOf(read, from)
-  const gap = read.isGap ? [SAVED_TEXTS.GAP] : []
+  const gap = read.isGap ? [METRICS_TEXTS.GAP] : []
   if (sum.waits === 0) {
     const nothing = read.isGap ? 'No ping that ran is in what could be read.' : 'No ping has run yet.'
     const unmeasured = 'Pings were sent, and no wait that had one is measured yet. What they saved is not known.'
@@ -201,8 +201,8 @@ function part(heading: string, logs: Logs, from: number): { text: string; hasTok
 }
 
 /** the answer: this session from its own log, then the last 30 days from every log */
-export function savedText({ session, month, now }: { session: Logs; month: Logs; now: number }): string {
-  const parts = [part('This session', session, -Infinity), part('Last 30 days on this computer', month, now - SAVED_WINDOW_MS)]
-  const tail = parts.some(one => one.hasTokens) ? [SAVED_TEXTS.PRICES] : []
+export function metricsText({ session, month, now }: { session: Logs; month: Logs; now: number }): string {
+  const parts = [part('This session', session, -Infinity), part('Last 30 days on this computer', month, now - METRICS_WINDOW_MS)]
+  const tail = parts.some(one => one.hasTokens) ? [METRICS_TEXTS.PRICES] : []
   return [...parts.map(one => one.text), ...tail].join('\n\n')
 }

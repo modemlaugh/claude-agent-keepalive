@@ -8,7 +8,7 @@ import type { Calibration, CoreState } from '../types'
 import { register } from '../hooks/register'
 import { TEXTS } from '../hooks/core/optimize'
 import { REMINDER_TEXTS } from '../hooks/core/reminder'
-import { SAVED_TEXTS } from '../hooks/core/saved'
+import { METRICS_TEXTS } from '../hooks/core/metrics'
 import { SWITCH_TEXTS } from '../hooks/core/session-switch'
 import {
   OPUS, PLUGIN, SECOND, T0, ZERO_READ, answer, at, callsOf, coreState, emptyReply, endSession, logLines, row, session,
@@ -417,7 +417,7 @@ async function waiting($: Engine, on: On, more: Record<string, unknown> = {}) {
   return w
 }
 
-describe('`saved`', () => {
+describe('`metrics`', () => {
   for (const [name, call, instead] of [
     ['a clock that fails', 'clock.now', DENY],
     ['a clock that answers text', 'clock.now', { value: 'soon' }],
@@ -428,10 +428,10 @@ describe('`saved`', () => {
     ['a listing that is no list', 'fs.list', { value: 7 }],
     ['a listing with a row that is no file', 'fs.list', { value: [null] }],
   ] as const) {
-    test(`${name}: \`saved\` says that it could not read, and the pings go on`, WATCHED, async ($, on) => {
+    test(`${name}: \`metrics\` says that it could not read, and the pings go on`, WATCHED, async ($, on) => {
       const w = await waiting($, on)
       w.instead.set(call, instead)
-      expect(await command($, 'saved')).toBe(SAVED_TEXTS.NOT_READ)
+      expect(await command($, 'metrics')).toBe(METRICS_TEXTS.NOT_READ)
       w.instead.delete(call)
       await at(w, 545 * SECOND)
       expect(callsOf(w, 'helper-a')).toHaveLength(2)
@@ -440,10 +440,10 @@ describe('`saved`', () => {
   }
 
   for (const [name, instead] of [['cannot be read', DENY], ['is no text', { value: { text: 'x' } }]] as const) {
-    test(`a log that ${name}: \`saved\` says so of each part`, WATCHED, async ($, on) => {
+    test(`a log that ${name}: \`metrics\` says so of each part`, WATCHED, async ($, on) => {
       const w = await waiting($, on)
       w.instead.set('fs.read', instead)
-      const text = await command($, 'saved')
+      const text = await command($, 'metrics')
       expect(text.split('The log could not be read, so what the pings saved is not known.')).toHaveLength(3)
       expect(failedHooks(w)).toEqual([])
     })
