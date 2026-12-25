@@ -24,8 +24,10 @@
 #
 # A file that TruffleHog says it could not read whole refuses the push too: an
 # archive that it did not finish in time, or a file that it took for an archive.
-# It does not say so of an archive that needs a password or lacks its end, so
-# the hook does not know of these.
+#
+# TruffleHog skips some files and says nothing, so the hook does not know of
+# them: pictures, PDFs, fonts, sound, video and compiled programs, and archives
+# that need a password or lack their end. Look at such a file yourself.
 set -eu
 
 die() {
@@ -228,8 +230,12 @@ done <"$work/unique"
 if [ "$scanned" -gt 0 ]; then
   scan new "$work/new-found"
   # TruffleHog exits 0 also when it could not read a file whole. Its log has a
-  # line then, and each line that is not information counts.
-  grep -v -e '^{"level":"info-' -e '^$' "$work/report.err" >"$work/unread" || [ $? -eq 1 ] ||
+  # line then, and each line that is not information counts, but for two: on a
+  # very busy computer it cannot always clean up its own temporary files.
+  grep -v -e '^{"level":"info-' -e '^$' \
+    -e '"msg":"error cleaning temp artifacts"' \
+    -e '"msg":"error cleaning temporary artifacts"' \
+    "$work/report.err" >"$work/unread" || [ $? -eq 1 ] ||
     die "cannot read TruffleHog's log; the push is refused."
   # For each whole file with a finding: each parent's version of that path.
   awk -F "$tab" '$2 ~ /^n/ { print $1 "\t" substr($2, 2) }' "$work/new-found" >"$work/flagged" ||

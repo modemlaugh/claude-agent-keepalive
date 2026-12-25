@@ -314,6 +314,25 @@ PATH="$c/bin:$PATH"
 expect unread 'archive that TruffleHog does not finish in time' origin fix/unfinished
 PATH=$path
 
+# Lines in its log that are about no file: on a very busy computer it cannot
+# always clean up its temporary files. The real scanner, with these lines.
+new_case
+git checkout -q -b feature/busy
+mkdir "$c/bin"
+echo one >one && commit_file one 'one'
+cat >"$c/bin/trufflehog" <<EOF
+#!/bin/sh
+'$(command -v trufflehog)' "\$@" || exit
+for what in temp temporary; do
+  printf '{"level":"error","logger":"trufflehog","msg":"error cleaning %s artifacts","error":"error getting jobs PIDs: cannot allocate memory"}\n' "\$what" >&2
+done
+EOF
+chmod +x "$c/bin/trufflehog"
+path=$PATH
+PATH="$c/bin:$PATH"
+expect passes 'clean push when TruffleHog cannot clean up after itself' origin feature/busy
+PATH=$path
+
 # Archives in archives: past its own limit of depth it says nothing.
 new_case
 git checkout -q -b fix/nested
