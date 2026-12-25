@@ -454,6 +454,48 @@ class LiveCheck(unittest.TestCase):
         self.assertLess(time.monotonic() - before, 20)
         self.assertIn('did not end', run['problem'])
 
+    # python 3.15 can raise TimeoutExpired long before the limit, for a process that has ended.
+    def test_a_timeout_that_comes_too_early_is_none(self):
+        live = self.module()
+        wait = subprocess.Popen.wait
+        early = []
+
+        def too_early(process, timeout=None):
+            if len(early) < 3:
+                early.append(timeout)
+                raise subprocess.TimeoutExpired(process.args, timeout)
+            return wait(process, timeout)
+
+        process = subprocess.Popen(['sleep', '0.3'])
+        with mock.patch.object(subprocess.Popen, 'wait', too_early):
+            self.assertTrue(live.ended_in_time(process, 20))
+        self.assertEqual((len(early), process.returncode), (3, 0))
+        self.assertTrue(all(0 < timeout <= 20 for timeout in early))
+
+    def test_only_the_clock_says_that_the_time_is_over(self):
+        live = self.module()
+        process = subprocess.Popen(['sleep', '20'])
+        self.addCleanup(process.wait)
+        self.addCleanup(process.kill)
+        began = time.monotonic()
+        self.assertFalse(live.ended_in_time(process, 0.5))
+        self.assertGreaterEqual(time.monotonic() - began, 0.5)
+
+    def test_a_session_with_a_timeout_that_comes_too_early_has_its_numbers(self):
+        live = self.module()
+        wait = subprocess.Popen.wait
+        early = []
+
+        def too_early(process, timeout=None):
+            if not early:
+                early.append(timeout)
+                raise subprocess.TimeoutExpired(process.args, timeout)
+            return wait(process, timeout)
+
+        with mock.patch.object(subprocess.Popen, 'wait', too_early):
+            self.assertFalse(live.run_session(str(self.fake), live.EVERY, self.tmp / 'every-tool', dict(self.env)))
+        self.assertEqual(len(early), 1)
+
     def test_a_session_that_cannot_be_started(self):
         run = self.module().session(str(self.tmp / 'none'), self.module().EVERY, self.tmp, {})
         self.assertIn('could not be run', run['problem'])
