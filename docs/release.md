@@ -12,6 +12,7 @@ GitHub Release, and the `stable` branch moved to the tag. Installs follow
 | What | Runs on |
 |---|---|
 | Tests and validator in CI | the version that `package.json` names; `npm test` and `npm run validate` use it too |
+| Checks of each new version, `new-claude-code.yml` | the newest Claude Code on npm, every six hours |
 | Tests on the release | the newest Claude Code, as installed: `claude plugin test agent-keepalive` |
 | Live check, `bin/live-check.sh` | the newest Claude Code, and the oldest supported one |
 | Install check, `bin/test-install.sh` | the newest Claude Code |
@@ -37,6 +38,11 @@ The oldest supported version is `MIN_VERSION` in
    # the oldest supported one
    CLAUDE_CONFIG_DIR=<folder> bin/live-check.sh <claude binary>
    ```
+
+   Then see that new Claude Code versions are still checked: `gh workflow list
+   --all` shows `New Claude Code` as active. GitHub turns a schedule off after 60
+   days without activity in the repository; `gh workflow enable
+   new-claude-code.yml` turns it on again.
 
 3. **README.** In the Status part of `README.md`, set the version, the
    oldest supported version, and the versions that this release was tested

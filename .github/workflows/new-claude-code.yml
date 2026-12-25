@@ -1,0 +1,169 @@
+name: New Claude Code
+
+# runs the plugin's checks on each new version of claude code, and opens one
+# issue for a version on which a check fails. it needs no login and calls no
+# model: whether the pings still keep a real cache is the live check's to say
+# (CONTRIBUTING.md, "The live check").
+on:
+  schedule:
+    # an odd minute: most schedules start on the hour
+    - cron: "41 */6 * * *"
+  workflow_dispatch:
+    inputs:
+      version:
+        description: "The version to check, as 2.1.358 (empty: the newest)"
+        default: ""
+
+permissions:
+  contents: read
+
+# one at a time: two runs could each open an issue for the same version
+concurrency:
+  group: new-claude-code
+  cancel-in-progress: false
+
+jobs:
+  version:
+    name: version
+    # not in a copy of the repository
+    if: github.repository == 'modemlaugh/claude-agent-keepalive'
+    runs-on: ubuntu-latest
+    timeout-minutes: 10
+    outputs:
+      version: ${{ steps.version.outputs.version }}
+      passed: ${{ steps.record.outputs.cache-hit }}
+    steps:
+      - name: Find the version
+        id: version
+        env:
+          GIVEN: ${{ inputs.version }}
+        run: |
+          version=${GIVEN:-$(npm view @anthropic-ai/claude-code version)}
+          if ! [[ $version =~ ^[0-9]+\.[0-9]+\.[0-9]+$ ]]; then
+            echo "not a version of three numbers with dots" >&2
+            exit 1
+          fi
+          # the page of the run names the version
+          echo "Claude Code $version" | tee -a "$GITHUB_STEP_SUMMARY"
+          echo "version=$version" >> "$GITHUB_OUTPUT"
+      # the record of a pass is a cache entry with the version and the commit
+      # in its name. only its name is looked at: nothing is unpacked
+      - name: Look for a recorded pass
+        id: record
+        uses: actions/cache/restore@55cc8345863c7cc4c66a329aec7e433d2d1c52a9 # v6.1.0
+        with:
+          path: claude-code-passed
+          key: claude-code-passed-${{ steps.version.outputs.version }}-${{ github.sha }}
+          lookup-only: true
+
+  # runs the new version, so its token only reads
+  check:
+    name: check
+    needs: version
+    if: needs.version.outputs.passed != 'true'
+    runs-on: ubuntu-latest
+    timeout-minutes: 45
+    outputs:
+      failed: ${{ steps.failed.outputs.names }}
+    steps:
+      - name: Check out the repository with its tags
+        uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+          fetch-depth: 0
+      - name: Set up Node.js
+        uses: actions/setup-node@8fccf151e3ba8038c300f83b40c8fd1e94f9c5ce # v7.2.0
+        with:
+          node-version: lts/*
+      - name: Install the dependencies
+        run: npm ci
+      # outside the lock file on purpose: it is the version to check
+      - name: Put the version in place of the pinned one
+        env:
+          VERSION: ${{ needs.version.outputs.version }}
+        run: | # zizmor: ignore[adhoc-packages]
+          npm install --no-save --no-audit --no-fund "@anthropic-ai/claude-code@$VERSION"
+          echo "$PWD/node_modules/.bin" >> "$GITHUB_PATH"
+      # each check runs, also after one that failed. a check that hangs fails
+      - name: Start the version
+        id: start
+        continue-on-error: true
+        timeout-minutes: 5
+        env:
+          VERSION: ${{ needs.version.outputs.version }}
+        run: |
+          found=$(claude --version)
+          echo "$found"
+          [ "$found" = "$VERSION (Claude Code)" ]
+      - name: Validate the plugin
+        id: plugin-validator
+        continue-on-error: true
+        timeout-minutes: 5
+        run: claude plugin validate agent-keepalive
+      - name: Validate the marketplace
+        id: marketplace-validator
+        continue-on-error: true
+        timeout-minutes: 5
+        run: claude plugin validate .
+      - name: Run the plugin's tests
+        id: plugin-tests
+        continue-on-error: true
+        timeout-minutes: 15
+        run: claude plugin test agent-keepalive
+      - name: Install the released plugin, start it and update it
+        id: install-check
+        continue-on-error: true
+        timeout-minutes: 10
+        run: bin/test-install.sh "$(git describe --tags --abbrev=0 --match 'v[0-9]*' origin/stable)"
+      - name: Name the failed checks
+        id: failed
+        env:
+          START: ${{ steps.start.outcome }}
+          PLUGIN_VALIDATOR: ${{ steps.plugin-validator.outcome }}
+          MARKETPLACE_VALIDATOR: ${{ steps.marketplace-validator.outcome }}
+          PLUGIN_TESTS: ${{ steps.plugin-tests.outcome }}
+          INSTALL_CHECK: ${{ steps.install-check.outcome }}
+        run: |
+          failed=()
+          [ "$START" = success ] || failed+=(start)
+          [ "$PLUGIN_VALIDATOR" = success ] || failed+=(plugin-validator)
+          [ "$MARKETPLACE_VALIDATOR" = success ] || failed+=(marketplace-validator)
+          [ "$PLUGIN_TESTS" = success ] || failed+=(plugin-tests)
+          [ "$INSTALL_CHECK" = success ] || failed+=(install-check)
+          echo "names=${failed[*]}" >> "$GITHUB_OUTPUT"
+          if [ ${#failed[@]} -gt 0 ]; then
+            echo "failed: ${failed[*]}" >&2
+            exit 1
+          fi
+          touch claude-code-passed
+      - name: Record the pass
+        uses: actions/cache/save@55cc8345863c7cc4c66a329aec7e433d2d1c52a9 # v6.1.0
+        with:
+          path: claude-code-passed
+          key: claude-code-passed-${{ needs.version.outputs.version }}-${{ github.sha }}
+
+  # the one job that may write issues. it installs nothing, and takes from the
+  # job before only the names of the checks, which the script holds to its list
+  report:
+    name: report
+    needs: [version, check]
+    if: ${{ !cancelled() && needs.check.outputs.failed != '' }}
+    runs-on: ubuntu-latest
+    timeout-minutes: 10
+    permissions:
+      contents: read
+      issues: write
+    steps:
+      - name: Check out the repository
+        uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+      - name: Open an issue, unless there is one
+        env:
+          GH_TOKEN: ${{ github.token }}
+          VERSION: ${{ needs.version.outputs.version }}
+          FAILED: ${{ needs.check.outputs.failed }}
+          RUN: ${{ github.server_url }}/${{ github.repository }}/actions/runs/${{ github.run_id }}
+        run: |
+          read -ra names <<< "$FAILED"
+          bin/report-version.sh "$VERSION" "$RUN" "${names[@]}"

@@ -61,6 +61,7 @@ bin/test-typecheck.sh         # declaration and committed-tip regression tests
 bin/test-check-private.sh     # the private pattern tests
 bin/test-pre-push.sh          # the push hook's tests (needs TruffleHog)
 bin/test-live-check.sh        # the live check's tests (no session, no login)
+bin/test-report-version.sh    # the tests of the issue for a new Claude Code version
 ```
 
 `bin/typecheck.sh` checks the plugin's hooks, declaration files and tests, and
@@ -70,8 +71,8 @@ session, so CI cannot run it. Run it before each push (the push hook does).
 Set `CLAUDE_CODE_TYPES` to the path of `claude-code.d.ts` to use another copy.
 
 CI runs the pre-commit hooks, the plugin and marketplace validators, the
-plugin's tests and the live check's tests on every pull request, and TruffleHog
-on every push and pull request.
+plugin's tests, the live check's tests and the tests of `bin/report-version.sh`
+on every pull request, and TruffleHog on every push and pull request.
 
 ## The live check
 
@@ -105,6 +106,31 @@ gave no answer. For example, a helper did not do its steps, the computer slept,
 or a new version gives its numbers in a form that the script does not know. The
 line says why, and the files of the runs are in the folder that the script
 names.
+
+## New Claude Code versions
+
+Every six hours the `New Claude Code` workflow looks for a new version of Claude
+Code on npm. On a version that has not passed yet on the newest commit of
+`main`, it sees that the version starts, and runs both validators, the plugin's
+tests and the install check (`bin/test-install.sh`, on the released plugin). To
+check a version of your choice, start it by hand: on GitHub under Actions, "New
+Claude Code", "Run workflow".
+
+When a check fails, the workflow opens an issue, "Claude Code <version>: checks
+fail", which names the checks and links the run. It opens one for each version at
+most, also after you close it. A fault of the network can fail the install check,
+so check the version once more first. The workflow does that by itself every six
+hours, but only while the version is the newest one. After that, start it by hand
+with the version: a run on another version says nothing about this one. When the
+version changed something that the plugin uses, change the plugin in a pull
+request, and make a release, since installs follow `stable`.
+
+A run that is red with no issue did not get as far as the checks (npm did not
+answer, for example), or could not open the issue. The next run tries again. When
+that one is red too, read its log.
+
+The workflow has no login, so it cannot see whether the pings still keep a real
+cache. The live check above can: run it on the new version too.
 
 ## Run the evals
 

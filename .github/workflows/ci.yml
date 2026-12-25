@@ -74,6 +74,8 @@ jobs:
         run: npx claude plugin test agent-keepalive
       - name: Run the live check's tests (no session, no login)
         run: bin/test-live-check.sh
+      - name: Run the tests of the report on a new Claude Code version
+        run: bin/test-report-version.sh
 
   private-patterns:
     name: private patterns
