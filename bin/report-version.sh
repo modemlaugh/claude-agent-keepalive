@@ -3,8 +3,8 @@
 # workflow .github/workflows/new-claude-code.yml runs it, with its own token.
 #
 # usage: bin/report-version.sh <version> <url of the run> <failed check>...
-#   a failed check is plugin-validator, marketplace-validator, plugin-tests or
-#   install-check.
+#   a failed check is start, plugin-validator, marketplace-validator,
+#   plugin-tests or install-check.
 #
 # it opens none when the workflow has opened an issue with the same title
 # before, open or closed. so each version gets one issue at most. an issue
@@ -35,6 +35,7 @@ checks=''
 for name in "$@"; do
   # shellcheck disable=SC2016 # the backticks are the issue's
   case $name in
+    start) text='its start (`claude --version` names the version)' ;;
     plugin-validator) text='the plugin validator (`claude plugin validate agent-keepalive`)' ;;
     marketplace-validator) text='the marketplace validator (`claude plugin validate .`)' ;;
     plugin-tests) text="the plugin's tests (\`claude plugin test agent-keepalive\`)" ;;
@@ -62,4 +63,4 @@ gh issue create --repo "$GITHUB_REPOSITORY" --title "$title" --body "On Claude C
 $checks
 The run: $run
 
-The workflow checks this version again every six hours until it passes, and opens no second issue for it. A fault of the network can fail the install check: look whether a later run passed." || exit 1
+The workflow checks this version again every six hours, but only while it is the newest one on npm. It opens no second issue for it. A fault of the network can fail the install check. To check this version again, start the workflow by hand with $version: only a run that names $version says something about it." || exit 1

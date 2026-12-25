@@ -111,20 +111,23 @@ names.
 
 Every six hours the `New Claude Code` workflow looks for a new version of Claude
 Code on npm. On a version that has not passed yet on the newest commit of
-`main`, it runs both validators, the plugin's tests and the install check
-(`bin/test-install.sh`, on the released plugin). To check a version of your
-choice, start it by hand: on GitHub under Actions, "New Claude Code", "Run
-workflow".
+`main`, it sees that the version starts, and runs both validators, the plugin's
+tests and the install check (`bin/test-install.sh`, on the released plugin). To
+check a version of your choice, start it by hand: on GitHub under Actions, "New
+Claude Code", "Run workflow".
 
 When a check fails, the workflow opens an issue, "Claude Code <version>: checks
 fail", which names the checks and links the run. It opens one for each version at
-most, also after you close it. It checks the version again every six hours until
-it passes, so look first whether a later run passed. When the version changed
-something that the plugin uses, change the plugin in a pull request, and
-make a release, since installs follow `stable`.
+most, also after you close it. A fault of the network can fail the install check,
+so check the version once more first. The workflow does that by itself every six
+hours, but only while the version is the newest one. After that, start it by hand
+with the version: a run on another version says nothing about this one. When the
+version changed something that the plugin uses, change the plugin in a pull
+request, and make a release, since installs follow `stable`.
 
-A run that is red with no issue did not get as far as the checks: npm did not
-answer, for example. The next run tries again.
+A run that is red with no issue did not get as far as the checks (npm did not
+answer, for example), or could not open the issue. The next run tries again. When
+that one is red too, read its log.
 
 The workflow has no login, so it cannot see whether the pings still keep a real
 cache. The live check above can: run it on the new version too.

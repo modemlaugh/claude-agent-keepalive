@@ -105,15 +105,16 @@ class Report(unittest.TestCase):
         self.assertIn('- the install check (`bin/test-install.sh`)', lines)
         self.assertEqual(sum(line.startswith('- ') for line in lines), 2)
         self.assertIn(RUN, created['--body'])
+        self.assertIn('start the workflow by hand with 2.1.400', created['--body'])
 
     def test_each_check_has_its_own_line(self):
         found = set()
-        for name in ('plugin-validator', 'marketplace-validator', 'plugin-tests', 'install-check'):
+        for name in ('start', 'plugin-validator', 'marketplace-validator', 'plugin-tests', 'install-check'):
             body = self.opens(self.report('2.1.400', RUN, name))['--body']
             items = [line for line in body.splitlines() if line.startswith('- ')]
             self.assertEqual(len(items), 1)
             found.update(items)
-        self.assertEqual(len(found), 4)
+        self.assertEqual(len(found), 5)
 
     def test_an_open_issue_with_the_title_is_enough(self):
         self.opens_none(self.report('2.1.400', RUN, 'plugin-tests', issues=[issue()]))
