@@ -21,9 +21,12 @@ actionlint, zizmor and a pinned TruffleHog) the first time it runs. The commit
 hook runs the pre-commit hooks on the staged files. The push hook scans every
 commit about to be pushed with TruffleHog (its message, and the whole of each
 file it adds or changes, text or binary), then type-checks each pushed tip
-as committed; it refuses the push on a finding or a type error. A commit that removes a
-secret, or changes other lines of a file that already holds one, is not
-refused.
+as committed. It refuses the push on a finding, on a file that TruffleHog could
+not read whole, and on a type error. A commit that removes a secret, or changes
+other lines of a file that already holds one, is not refused. TruffleHog skips
+pictures, PDFs, fonts, sound, video and compiled programs, and archives that
+need a password or lack their end, without a word: look at such a file yourself
+before you push it.
 
 Before that scan, the push hook looks for private matter in what the push would
 publish: the messages, the authors' and committers' addresses, the added lines

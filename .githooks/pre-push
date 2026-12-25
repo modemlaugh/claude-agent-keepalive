@@ -21,6 +21,13 @@
 # when no parent's version of that file holds the same secret: a commit that
 # removes a secret, or changes other lines of a file that already holds one,
 # can be pushed. The scan is offline: nothing leaves this machine.
+#
+# A file that TruffleHog says it could not read whole refuses the push too: an
+# archive that it did not finish in time, or a file that it took for an archive.
+#
+# TruffleHog skips some files and says nothing, so the hook does not know of
+# them: pictures, PDFs, fonts, sound, video and compiled programs, and archives
+# that need a password or lack their end. Look at such a file yourself.
 set -eu
 
 die() {
@@ -113,13 +120,22 @@ dump_commit() {
   done <"$work/meta/$2"
 }
 
+# TruffleHog on the files or folders "$@", with what it leaves out by itself:
+# - findings that it takes for false positives: a real secret can hold a word;
+# - archives nested deeper than 5, or larger than 2 GB: it skips them and says
+#   nothing. The time limit still ends the scan of one that never ends.
+scanner() {
+  trufflehog filesystem --no-update --no-verification \
+    --results=verified,unverified,unknown,filtered_unverified \
+    --archive-max-depth=100 --archive-max-size=1TB --archive-timeout=10m "$@"
+}
+
 # scans the folder $work/$1, and writes one line for each finding into $2:
 #   <commit number> TAB <file> TAB <detector> TAB <the secret's identity>
 # where the identity is the detector's type and the secret, in three fields.
 scan() {
   status=0
-  (cd -- "$work/$1" && trufflehog filesystem --no-update --no-verification \
-    --results=verified,unverified,unknown --json .) \
+  (cd -- "$work/$1" && scanner --json .) \
     >"$work/report" 2>"$work/report.err" </dev/null || status=$?
   if [ "$status" -ne 0 ]; then
     cat "$work/report.err" >&2
@@ -143,6 +159,24 @@ scan() {
       $1 = k OFS substr(f, 1, RLENGTH)
       print
     }' "$work/found" >"$2" || die "cannot read TruffleHog's report; the push is refused."
+}
+
+# finds file $2 of commit number $1, as the scan names them: sets commit, ref
+# and what (the file's path, or that it is the message and the added lines).
+locate() {
+  case $1 in
+    '' | *[!0-9]*) line='' ;;
+    *) line=$(sed -n "${1}p" "$work/unique") ;;
+  esac
+  [ -n "$line" ] || line='(unknown) (unknown)'
+  commit=${line%% *}
+  ref=${line#* }
+  if [ "$2" = m ]; then
+    what='its message or the lines it adds'
+  else
+    what=$(awk -F "$tab" -v i="${2#n}" '$1 == i { print $4 }' "$work/meta/$1" 2>/dev/null) || what=''
+  fi
+  what=${what:-a file}
 }
 
 # --- the commits to scan ---------------------------------------------------
@@ -192,8 +226,17 @@ done <"$work/unique"
 
 : >"$work/new-found"
 : >"$work/old-found"
+: >"$work/unread"
 if [ "$scanned" -gt 0 ]; then
   scan new "$work/new-found"
+  # TruffleHog exits 0 also when it could not read a file whole. Its log has a
+  # line then, and each line that is not information counts, but for two: on a
+  # very busy computer it cannot always clean up its own temporary files.
+  grep -v -e '^{"level":"info-' -e '^$' \
+    -e '"msg":"error cleaning temp artifacts"' \
+    -e '"msg":"error cleaning temporary artifacts"' \
+    "$work/report.err" >"$work/unread" || [ $? -eq 1 ] ||
+    die "cannot read TruffleHog's log; the push is refused."
   # For each whole file with a finding: each parent's version of that path.
   awk -F "$tab" '$2 ~ /^n/ { print $1 "\t" substr($2, 2) }' "$work/new-found" >"$work/flagged" ||
     die "cannot compare the findings; the push is refused."
@@ -230,31 +273,34 @@ awk -F "$tab" -v OFS="$tab" '
 sort -t "$tab" -u -k1,1n -k2,2 -k3,3 "$work/counted" >"$work/refused" ||
   die "cannot compare the findings; the push is refused."
 
+if [ -s "$work/unread" ]; then
+  LC_ALL=C sed -nE 's/.*"path":"(\.\/)?([0-9]+)\/([mn][0-9]*)".*/\2 \3/p' "$work/unread" |
+    sort -u >"$work/unread-files"
+  while read -r k file; do
+    locate "$k" "$file"
+    echo "pre-push: TruffleHog could not read all of commit $commit ($ref): $what" >&2
+  done <"$work/unread-files"
+  # a line that names no file is shown as it is
+  grep -vE '"path":"(\./)?[0-9]+/[mn][0-9]*"' "$work/unread" >&2 || true
+fi
+
 if [ -s "$work/refused" ]; then
   # TruffleHog's own report of the files with a finding that counts.
   awk -F "$tab" '{ print $1 "/" $2 }' "$work/refused" | sort -u >"$work/shown"
   shown=$(cat "$work/shown")
   # shellcheck disable=SC2086 # one file name per word
-  (cd -- "$work/new" && trufflehog filesystem --no-update --no-verification \
-    --results=verified,unverified,unknown $shown) >&2 2>/dev/null </dev/null || true
+  (cd -- "$work/new" && scanner $shown) >&2 2>/dev/null </dev/null || true
   first=''
   while IFS=$tab read -r k file detector; do
-    case $k in
-      '' | *[!0-9]*) line='' ;;
-      *) line=$(sed -n "${k}p" "$work/unique") ;;
-    esac
-    [ -n "$line" ] || line='(unknown) (unknown)'
-    commit=${line%% *}
-    ref=${line#* }
-    if [ "$file" = m ]; then
-      what='its message or the lines it adds'
-    else
-      what=$(awk -F "$tab" -v i="${file#n}" '$1 == i { print $4 }' "$work/meta/$k" 2>/dev/null) || what=''
-    fi
-    echo "pre-push: $detector secret in commit $commit ($ref): ${what:-a file}" >&2
+    locate "$k" "$file"
+    echo "pre-push: $detector secret in commit $commit ($ref): $what" >&2
     [ -n "$first" ] || first="$commit $ref"
   done <"$work/refused"
   die "TruffleHog found a secret in commit ${first%% *}; the push of ${first#* } is refused."
+fi
+
+if [ -s "$work/unread" ]; then
+  die "TruffleHog did not check everything; the push is refused. On a busy computer, try again later. If it cannot read a file at all, look for secrets in it yourself, and push with --no-verify, which skips every check of this hook."
 fi
 
 echo "pre-push: TruffleHog scanned $scanned commit(s): no findings." >&2
