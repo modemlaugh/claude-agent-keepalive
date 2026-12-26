@@ -179,21 +179,21 @@ and says so once when a session starts.
 
 ## Status
 
-Version 0.5.0. Each release is a `v<version>` tag, and the `stable` branch
+Version 0.5.1. Each release is a `v<version>` tag, and the `stable` branch
 moves to it. Installs follow `stable`. The oldest supported version of Claude
 Code is 2.1.339.
 
-For version 0.5.0:
+For version 0.5.1:
 
-- The automated tests ran on Claude Code 2.1.358 and 2.1.341.
+- The automated tests ran on Claude Code 2.1.358 and 2.1.351.
 - The [live check](CONTRIBUTING.md#the-live-check) of the pings passed on
   2.1.358 with Sonnet 5.6 and on 2.1.339 with Sonnet 5.5.
-- `/agent-keepalive metrics`, `off` and `on` were tested live on 2.1.358 and
-  2.1.339 while they were built. On the release itself, only the answer of
-  `metrics` was tried again.
+- `/agent-keepalive optimize` was tested live on 2.1.358 with Sonnet 5.6, from
+  its first text to its advice. On 2.1.339 only the first text was tested.
 
-The audit was last tested live for 0.4.0, on 2.1.357 with Sonnet 5.6, and the
-reminder on 2.1.357 and 2.1.339.
+`/agent-keepalive metrics`, `off` and `on` were last tested live while 0.5.0 was
+built, on 2.1.358 and 2.1.339. The reminder was last tested live for 0.4.0, on
+2.1.357 and 2.1.339.
 
 Before 0.4.0, the pings were tested on 2.1.355 with Sonnet 5.6, with a helper
 that waited ten minutes in the foreground after a large last message. Before

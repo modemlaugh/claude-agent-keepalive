@@ -3,6 +3,12 @@
 What each release changed for you. The full notes are in the GitHub Release that
 each heading links to. Dates are in UTC.
 
+## [0.5.1](https://github.com/modemlaugh/claude-agent-keepalive/releases/tag/v0.5.1) — 2026-12-26
+
+- `/agent-keepalive optimize` now says at the start what it is for, which
+  projects it looks at, and where a change can go (#89).
+- The audit's report no longer says that `--bare` runs keep no log (#88).
+
 ## [0.5.0](https://github.com/modemlaugh/claude-agent-keepalive/releases/tag/v0.5.0) — 2026-12-25
 
 - `/agent-keepalive metrics` tells what the pings saved and what they cost, as
