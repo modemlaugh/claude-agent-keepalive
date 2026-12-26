@@ -210,6 +210,16 @@ describe('which logs there are', () => {
     })
   }
 
+  test('the look names the folder that it listed, and the settings file beside it', async ($, on) => {
+    const o = await optimize($, on)
+    o.env = { CLAUDE_CONFIG_DIR: '/h/work/', HOME: '/h' }
+    o.files.set('/h/work/projects/p/s.jsonl', { bytes: new Uint8Array(1), mtimeMs: NOW - DAY })
+    await command($)
+    expect((await look($)).split('\n')[1]).toBe(
+      'Where: "~/work/projects", the logs of all projects on this computer. The user\'s settings file: "~/work/settings.json".',
+    )
+  })
+
   test('without a configuration folder nothing is listed', async ($, on) => {
     const o = await optimize($, on)
     o.env = {}

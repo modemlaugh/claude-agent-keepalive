@@ -107,9 +107,25 @@ would mend it. The plugin measures your past sessions, and Claude judges the
 numbers. `/agent-keepalive optimize 90` looks at the last 90 days (1 to 365; 30
 when you give no number).
 
-1. Claude tells you how many session logs there are and how large they are,
-   what the plugin will take from them, and what of it reaches Claude. Then it
-   asks. No log is opened before you answer.
+**Where it looks.** At all your Claude Code projects on this computer, not only
+the one that you are in: their session logs are together in `~/.claude/projects`.
+It also looks at the cache settings in your settings files, in your projects and
+in your agent files.
+
+**Where a change can go.** Nothing changes unless you say yes to that change.
+
+| Place | The change applies to |
+|---|---|
+| your settings file, `~/.claude/settings.json` | all your projects |
+| the settings file of one project | only that project |
+| one agent file | only that type of helper |
+| a script that starts `claude -p` | only the runs of that script; you add the line |
+
+**What happens:**
+
+1. Claude tells you what the command is for, where it looks, what the plugin will
+   take from the logs, what of it reaches Claude, and where a change can go. Then
+   it asks. No log is opened before you answer.
 2. The plugin gives Claude a report of numbers: for your main conversations,
    your headless runs (`claude -p` and the Agent SDK) and your helpers, how
    often they waited, how often the cache was gone after a wait, and what the

@@ -124,7 +124,8 @@ async function answerTo($: EngineInterface, e: ToolInput, signal: AbortSignal): 
 async function lookAt($: EngineInterface, days: number, mine: Round, isStopped: () => boolean): Promise<string> {
   const until = await timeNow($).catch(() => null)
   if (until === null) return TEXTS.FAILED
-  const { config } = await readPlaces($)
+  const places = await readPlaces($)
+  const { config } = places
   if (config === undefined) return TEXTS.NO_FOLDER
   const since = until - days * DAY_MS
   const root = `${config}/projects`
@@ -135,7 +136,7 @@ async function lookAt($: EngineInterface, days: number, mine: Round, isStopped: 
   // with no log there is nothing more to do: without the date the reminder would come each day.
   if (mine.isTyped && files.length === 0) await auditDone($)
   const bytes = files.reduce((sum, file) => sum + file.size, 0)
-  return lookText({ days, logs: files.length, bytes, unlisted, isTyped: mine.isTyped })
+  return lookText({ days, logs: files.length, bytes, unlisted, isTyped: mine.isTyped, places: { ...places, config } })
 }
 
 async function analyze($: EngineInterface, look: Look, isStopped: () => boolean): Promise<string> {

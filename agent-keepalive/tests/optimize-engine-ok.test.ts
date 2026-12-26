@@ -358,7 +358,8 @@ describe('a look', () => {
     const before = seen(o).length
     expect(await look($)).toBe(
       '1 session log was modified in the last 30 days, less than 1 MB in all. None was opened: only names, sizes and dates were looked at.\n' +
-        'Tell the user these numbers, what `analyze` will read and what of it reaches you. Ask for an OK in your reply and end your turn. Call `analyze` only after a yes.',
+        'Where: "~/.claude/projects", the logs of all projects on this computer. The user\'s settings file: "~/.claude/settings.json".\n' +
+        'Use the text in the skill\'s "Ask first" to tell the user these numbers and places, what `analyze` will read, what of it reaches you, and where a change can go. Ask for an OK in your reply and end your turn. Call `analyze` only after a yes.',
     )
     const events = new Set(seen(o).slice(before).map((one) => one.event))
     expect([...events].sort()).toEqual(['clock.now', 'env.get', 'fs.list'])
