@@ -362,7 +362,7 @@ const EXAMPLE = [
   '',
   '## What this report cannot see',
   '',
-  '- Runs that keep no log (--bare, --no-session-persistence).',
+  '- Runs that keep no log (--no-session-persistence).',
   '- Logs that Claude Code has removed (cleanupPeriodDays, 30 days by default).',
   '- Logs of other computers and of cloud sessions.',
   '- What could not be read: 1 log, 0 folders, 3 rows.',
