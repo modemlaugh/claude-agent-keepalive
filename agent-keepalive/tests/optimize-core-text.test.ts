@@ -7,18 +7,20 @@ import type { Analysis, Deciding, InForce, Kind, List, Row } from '../hooks/core
 import { Y, places, SETTINGS_PLACES } from './optimize-fixtures'
 
 const NONE_OPENED = 'None was opened: only names, sizes and dates were looked at.'
+const WHERE =
+  'Where: "~/.claude/projects", the logs of all projects on this computer. The user\'s settings file: "~/.claude/settings.json".'
 const ASK =
-  'Tell the user these numbers, what `analyze` will read and what of it reaches you. Ask for an OK in your reply and end your turn. Call `analyze` only after a yes.'
+  'Use the text in the skill\'s "Ask first" to tell the user these numbers and places, what `analyze` will read, what of it reaches you, and where a change can go. Ask for an OK in your reply and end your turn. Call `analyze` only after a yes.'
 const TYPE_IT =
   'The user has not typed /agent-keepalive optimize in this session, so `analyze` is refused: ask the user to type it.'
 const NOTHING = 'Tell the user that there is nothing to read, and stop.'
 
 const look = (over: Partial<Parameters<typeof lookText>[0]> = {}) =>
-  lookText({ days: 30, logs: 1204, bytes: 6_200_000_000, unlisted: 0, isTyped: true, ...over })
+  lookText({ days: 30, logs: 1204, bytes: 6_200_000_000, unlisted: 0, isTyped: true, places: { ...places, config: '/home/u/.claude' }, ...over })
 
 describe('What look answers', () => {
   test('gives the number of logs and their size, and says to ask', () => {
-    expect(look()).toBe(`1,204 session logs were modified in the last 30 days, 6.2 GB in all. ${NONE_OPENED}\n${ASK}`)
+    expect(look()).toBe(`1,204 session logs were modified in the last 30 days, 6.2 GB in all. ${NONE_OPENED}\n${WHERE}\n${ASK}`)
   })
 
   test('writes a size below 1 MB, then whole megabytes, then gigabytes with one decimal, a half up', () => {
@@ -35,27 +37,40 @@ describe('What look answers', () => {
     ]
     for (const [bytes, size] of sizes)
       expect(look({ bytes, logs: 2 }), String(bytes)).toBe(
-        `2 session logs were modified in the last 30 days, ${size} in all. ${NONE_OPENED}\n${ASK}`,
+        `2 session logs were modified in the last 30 days, ${size} in all. ${NONE_OPENED}\n${WHERE}\n${ASK}`,
       )
   })
 
   test('writes one of a thing in the singular', () => {
     expect(look({ logs: 1, days: 1, bytes: 5_000_000, unlisted: 1 })).toBe(
       `1 session log was modified in the last 1 day, 5 MB in all. ${NONE_OPENED}\n` +
-        `1 folder could not be listed: its logs are not counted.\n${ASK}`,
+        `1 folder could not be listed: its logs are not counted.\n${WHERE}\n${ASK}`,
     )
   })
 
-  test('names the folders that could not be listed between the two lines', () => {
+  test('names the folders that could not be listed after the first line', () => {
     expect(look({ logs: 7, unlisted: 1200, bytes: 2_000_000 })).toBe(
       `7 session logs were modified in the last 30 days, 2 MB in all. ${NONE_OPENED}\n` +
-        `1,200 folders could not be listed: their logs are not counted.\n${ASK}`,
+        `1,200 folders could not be listed: their logs are not counted.\n${WHERE}\n${ASK}`,
+    )
+  })
+
+  test('names the real folder of the logs and the real settings file, cleaned, with the home folder as ~', () => {
+    const where = (config: string, home?: string) => look({ places: { config, ...(home ? { home } : {}), temp: [] } }).split('\n')[1]
+    expect(where('/home/u/work-claude', '/home/u')).toBe(
+      'Where: "~/work-claude/projects", the logs of all projects on this computer. The user\'s settings file: "~/work-claude/settings.json".',
+    )
+    expect(where('/srv/"c"\n', '/home/u')).toBe(
+      'Where: "/srv/\'c\'?/projects", the logs of all projects on this computer. The user\'s settings file: "/srv/\'c\'?/settings.json".',
+    )
+    expect(where('/srv/c')).toBe(
+      'Where: "/srv/c/projects", the logs of all projects on this computer. The user\'s settings file: "/srv/c/settings.json".',
     )
   })
 
   test('says to type the command when analyze would be refused', () => {
     expect(look({ logs: 2, bytes: 1_000_000, isTyped: false })).toBe(
-      `2 session logs were modified in the last 30 days, 1 MB in all. ${NONE_OPENED}\n${TYPE_IT}`,
+      `2 session logs were modified in the last 30 days, 1 MB in all. ${NONE_OPENED}\n${WHERE}\n${TYPE_IT}`,
     )
   })
 

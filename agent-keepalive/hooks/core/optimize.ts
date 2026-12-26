@@ -836,8 +836,10 @@ function size(bytes: number): string {
   return `${(Math.round(bytes / 100_000_000) / 10).toFixed(1)} GB`
 }
 
-export function lookText(input: { days: number; logs: number; bytes: number; unlisted: number; isTyped: boolean }): string {
-  const { days, logs, bytes, unlisted, isTyped } = input
+type LookCounts = { days: number; logs: number; bytes: number; unlisted: number; isTyped: boolean }
+
+export function lookText(input: LookCounts & { places: Places & { config: string } }): string {
+  const { days, logs, bytes, unlisted, isTyped, places } = input
   const window = `in the last ${things(days, 'day', 'days')}`
   const lines = [
     logs === 0
@@ -847,12 +849,18 @@ export function lookText(input: { days: number; logs: number; bytes: number; unl
   ]
   if (unlisted > 0)
     lines.push(`${things(unlisted, 'folder could not be listed: its', 'folders could not be listed: their')} logs are not counted.`)
+  // CLAUDE_CONFIG_DIR can move both, so the user is told the real places
+  if (logs > 0)
+    lines.push(
+      `Where: ${quotedPath(`${places.config}/projects`, places)}, the logs of all projects on this computer. ` +
+        `The user's settings file: ${quotedPath(`${places.config}/settings.json`, places)}.`,
+    )
   lines.push(
     logs === 0
       ? 'Tell the user that there is nothing to read, and stop.'
       : isTyped
-        ? 'Tell the user these numbers, what `analyze` will read and what of it reaches you. ' +
-          'Ask for an OK in your reply and end your turn. Call `analyze` only after a yes.'
+        ? 'Use the text in the skill\'s "Ask first" to tell the user these numbers and places, what `analyze` will read, ' +
+          'what of it reaches you, and where a change can go. Ask for an OK in your reply and end your turn. Call `analyze` only after a yes.'
         : 'The user has not typed /agent-keepalive optimize in this session, so `analyze` is refused: ask the user to type it.',
   )
   return lines.join('\n')

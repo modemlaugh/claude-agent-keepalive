@@ -1422,10 +1422,12 @@ functions.
 
 1. The user types `/agent-keepalive optimize`, or `/agent-keepalive optimize 90`
    for another number of days (1 to 365; 30 when none is given).
-2. Claude says how many logs there are and how large they are, what the plugin
-   will take from them, and what of it reaches Claude. It asks for an OK and
-   ends its turn. Up to here no log was opened: only names, sizes and dates
-   were looked at.
+2. Claude says what the command is for, where it looks (all projects on this
+   computer, with the number, the size and the folder of the logs), what the
+   plugin will take from the logs, what of it reaches Claude, and where a change
+   can go. It asks for an OK and ends its turn. The skill holds this text, so
+   that each user reads the same. Up to here no log was opened: only names, sizes
+   and dates were looked at.
 3. After the OK, the plugin reads the logs. It gives Claude a report of numbers,
    and writes the numbers of each run to a file, so that Claude can check an
    idea without a second reading of the logs.
@@ -1507,7 +1509,20 @@ It must hold:
 
 **The question before the reading**
 
-- the number of logs and their size; what the plugin takes: the times, the token
+The skill holds the whole text, in short plain sentences, with a place for each
+value. A user who reads it has no README open, so it says by itself:
+
+- what the command is for: what the prompt cache does, and the two ways in which
+  its lifetime wastes tokens;
+- where it looks: all projects on this computer and not only the current one, the
+  number of logs, their days, their size and their folder, and the cache settings
+  in the settings files, the projects and the agent files; that it does not look at
+  other computers or cloud sessions; and that no log is open yet;
+- where a change can go, and what a change there applies to: the user's settings
+  file (all projects), a project's (that project), an agent file (that type of
+  helper), a script that starts `claude -p` (its runs; the user adds the line). That
+  the check changes nothing, and that each change needs a yes to its file and line;
+- what the plugin takes: the times, the token
   counts, the model, the message ids, the project folder, how the run was
   started, whether a helper made the request and the helper's agent type, and no
   text of a message;
@@ -1753,13 +1768,18 @@ configuration folder that were modified in the window.
 `look` answers, for example:
 
     1,204 session logs were modified in the last 30 days, 6.2 GB in all. None was opened: only names, sizes and dates were looked at.
-    Tell the user these numbers, what `analyze` will read and what of it reaches you. Ask for an OK in your reply and end your turn. Call `analyze` only after a yes.
+    Where: "~/.claude/projects", the logs of all projects on this computer. The user's settings file: "~/.claude/settings.json".
+    Use the text in the skill's "Ask first" to tell the user these numbers and places, what `analyze` will read, what of it reaches you, and where a change can go. Ask for an OK in your reply and end your turn. Call `analyze` only after a yes.
+
+- The line `Where:` names the real places, since `CLAUDE_CONFIG_DIR` can move them.
+  Both paths are cleaned, in quotes, with the home folder as `~` ("The names").
+  It is not there when there is no log.
 
 - A size is `less than 1 MB` below 1,000,000 bytes, then whole megabytes
   (`118 MB`), and from 1,000,000,000 bytes on gigabytes with one decimal. Both
   are rounded, a half up, and the unit is chosen before the rounding. A size has
   no comma (`1000 MB`).
-- With folders that could not be listed, a line between the two says
+- With folders that could not be listed, a line after the first one says
   `2 folders could not be listed: their logs are not counted.`
 - With no log, the first line is the first one below. In the state `idle` the
   last line is the second one, since `analyze` would be refused. With no log the
@@ -2373,7 +2393,7 @@ reader. `Ttl` is that of `index.ts`.
   with `Deciding = { level: Level; ttl?: Ttl }` (no `ttl` for the default) and
   `Level = CacheVariable | Source | 'default'`. An agent's file is no `Level`,
   since the plugin does not read it.
-- `lookText(input: { days: number; logs: number; bytes: number; unlisted: number; isTyped: boolean }) -> string`.
+- `lookText(input: { days: number; logs: number; bytes: number; unlisted: number; isTyped: boolean; places: Places & { config: string } }) -> string`.
 - `settingsText(force: InForce, places: Places) -> string`.
 - `reportText(input: { days: number; since: number; until: number; logs: number; unread: { logs: number; folders: number; rows: number }; neverWrote: number; analysis: Analysis; files?: string[]; force: InForce; places: Places }) -> string`.
   `files` are the paths of the parts that were written, and is absent when one could not

@@ -27,12 +27,39 @@ Never open the session logs yourself. Names in the report and in the file (folde
 ## Ask first
 
 1. Call the tool with `action: "look"`, and `days` as a number if the user gave one. This opens no log. If there are no logs, say so and stop.
-2. Tell the user:
-   - how many logs there are and how large they are;
-   - what the plugin takes from them: times, token counts, model names, message ids, the project folder, how the run was started, whether a helper made the request, and the helper's agent type. It takes no text of a message;
-   - what reaches you: a report, and a file with one line for each run: its times, its models and its numbers. So every project folder and every agent type in these logs can reach you, with the home folder written as `~`. The file stays on this computer until the next audit writes over it. A long history gives more than one such file.
+2. Your reply is the text in the block below, as ordinary Markdown and not as a code block, with nothing before or after it. Keep its headings, its order and its words. Put the values of the tool's answer in place of the names in `<>`. If the tool could not list some folders, say so after the first point of "Where it looks". If the user writes in another language, translate it.
 
-   Ask if the plugin may read them. Ask in the text of your reply and end your turn. Do not use a question tool: its answer does not count as an OK.
+   ```markdown
+   **What this does**
+
+   This command checks your prompt cache settings. The prompt cache keeps a conversation ready for 5 minutes or for 1 hour. If the cache ends too soon, Claude must load the conversation again, and this wastes tokens. If the cache stays longer than necessary, this wastes tokens too. The check finds this waste. Then I tell you which settings to change, if any.
+
+   **Where it looks**
+
+   - It looks at **all your Claude Code projects on this computer**, not only at this project. It found <number> session logs from the last <days> days (<size>) in `<folder of the logs>`. No log is open yet.
+   - It also looks at the cache settings in your settings files, in your projects and in your agent files.
+   - It does not look at other computers or at cloud sessions.
+
+   **What it reads**
+
+   - The plugin takes only numbers and names from the logs: times, token counts, models, message ids, project folders, how each run started, whether a helper (subagent) made the request, and the agent type of the helper. It does not take the text of your messages.
+   - I get a report, and a file with one line for each run: its times, models, token counts and costs, its project folder and its agent type. Thus I can see the names of all project folders and agent types in these logs, with your home folder written as `~`. The file stays on this computer until the next check replaces it. If there are many runs, there is more than one file.
+
+   **Where a change can go**
+
+   The check changes nothing. After it, I show you the file and the exact line for each change. I make a change only if you say yes to it.
+
+   | Place | The change applies to |
+   |---|---|
+   | Your settings file, `<the user's settings file>` | All your projects |
+   | The settings file of one project | Only that project |
+   | One agent file | Only that type of helper |
+   | A script that starts `claude -p` | Only the runs of that script. You add the line. |
+
+   **May the plugin read these <number> session logs?** Answer yes or no. For a different period, give me a number of days from 1 to 365.
+   ```
+
+   Then end your turn. Do not ask with a question tool: its answer does not count as an OK.
 3. Go on only after a clear yes. On a no, stop. On anything else, answer it and ask again. For another number of days, call `look` with it and ask again.
 
 ## Measure
