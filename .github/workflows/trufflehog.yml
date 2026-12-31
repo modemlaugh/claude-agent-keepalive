@@ -43,7 +43,7 @@ jobs:
       # the pull request; with a head and no base, the whole history of the
       # head. A verified secret fails the job.
       - name: Scan the pushed or proposed commits
-        uses: trufflesecurity/trufflehog@1b6c76a75e7c73c7b84fab503cc15fe4d3b1a821 # v3.100.2
+        uses: trufflesecurity/trufflehog@3dc82c45120c916f3c5bbc5d56f4a75bbb70cb47 # v3.101.0
         with:
           head: ${{ steps.range.outputs.head }}
           # the image, by tag and digest
